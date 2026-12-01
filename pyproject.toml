@@ -13,7 +13,7 @@ requires-python = ">=3.10"
 dependencies = [
     "evtx>=0.15.0,<1",
     "Jinja2>=3.1.6",
-    "PyYAML>=6.0.3",
+    "PyYAML>=6.0.4",
     "tzdata; sys_platform == 'win32'",
 ]
 classifiers = [
@@ -28,10 +28,10 @@ classifiers = [
 vigie = "vigie.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.5"]
+dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
 # Only for the anthropic provider of `vigie atlas explain --ask`.
 # 0.120.0 is the first release with the "default" server-side fallback.
-agent = ["anthropic>=0.120"]
+agent = ["anthropic>=2.13.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
