@@ -16,7 +16,8 @@ from vigie.assess.engine import (
     FrameworkResult,
 )
 from vigie.assess.knowledge import KnowledgeBase, Profile, default_knowledge
-from vigie.assess.questionnaire import COLUMNS, Control, Questionnaire, level_names
+from vigie.assess.offense import is_ai_offense
+from vigie.assess.questionnaire import COLUMNS, RATINGS, Control, Questionnaire, level_names
 from vigie.assess.suggest import raw_keywords
 
 OPEN_STATUSES = ("facilitated", "unpreventable")
@@ -33,6 +34,7 @@ def payload(
     detection_source: str = "",
     baseline: Questionnaire | None = None,
     suggested: dict[str, list[dict[str, Any]]] | None = None,
+    rule: str = "strongest",
 ) -> dict[str, Any]:
     """Everything the interactive page needs; it computes the assessment itself."""
     from vigie import __version__
@@ -52,6 +54,10 @@ def payload(
             "columns": {key: list(aliases) for key, aliases in COLUMNS.items()},
             "copyright": [framework.copyright for framework in knowledge.frameworks],
             "detection_source": detection_source,
+            "rule": rule,
+            "ai_offense": is_ai_offense(knowledge),
+            "ratings": dict(questionnaire.ratings),
+            "rating_patterns": [[pattern, share] for pattern, share in RATINGS],
         },
         "frameworks": [
             {
@@ -157,7 +163,7 @@ def render_html(assessment: Assessment, knowledge: KnowledgeBase | None = None) 
     )
     data = payload(
         assessment.questionnaire,
-        knowledge,
+        knowledge or assessment.knowledge,
         assessment.observed,
         assessment.generated_at.strftime("%Y-%m-%d %H:%M UTC"),
         profile=assessment.profile,
@@ -165,6 +171,7 @@ def render_html(assessment: Assessment, knowledge: KnowledgeBase | None = None) 
         detection_source=assessment.detection_source,
         baseline=assessment.baseline.questionnaire if assessment.baseline else None,
         suggested=assessment.suggested,
+        rule=assessment.rule,
     )
     template = env.get_template("assessment.html.j2")
     return template.render(meta=data["meta"], payload=data, observed=bool(assessment.observed))
@@ -183,6 +190,9 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
         "generated_at": assessment.generated_at.isoformat(timespec="seconds"),
         "generated_by": f"Vigie {assessment.vigie_version}",
         "controls": {"total": len(questionnaire.controls), "answered": questionnaire.answered},
+        "ratings": dict(questionnaire.ratings),
+        "rule": assessment.rule,
+        "ai_offense": is_ai_offense(assessment.knowledge),
         "frameworks": [_framework_dict(result) for result in assessment.frameworks],
         "priorities": [
             {
@@ -250,6 +260,7 @@ def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
     return {
         "key": framework.key,
         "name": framework.label,
+        "scope": framework.scope,
         "version": framework.version,
         "exposure_index": result.exposure_index,
         "counts": result.counts,
@@ -286,6 +297,23 @@ def render_markdown(assessment: Assessment) -> str:
         f"{assessment.generated_at.strftime('%Y-%m-%d %H:%M UTC')}."
     )
     lines.append("")
+    if q.ratings:
+        read = ", ".join(f"{word} = {level:g}" for word, level in q.ratings.items())
+        lines.append(f"Ratings in words read as levels: {read}.")
+        lines.append("")
+    if assessment.rule == "weakest":
+        lines.append(
+            "Rule: the weakest link. A technique is as hard as the weakest of its assessed "
+            "mitigations, not the strongest."
+        )
+        lines.append("")
+    if is_ai_offense(assessment.knowledge):
+        lines.append(
+            "Threat profile for MITRE ATLAS: attacks augmented by AI. Only the techniques where "
+            "the adversary uses AI are kept, each countered through the ATT&CK techniques it "
+            "speeds up; threat intelligence does not count as a counter-measure."
+        )
+        lines.append("")
     if assessment.profile:
         profile = assessment.profile
         count = len(profile.groups)

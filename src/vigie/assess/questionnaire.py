@@ -12,14 +12,20 @@ requirement, a security measure) and these columns, in any order:
 * ``techniques`` (optional): MITRE techniques the control counters directly
   (``T1078``, ``AML.T0051``), for mappings made technique by technique;
 * ``maturity``: how mature the control is, from 0 (absent) to the top of the
-  scale (5 by default); empty when it was not assessed;
+  scale (5 by default); empty when it was not assessed. An audit's rating in
+  words is read too: "Insuffisamment maîtrisée" or "Insufficient" is a fifth of
+  the scale (1 on 0-5), "À renforcer" or "Needs improvement" three fifths (3),
+  "Maîtrisée" or "Effective" four fifths (4), the level from which a technique
+  counts as hindered;
 * ``notes`` (optional): evidence, comments.
 
-Column names are matched loosely (``Maturity level``, ``Niveau``, ``MITRE``...).
-CSV, Excel (.xlsx, first sheet) and JSON files are read with the standard
-library only. Vigie ships a generic questionnaire built on the MITRE
-mitigations themselves (``vigie assess --template``); a mapping of an
-organization's own controls to MITRE mitigations works the same way.
+Column names are matched loosely (``Maturity level``, ``Niveau``, ``MITRE``,
+``Appréciation``...). CSV, Excel (.xlsx) and JSON files are read with the
+standard library only; in a workbook, the sheet that reads best as a
+questionnaire is used (the one with the most controls rated). Vigie ships a
+generic questionnaire built on the MITRE mitigations themselves (``vigie assess
+--template``); a mapping of an organization's own controls to MITRE mitigations
+works the same way.
 """
 
 from __future__ import annotations
@@ -50,7 +56,26 @@ LEVEL_NAMES_5 = (
 )
 MITIGATION_ID = re.compile(r"\b(AML\.M\d{4}|M\d{4})\b", re.IGNORECASE)
 TECHNIQUE_ID = re.compile(r"\b(AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b", re.IGNORECASE)
-NOT_ASSESSED = {"", "-", "n/a", "na", "n.a.", "none", "?", "nc", "n/c", "not assessed", "nan"}
+NOT_ASSESSED = {
+    "",
+    "-",
+    "n/a",
+    "na",
+    "n.a.",
+    "none",
+    "?",
+    "nc",
+    "n/c",
+    "not assessed",
+    "nan",
+    "not applicable",
+    "not evaluated",
+    "non applicable",
+    "non évalué",
+    "non evalue",
+    "à évaluer",
+    "a evaluer",
+}
 
 COLUMNS: dict[str, tuple[str, ...]] = {
     "id": ("id", "ref", "reference", "controlid", "control id", "#", "code", "identifiant"),
@@ -70,6 +95,10 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "domain": (
         "domain",
+        "axis",
+        "pillar",
+        "axe",
+        "pilier",
         "category",
         "theme",
         "family",
@@ -79,7 +108,16 @@ COLUMNS: dict[str, tuple[str, ...]] = {
         "thematique",
         "famille",
     ),
-    "description": ("description", "details", "detail", "guidance", "objective", "objectif"),
+    "description": (
+        "description",
+        "details",
+        "detail",
+        "guidance",
+        "objective",
+        "objectif",
+        "control question",
+        "question de controle",
+    ),
     "mitigations": (
         "mitigations",
         "mitigation",
@@ -102,9 +140,39 @@ COLUMNS: dict[str, tuple[str, ...]] = {
         "niveau de maturite",
         "maturite",
         "note",
+        "rating",
+        "appreciation",
+        "cotation",
     ),
-    "notes": ("notes", "note de l'auditeur", "comment", "comments", "commentaire", "evidence"),
+    "notes": (
+        "notes",
+        "note de l'auditeur",
+        "comment",
+        "comments",
+        "commentaire",
+        "evidence",
+        "findings",
+        "constats",
+        "constats factuels",
+    ),
 }
+
+
+# An audit's rating in words, as a share of the scale. Matched on the whole cell,
+# lowercase and without accents; the first pattern that matches wins.
+RATINGS: tuple[tuple[str, float], ...] = (
+    (r"(insuffisamment|non|pas|peu) maitrisee?s?", 0.2),
+    (r"partiellement maitrisee?s?", 0.6),
+    (r"a (renforcer|ameliorer|consolider)", 0.6),
+    (r"maitrisee?s?", 0.8),
+    (r"(non|pas) satisfaisante?s?|insatisfaisante?s?", 0.2),
+    (r"partiellement satisfaisante?s?", 0.6),
+    (r"satisfaisante?s?", 0.8),
+    (r"insufficient|ineffective|unsatisfactory|inadequate|not controlled", 0.2),
+    (r"needs? improvement|to be (strengthened|improved)|partially (effective|controlled)", 0.6),
+    (r"partially satisfactory", 0.6),
+    (r"effective|controlled|satisfactory|adequate", 0.8),
+)
 
 
 class QuestionnaireError(ValueError):
@@ -134,6 +202,7 @@ class Questionnaire:
     title: str = ""
     source: str = ""
     warnings: list[str] = field(default_factory=list)
+    ratings: dict[str, float] = field(default_factory=dict)  # a rating in words -> its level
 
     @property
     def answered(self) -> int:
@@ -145,7 +214,9 @@ class Questionnaire:
             replace(control, maturity=answers[control.id]) if control.id in answers else control
             for control in self.controls
         ]
-        return Questionnaire(controls, self.scale, self.title, self.source, list(self.warnings))
+        return Questionnaire(
+            controls, self.scale, self.title, self.source, list(self.warnings), dict(self.ratings)
+        )
 
 
 def level_names(scale: int) -> tuple[str, ...]:
@@ -178,7 +249,7 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         raise QuestionnaireError(f"{path.name}: the file is larger than 20 MB")
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        rows = read_xlsx(path.read_bytes())
+        rows = best_sheet(read_xlsx_sheets(path.read_bytes()))
         questionnaire = from_rows(rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok)
     elif suffix == ".json":
         questionnaire = parse_json(
@@ -250,6 +321,7 @@ def from_rows(
     """Build a questionnaire from table rows, the first recognizable one being the header."""
     rows = [[str(cell).strip() for cell in row] for row in rows]
     header_index, columns = _find_header(rows)
+    extra = _more_descriptions(rows[header_index] if rows else [], columns)
     if "title" not in columns and "id" not in columns:
         raise QuestionnaireError(
             f"{source or 'the table'}: no column names a control (expected a column such as "
@@ -267,6 +339,9 @@ def from_rows(
         if not any(row):
             continue
         values = {key: row[index] if index < len(row) else "" for key, index in columns.items()}
+        if extra:
+            parts = [values.get("description", ""), *(row[i] for i in extra if i < len(row))]
+            values["description"] = " ".join(part for part in parts if part)
         values["_row"] = str(number)
         raw.append(values)
         if len(raw) > MAX_CONTROLS:
@@ -282,6 +357,7 @@ def from_rows(
                 "give the top of your scale (--scale)"
             )
     controls: list[Control] = []
+    ratings: dict[str, float] = {}
     seen_ids: set[str] = set()
     for item in raw:
         row = item["_row"]
@@ -292,8 +368,17 @@ def from_rows(
         seen_ids.add(control_id)
         maturity = _number(item.get("maturity", ""))
         text = item.get("maturity", "").strip()
-        if maturity is None and text.lower() not in NOT_ASSESSED:
-            warnings.append(f"row {row}: maturity {text!r} is not a number, left unassessed")
+        notes = item.get("notes", "")
+        share = None if maturity is not None else rating(text)
+        if share is not None:
+            maturity = _rounded(share * scale)
+            ratings.setdefault(text, maturity)
+            notes = notes or text
+        elif maturity is None and text.lower() not in NOT_ASSESSED:
+            warnings.append(
+                f"row {row}: maturity {text!r} is neither a number nor a known rating, "
+                "left unassessed"
+            )
         if maturity is not None and not 0 <= maturity <= scale:
             warnings.append(
                 f"row {row}: maturity {maturity:g} is outside 0-{scale}, left unassessed"
@@ -303,13 +388,13 @@ def from_rows(
         techniques = _ids(TECHNIQUE_ID, item.get("techniques", ""))
         control = Control(
             id=control_id,
-            title=item.get("title") or control_id,
+            title=item.get("title") or item.get("description") or control_id,
             domain=item.get("domain", ""),
             description=item.get("description", ""),
             mitigations=mitigations,
             techniques=techniques,
             maturity=maturity,
-            notes=item.get("notes", ""),
+            notes=notes,
         )
         if not control.maps_to_something and mapped_columns:
             warnings.append(
@@ -319,7 +404,9 @@ def from_rows(
         controls.append(control)
     if not controls:
         raise QuestionnaireError(f"{source or 'the table'}: no control found under the header")
-    return Questionnaire(controls=controls, scale=scale, source=source, warnings=warnings)
+    return Questionnaire(
+        controls=controls, scale=scale, source=source, warnings=warnings, ratings=ratings
+    )
 
 
 def to_rows(questionnaire: Questionnaire) -> list[list[str]]:
@@ -351,6 +438,45 @@ def to_csv(questionnaire: Questionnaire) -> str:
 
 def read_xlsx(data: bytes) -> list[list[str]]:
     """The cells of the first sheet of an .xlsx workbook, as rows of text."""
+    return read_xlsx_sheets(data, first_only=True)[0][1]
+
+
+def best_sheet(sheets: list[tuple[str, list[list[str]]]]) -> list[list[str]]:
+    """The rows of the sheet that reads best as a questionnaire.
+
+    Each sheet is read like a questionnaire, and counts the rows under its header
+    that carry a maturity (a number or a rating in words) or MITRE ids: the sheet
+    with the most wins, the first one on a tie or when none has any.
+    """
+    best, best_count = sheets[0][1], 0
+    for _name, rows in sheets:
+        clean = [[str(cell).strip() for cell in row] for row in rows]
+        index, columns = _find_header(clean)
+        if "id" not in columns and "title" not in columns:
+            continue
+        count = sum(1 for row in clean[index + 1 :] if _carries_answer(row, columns))
+        if count > best_count:
+            best, best_count = rows, count
+    return best
+
+
+def _carries_answer(row: list[str], columns: dict[str, int]) -> bool:
+    """Whether a row gives a maturity (a number or a rating in words) or MITRE ids."""
+
+    def cell(key: str) -> str:
+        return row[columns[key]] if key in columns and columns[key] < len(row) else ""
+
+    maturity = cell("maturity")
+    return bool(
+        _number(maturity) is not None
+        or rating(maturity) is not None
+        or _ids(MITIGATION_ID, cell("mitigations"))
+        or _ids(TECHNIQUE_ID, cell("techniques"))
+    )
+
+
+def read_xlsx_sheets(data: bytes, first_only: bool = False) -> list[tuple[str, list[list[str]]]]:
+    """The sheets of an .xlsx workbook, in order, as (name, rows of text)."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -362,47 +488,59 @@ def read_xlsx(data: bytes) -> list[list[str]]:
             "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
             "p": "http://schemas.openxmlformats.org/package/2006/relationships",
         }
-        sheet_path = "xl/worksheets/sheet1.xml"
+        paths: list[tuple[str, str]] = []
         if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
             workbook = _xml(archive, "xl/workbook.xml")
-            first = workbook.find("m:sheets/m:sheet", ns)
             rels = _xml(archive, "xl/_rels/workbook.xml.rels")
-            if first is not None:
-                rel_id = first.get(f"{{{ns['r']}}}id")
-                for rel in rels.findall("p:Relationship", ns):
-                    if rel.get("Id") == rel_id:
-                        target = rel.get("Target", "").lstrip("/")
-                        sheet_path = target if target.startswith("xl/") else f"xl/{target}"
-        if sheet_path not in names:
+            targets = {
+                rel.get("Id"): rel.get("Target", "").lstrip("/")
+                for rel in rels.findall("p:Relationship", ns)
+            }
+            for sheet in workbook.findall("m:sheets/m:sheet", ns):
+                target = targets.get(sheet.get(f"{{{ns['r']}}}id"), "")
+                if target:
+                    path = target if target.startswith("xl/") else f"xl/{target}"
+                    paths.append((sheet.get("name", ""), path))
+        paths = [(name, path) for name, path in paths if path in names]
+        if not paths and "xl/worksheets/sheet1.xml" in names:
+            paths = [("", "xl/worksheets/sheet1.xml")]
+        if not paths:
             raise QuestionnaireError("the workbook has no readable sheet")
+        if first_only:
+            paths = paths[:1]
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
             for item in _xml(archive, "xl/sharedStrings.xml").findall("m:si", ns):
                 shared.append("".join(text.text or "" for text in item.iter(f"{{{ns['m']}}}t")))
-        sheet = _xml(archive, sheet_path)
-        rows: list[list[str]] = []
-        for row in sheet.iter(f"{{{ns['m']}}}row"):
-            cells: dict[int, str] = {}
-            for cell in row.findall("m:c", ns):
-                column = _column_index(cell.get("r", ""), len(cells))
-                kind = cell.get("t", "")
-                value = cell.find("m:v", ns)
-                if kind == "s" and value is not None and value.text is not None:
-                    index = int(value.text)
-                    text = shared[index] if 0 <= index < len(shared) else ""
-                elif kind == "inlineStr":
-                    text = "".join(t.text or "" for t in cell.iter(f"{{{ns['m']}}}t"))
-                elif value is not None and value.text is not None:
-                    text = value.text
-                    if kind in ("", "n") and re.fullmatch(r"-?\d+\.0+", text):
-                        text = text.split(".")[0]
-                else:
-                    text = ""
-                cells[column] = text
-            if cells:
-                width = max(cells) + 1
-                rows.append([cells.get(index, "") for index in range(width)])
-        return rows
+        return [(name, _sheet_rows(_xml(archive, path), shared, ns)) for name, path in paths]
+
+
+def _sheet_rows(
+    sheet: ElementTree.Element, shared: list[str], ns: dict[str, str]
+) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for row in sheet.iter(f"{{{ns['m']}}}row"):
+        cells: dict[int, str] = {}
+        for cell in row.findall("m:c", ns):
+            column = _column_index(cell.get("r", ""), len(cells))
+            kind = cell.get("t", "")
+            value = cell.find("m:v", ns)
+            if kind == "s" and value is not None and value.text is not None:
+                index = int(value.text)
+                text = shared[index] if 0 <= index < len(shared) else ""
+            elif kind == "inlineStr":
+                text = "".join(t.text or "" for t in cell.iter(f"{{{ns['m']}}}t"))
+            elif value is not None and value.text is not None:
+                text = value.text
+                if kind in ("", "n") and re.fullmatch(r"-?\d+\.0+", text):
+                    text = text.split(".")[0]
+            else:
+                text = ""
+            cells[column] = text
+        if cells:
+            width = max(cells) + 1
+            rows.append([cells.get(index, "") for index in range(width)])
+    return rows
 
 
 def _xml(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
@@ -453,6 +591,23 @@ def _columns(header: list[str]) -> dict[str, int]:
     return found
 
 
+def _more_descriptions(header: list[str], columns: dict[str, int]) -> list[int]:
+    """Other columns that describe the controls (a question and an objective): their
+    text is added to the description."""
+    if "description" not in columns:
+        return []
+    aliases = COLUMNS["description"]
+    used = set(columns.values())
+    extra = []
+    for index, name in enumerate(header):
+        key = _normalize(name)
+        if not key or index in used:
+            continue
+        if key in aliases or any(key.startswith(alias + " ") for alias in aliases):
+            extra.append(index)
+    return extra
+
+
 def _normalize(name: str) -> str:
     text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
     text = re.sub(r"[_\-/()\[\]:.'\u2019]+", " ", text.lower())
@@ -475,8 +630,22 @@ def _number(text: str) -> float | None:
     match = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(?:/\s*\d+)?", value)
     if not match:
         return None
-    number = float(match.group(1))
-    return int(number) if number.is_integer() else round(number, 2)
+    return _rounded(float(match.group(1)))
+
+
+def _rounded(number: float) -> float:
+    number = round(number, 2)
+    return int(number) if float(number).is_integer() else number
+
+
+def rating(text: str) -> float | None:
+    """The share of the scale an audit's rating in words stands for, or None."""
+    value = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    value = " ".join(re.sub(r"[^a-z0-9]+", " ", value).split())
+    for pattern, share in RATINGS:
+        if re.fullmatch(pattern, value):
+            return share
+    return None
 
 
 def _scale(value: Any) -> int:

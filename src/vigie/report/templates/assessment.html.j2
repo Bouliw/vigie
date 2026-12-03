@@ -80,6 +80,11 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       <button type="button" class="btn btn-quiet btn-icon btn-sm" id="profile-clear" aria-label="Remove the threat profile" title="Remove the threat profile" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="ctx">
+      <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Rule</span>
+      <button type="button" class="pick" id="rule-btn" aria-pressed="false" title="A technique is as hard as its strongest assessed mitigation, or as its weakest one (the weakest link)"><span id="rule-label">Strongest counter-measure</span></button>
+      <span class="muted" id="offense-label" hidden>ATLAS: attacks augmented by AI</span>
+    </div>
+    <div class="ctx">
       <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>Compare with</span>
       <label class="pick" id="baseline-pick" title="Load a previous questionnaire with its answers (CSV, Excel or JSON)"><span id="baseline-label">a previous assessment…</span><input type="file" id="baseline-file" accept=".csv,.tsv,.txt,.json,.xlsx,.xlsm" class="visually-hidden"></label>
       <button type="button" class="btn btn-quiet btn-icon btn-sm" id="baseline-clear" aria-label="Remove the comparison" title="Remove the comparison" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -166,7 +171,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
     <div class="cols">
       <div>
         <h3>From controls to techniques</h3>
-        <p>Each control implements MITRE mitigations, from <a href="https://attack.mitre.org/mitigations/enterprise/">ATT&amp;CK</a> (M1032) or <a href="https://atlas.mitre.org/mitigations">ATLAS</a> (AML.M0020), or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it (its sub-techniques' included).</p>
+        <p>Each control implements MITRE mitigations, from <a href="https://attack.mitre.org/mitigations/enterprise/">ATT&amp;CK</a> (M1032) or <a href="https://atlas.mitre.org/mitigations">ATLAS</a> (AML.M0020), or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it (its sub-techniques' included). With the <b>weakest link</b> rule (<i>Rule</i>, above), a technique is as hard as the weakest of its assessed mitigations instead, so that one mature control does not hide an immature one.</p>
         <p>With a maturity <i>m</i> on a scale of {{ meta.scale }}: <i>m</i>/{{ meta.scale }} below {{ (meta.facilitated_below * 100) | round | int }}% leaves a technique <b>facilitated</b>, below {{ (meta.hindered_from * 100) | round | int }}% <b>partly hindered</b>, and from {{ (meta.hindered_from * 100) | round | int }}% <b>hindered</b>. A technique MITRE lists no preventive mitigation for, such as most of Reconnaissance, has <b>no preventive control</b>.</p>
       </div>
       <div>
@@ -176,8 +181,8 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       </div>
       <div>
         <h3>Profile, detection, comparison</h3>
-        <p>A <b>threat profile</b> keeps the ATT&amp;CK techniques of the groups you fear: those whose ATT&amp;CK description names your sector, or groups you pick. A technique is <b>detected</b> when a detection rule ({{ meta.detection_source or "Vigie's Sigma rules" }}) is mapped to it; open and undetected, it is a <b>blind spot</b>. <b>Comparing</b> with a previous questionnaire shows how each exposure index and each status moved.</p>
-        <p>Controls that name no MITRE id can be <b>mapped from their wording</b>: Vigie looks for English and French words tied to each mitigation (MFA, bastion, sauvegardes hors ligne…) and proposes up to three, dashed, to check.</p>
+        <p>A <b>threat profile</b> keeps the ATT&amp;CK techniques of the groups you fear: those whose ATT&amp;CK description names your sector, or groups you pick. {% if meta.ai_offense %}For ATLAS, the profile of <b>attacks augmented by AI</b> keeps the techniques where the adversary uses AI, each countered through the ATT&amp;CK techniques it speeds up; threat intelligence does not count as a counter-measure. {% endif %}A technique is <b>detected</b> when a detection rule ({{ meta.detection_source or "Vigie's Sigma rules" }}) is mapped to it; open and undetected, it is a <b>blind spot</b>. <b>Comparing</b> with a previous questionnaire shows how each exposure index and each status moved.</p>
+        <p>Controls that name no MITRE id can be <b>mapped from their wording</b>: Vigie looks for English and French words tied to each mitigation (MFA, bastion, sauvegardes hors ligne…) and proposes up to three, dashed, to check. A mitigation of AI systems needs a word of AI near the phrase, and the attacker's AI ("attaques augmentées par l'IA") does not count. Ratings in words ("Maîtrisée", "À renforcer", "Insufficient") are read as levels.</p>
       </div>
       <div>
         <h3>What it does not say</h3>
