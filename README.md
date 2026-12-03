@@ -186,9 +186,11 @@ known limits written down).
   ATT&CK and ATLAS techniques the maturity leaves facilitated, the easiest path
   through an attack, an exposure index and the controls to raise first, in an
   interactive page that works offline; with logs, it points out the alerts on
-  techniques left open. It maps controls written in your own words, keeps the
-  attackers of a sector, shows the blind spots no rule detects and what changed
-  since the last assessment. See [Assess a maturity level](#assess-a-maturity-level).
+  techniques left open. It maps controls written in your own words, reads an
+  audit's ratings in words, keeps the attackers of a sector or the attacks
+  augmented by AI, can judge each technique by its weakest counter-measure,
+  shows the blind spots no rule detects and what changed since the last
+  assessment. See [Assess a maturity level](#assess-a-maturity-level).
 
 ## Quick start
 
@@ -236,6 +238,9 @@ vigie assess controls.xlsx --map         # your own controls, without MITRE ids
 vigie assess answers.csv --sector healthcare    # the attackers of a sector
 vigie assess answers.csv --group APT29,FIN7     # or of the groups you name
 vigie assess answers.csv --baseline last-year.csv  # what changed since
+vigie assess audit.xlsx --map            # an audit's workbook, rated in words ("Maîtrisée")
+vigie assess answers.csv --rule weakest  # each technique as hard as its weakest counter-measure
+vigie assess answers.csv --ai-offense    # ATLAS: the attacks where the adversary uses AI
 ```
 
 ![An assessment: the exposure index of ATT&CK and ATLAS, techniques by status, and the easiest way through](docs/assessment-preview.png)
@@ -272,6 +277,10 @@ The page, one HTML file that works offline, shows:
 - **A threat profile**: keep the ATT&CK techniques of the groups whose ATT&CK
   description names a sector (14 sectors, from healthcare to telecom), or of
   groups picked by name. The chain, the counts and the priorities follow.
+- **The rule** (*Rule* in the page, `--rule`): a technique is as hard as its
+  strongest assessed counter-measure, or, with the weakest link, as its weakest
+  one. With the strongest, mature awareness training makes phishing look
+  hindered even when MFA lags behind; the weakest link shows the gap.
 - **The change since a previous assessment** (`--baseline`, or *Compare
   with* in the page): each exposure index before and after, the techniques
   that became harder or easier to use, and the controls whose level changed.
@@ -283,7 +292,18 @@ the same way: a table with a column naming each control, a column of MITRE
 mitigations or techniques it maps to, and a maturity column from 0 to 5
 (`--scale` for another top). Column names are matched loosely, in English or
 French (`Control`, `Point de contrôle`, `Maturity level`, `Niveau`,
-`MITRE`...).
+`Appréciation`, `MITRE`...).
+
+An audit often rates controls in words rather than numbers. Vigie reads the
+usual ratings, in French and English: "Insuffisamment maîtrisée",
+"Insufficient" or "Non satisfaisant" is a fifth of the scale (1 on 0-5), "À
+renforcer", "Partiellement maîtrisée" or "Needs improvement" three fifths (3),
+"Maîtrisée", "Satisfaisant" or "Effective" four fifths (4), the level from which
+a technique counts as hindered; "Non applicable" and "Non évalué" are left
+unassessed. The summary says how each word was read. In a workbook of several
+sheets (a read-me, workshops, a consolidated analysis), Vigie takes the sheet
+with the most rows rated or mapped. When a control has both a question and an
+objective, both are read to map it.
 
 A questionnaire without MITRE ids works too: with `--map`, or when imported in
 the page, Vigie reads the wording of each control and proposes up to three
@@ -291,7 +311,34 @@ mitigations from the English and French words tied to each one ("MFA",
 "bastion", "sauvegardes hors ligne", "garde-fous sur les prompts"). Each
 proposal says which words it rests on; the page shows them dashed, to remove
 or edit, and `--map` writes `questionnaire-mapped.csv` to check and correct.
+A mitigation of AI systems (ATLAS) is proposed only when a word of AI stands
+within six words of the phrase found: "segmentation des agents IA" is the
+segmentation of AI agents, "segmentation réseau" is not, even in a
+questionnaire where every control speaks of AI. In "attaques augmentées par
+l'IA" or "AI-powered attacks" the AI is the attacker's, and it does not count.
 It is a reading aid: check the mapping with someone who knows the controls.
+
+### Attacks augmented by AI
+
+ATLAS describes two kinds of techniques: attacks on your AI systems (prompt
+injection, model theft) and attacks where the adversary uses AI against you
+(autonomous reconnaissance, exploits written by an agent, deepfake phishing).
+A questionnaire on resilience to AI-augmented attacks asks about the second
+kind, which the default ATLAS view mixes with the first. `--ai-offense` keeps,
+for ATLAS, only the techniques of the second kind (eleven, listed in
+`src/vigie/assess/data/ai_offense.json`).
+
+MITRE gives these techniques few counter-measures an organization applies:
+most are controls on one's own AI agents, and the rest is threat intelligence,
+which says what is coming but does not stop it. So each one is countered
+through the ATT&CK techniques it speeds up: an exploit written by an AI agent
+still needs an unpatched service, a deepfake call still needs a request nobody
+checks. A technique keeps the ATLAS mitigations an organization applies itself
+(deepfake detection, user training, AI red teaming, honeypots), gains the
+preventive mitigations of its ATT&CK techniques, and threat intelligence
+programs (`AML.M0042`, `M1019`) do not count. ATT&CK itself is unchanged, and
+combines with `--sector`. With many counter-measures per technique, the
+strongest one often hinders it: read this profile with `--rule weakest` too.
 
 Full example: [`docs/example-assessment.html`](docs/example-assessment.html)
 (Markdown: [`docs/example-assessment.md`](docs/example-assessment.md)), made
@@ -301,7 +348,9 @@ with `vigie assess --demo`.
 
 - A mitigation is as strong as the most mature control implementing it, and a
   technique as hard as the strongest mitigation MITRE lists against it, its
-  sub-techniques' included.
+  sub-techniques' included. With `--rule weakest`, a technique is as hard as
+  the weakest of its assessed mitigations, and a control relieves a facilitated
+  technique only if raising it alone to level 4 would be enough.
 - With a maturity `m` on a 0-5 scale, `m/5` below 40% leaves a technique
   facilitated, below 80% partly hindered, and from 80% hindered. A technique
   MITRE lists no preventive mitigation for (most of Reconnaissance, many
@@ -387,9 +436,11 @@ alerts of those logs, `--scale N` sets the top of the maturity scale,
 `--title` the page's title, `--template FILE` writes the generic
 questionnaire (`.csv` or `.json`) and `--demo` tries it on a sample.
 `--map` proposes MITRE mitigations for controls that name none,
-`--sector NAME` and `--group NAME` set a threat profile, `--baseline FILE`
-compares with a previous questionnaire, and `--rules PATH` sets the detection
-rules the blind spots are checked against. See
+`--sector NAME` and `--group NAME` set a threat profile, `--ai-offense` keeps
+the ATLAS techniques of attacks augmented by AI, `--rule weakest` judges each
+technique by its weakest counter-measure, `--baseline FILE` compares with a
+previous questionnaire, and `--rules PATH` sets the detection rules the blind
+spots are checked against. See
 [Assess a maturity level](#assess-a-maturity-level).
 
 ### Live: `vigie watch`
@@ -989,6 +1040,9 @@ CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
   answers of the same questionnaire, not organizations with each other.
   Mapping from the wording reads words, not meaning: "pas de MFA" points to
   M1032 like "MFA". Sectors come from MITRE's prose and are as complete as it.
+  The links of `--ai-offense` between ATLAS and ATT&CK techniques are Vigie's
+  reading, not MITRE's, and a rating in words is converted to a fixed level:
+  check both against the methodology of the assessment.
 - `vigie watch` follows text logs (auth.log, unified log exports, agent logs
   and `log stream`), not EVTX files. An agent log must hold at least one record
   when the watch starts, for its format to be recognized. It keeps every alert, with the events behind

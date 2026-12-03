@@ -1,0 +1,17 @@
+{
+ "about": "The threat profile of attacks augmented by AI (vigie assess --ai-offense): the MITRE ATLAS techniques where the adversary uses AI against an organization, rather than attacking the organization's AI systems. MITRE lists few counter-measures an organization applies against them, so each one is countered here through the ATT&CK techniques it speeds up: an exploit written by an AI agent still needs an unpatched service, a deepfake call still needs a request nobody checks. A technique keeps the ATLAS mitigations an organization applies itself (keep), and gains the preventive mitigations of its ATT&CK techniques (attack). Threat intelligence programs (not_counted) tell defenders what is coming but do not stop a technique: they do not count in this profile.",
+ "not_counted": ["AML.M0042", "M1019"],
+ "techniques": {
+  "AML.T0016": {"attack": ["T1588"], "keep": []},
+  "AML.T0017": {"attack": ["T1587", "T1190", "T1203", "T1210", "T1068"], "keep": ["AML.M0035"]},
+  "AML.T0052": {"attack": ["T1566", "T1598", "T1534"], "keep": ["AML.M0018", "AML.M0034"]},
+  "AML.T0073": {"attack": ["T1566", "T1598"], "keep": []},
+  "AML.T0088": {"attack": ["T1566", "T1598"], "keep": ["AML.M0009", "AML.M0034"]},
+  "AML.T0102": {"attack": ["T1059"], "keep": []},
+  "AML.T0116": {"attack": ["T1595", "T1592", "T1589", "T1590", "T1596"], "keep": ["AML.M0000", "AML.M0039"]},
+  "AML.T0117": {"attack": ["T1021", "T1210", "T1570", "T1078", "T1068"], "keep": ["AML.M0039"]},
+  "AML.T0118": {"attack": ["T1071", "T1102"], "keep": []},
+  "AML.T0124": {"attack": ["T1071", "T1059", "T1078", "T1570"], "keep": []},
+  "AML.T0134": {"attack": ["T1027", "T1036"], "keep": []}
+ }
+}

@@ -29,6 +29,7 @@ from vigie.assess.engine import (
     observed_techniques,
 )
 from vigie.assess.knowledge import ProfileError, default_knowledge
+from vigie.assess.offense import ai_offense, is_ai_offense
 from vigie.assess.render import render_html as render_assessment_html
 from vigie.assess.render import render_json as render_assessment_json
 from vigie.assess.render import render_markdown as render_assessment_markdown
@@ -354,6 +355,22 @@ def _parser() -> argparse.ArgumentParser:
         metavar="GROUP",
         help="threat profile: keep the ATT&CK techniques of this group (id, name or alias, "
         "e.g. G0016, APT29, FIN7); repeatable, or comma-separated",
+    )
+    evaluate.add_argument(
+        "--ai-offense",
+        action="store_true",
+        help="threat profile for MITRE ATLAS: keep the techniques where the adversary uses "
+        "AI (autonomous reconnaissance, exploits written by an agent, deepfake phishing), "
+        "countered through the ATT&CK techniques they speed up, instead of the attacks on "
+        "your own AI systems",
+    )
+    evaluate.add_argument(
+        "--rule",
+        choices=("strongest", "weakest"),
+        default="strongest",
+        help="how a technique's level follows from its mitigations: as hard as the strongest "
+        "assessed one (default) or the weakest, so that a mature control no longer hides an "
+        "immature one",
     )
     evaluate.add_argument(
         "--baseline",
@@ -848,6 +865,8 @@ def _assess(args: argparse.Namespace) -> int:
             hint = "add --map: Vigie proposes the mitigations of each control from its wording"
         raise UsageError(str(exc), hint) from exc
     knowledge = default_knowledge()
+    if args.ai_offense:
+        knowledge = ai_offense(knowledge)
     profile = None
     if args.sector or args.group:
         names = [name for value in args.group or [] for name in value.split(",") if name.strip()]
@@ -916,6 +935,7 @@ def _assess(args: argparse.Namespace) -> int:
         detection=detection,
         detection_source=detection_source,
         baseline=baseline,
+        rule=args.rule,
     )
     assessment.suggested = suggested
     args.output.mkdir(parents=True, exist_ok=True)
@@ -1007,6 +1027,13 @@ def _mapping_summary(
 def _assessment_summary(console: Console, assessment: Assessment, with_logs: bool) -> None:
     q = assessment.questionnaire
     console.print(f"{q.title}: {q.answered} of {len(q.controls)} controls answered.")
+    if q.ratings:
+        read = ", ".join(f"{word} = {level:g}" for word, level in q.ratings.items())
+        console.print(f"Ratings in words read as levels: {read}.")
+    if assessment.rule == "weakest":
+        console.print("Rule: the weakest link (a technique is as hard as its weakest mitigation).")
+    if is_ai_offense(assessment.knowledge):
+        console.print("MITRE ATLAS threat profile: attacks augmented by AI.")
     if assessment.profile:
         console.print(
             f"Threat profile: {assessment.profile.label} "

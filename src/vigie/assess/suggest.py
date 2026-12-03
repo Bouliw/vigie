@@ -8,8 +8,13 @@ French, listed for each mitigation in ``data/keywords.json``:
 
 - matching ignores case, accents and punctuation, and works on whole words;
 - a phrase found counts one point per word, plus one;
-- a mitigation of MITRE ATLAS marked ``ai`` is proposed only when the control
-  speaks of AI (a word of ``context``), or when the phrase found does;
+- a mitigation of MITRE ATLAS marked ``ai`` is proposed only when the phrase
+  found speaks of AI itself (it has a word of ``context`` or ``model_words``),
+  or when such a word stands within six words of it: "segmentation" alone is
+  network segmentation, "segmentation des agents" is the segmentation of AI
+  agents. The words of an ``offense`` phrase ("attaques augmentées par l'IA",
+  "AI-powered attacks") do not count: there the AI is the attacker's, and a
+  control against such attacks is not a control of the organization's AI;
 - the mitigations scoring 2 or more are proposed, at most three, best first;
   from 4 points the proposal is *likely*, below it *possible*.
 
@@ -33,6 +38,7 @@ from vigie.assess.questionnaire import Control, Questionnaire
 MIN_SCORE = 2
 LIKELY_FROM = 4
 MAX_SUGGESTIONS = 3
+AI_WINDOW = 6  # words between a phrase and a word of AI, for the mitigations marked ai
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,7 @@ def keywords() -> dict[str, Any]:
     return {
         "context": list(dict.fromkeys(normalize(term) for term in raw["context"])),
         "model_words": list(dict.fromkeys(normalize(term) for term in raw["model_words"])),
+        "offense": list(dict.fromkeys(normalize(term) for term in raw.get("offense", ()))),
         "mitigations": {
             mitigation_id: {
                 # normalized form -> the term as written, shown to the user
@@ -104,11 +111,11 @@ def _first_spelling(terms: list[str]) -> dict[str, str]:
 def suggest(text: str, known: set[str] | None = None) -> list[Suggestion]:
     """The mitigations ``text`` points to, best first; ``known`` limits them to ids in use."""
     data = keywords()
-    padded = f" {normalize(text)} "
-    if not padded.strip():
+    words = normalize(text).split()
+    if not words:
         return []
-    has_context = any(f" {term} " in padded for term in data["context"])
-    ai_words = set(data["context"]) | set(data["model_words"])
+    padded = f" {' '.join(words)} "
+    near = _ai_positions(words, data)
     found = []
     for mitigation_id, entry in data["mitigations"].items():
         if known is not None and mitigation_id not in known:
@@ -117,7 +124,7 @@ def suggest(text: str, known: set[str] | None = None) -> list[Suggestion]:
         for term, written in entry["terms"].items():
             if f" {term} " not in padded:
                 continue
-            if entry["ai"] and not has_context and not (set(term.split()) & ai_words):
+            if entry["ai"] and not _near(words, term, near):
                 continue
             score += len(term.split()) + 1
             terms.append(written)
@@ -125,6 +132,38 @@ def suggest(text: str, known: set[str] | None = None) -> list[Suggestion]:
             found.append(Suggestion(mitigation_id, score, tuple(terms)))
     found.sort(key=lambda s: (-s.score, s.mitigation))
     return found[:MAX_SUGGESTIONS]
+
+
+def _starts(words: list[str], phrase: str) -> list[int]:
+    """Where ``phrase`` (normalized words) starts in ``words``."""
+    parts = phrase.split()
+    size = len(parts)
+    return [i for i in range(len(words) - size + 1) if words[i : i + size] == parts]
+
+
+def _ai_positions(words: list[str], data: dict[str, Any]) -> list[int]:
+    """The positions of the words that speak of AI, outside the phrases of offense."""
+    offense: set[int] = set()
+    for phrase in data["offense"]:
+        for start in _starts(words, phrase):
+            offense.update(range(start, start + len(phrase.split())))
+    positions: set[int] = set()
+    for term in [*data["context"], *data["model_words"]]:
+        for start in _starts(words, term):
+            span = set(range(start, start + len(term.split())))
+            if not span & offense:
+                positions.update(span)
+    return sorted(positions)
+
+
+def _near(words: list[str], term: str, positions: list[int]) -> bool:
+    """Whether an occurrence of ``term`` has a word of AI in it or within the window."""
+    size = len(term.split())
+    return any(
+        start - AI_WINDOW <= position <= start + size - 1 + AI_WINDOW
+        for start in _starts(words, term)
+        for position in positions
+    )
 
 
 def map_questionnaire(

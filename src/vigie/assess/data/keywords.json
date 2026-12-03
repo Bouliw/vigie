@@ -1,5 +1,5 @@
 {
- "about": "Words and phrases, in English and French, that point a control of a questionnaire to a MITRE mitigation. vigie assess --map uses them to propose the mitigations of controls that name none. Matching ignores case, accents and punctuation; a phrase counts more than a single word. A mitigation marked ai applies to AI systems: it is proposed only when the control has a word of context, or when the phrase found has a word of context or of model_words.",
+ "about": "Words and phrases, in English and French, that point a control of a questionnaire to a MITRE mitigation. vigie assess --map uses them to propose the mitigations of controls that name none. Matching ignores case, accents and punctuation; a phrase counts more than a single word. A mitigation marked ai applies to AI systems: it is proposed only when the phrase found has a word of context or of model_words, or when such a word stands within six words of it. The words of an offense phrase do not count: there the AI is the attacker's.",
  "context": [
   "ai",
   "ia",
@@ -32,6 +32,58 @@
   "modeles",
   "agent",
   "agents"
+ ],
+ "offense": [
+  "augmentee par l ia",
+  "augmentees par l ia",
+  "augmente par l ia",
+  "augmentes par l ia",
+  "assistee par l ia",
+  "assistees par l ia",
+  "assiste par l ia",
+  "assistes par l ia",
+  "boostee par l ia",
+  "boostees par l ia",
+  "pilotee par l ia",
+  "pilotees par l ia",
+  "dopee a l ia",
+  "dopees a l ia",
+  "generee par l ia",
+  "generees par l ia",
+  "utilisation offensive de l ia",
+  "usage offensif de l ia",
+  "ia offensive",
+  "attaque ia",
+  "attaques ia",
+  "attaques par ia",
+  "attaques par l ia",
+  "cyberattaques par l ia",
+  "ai powered attack",
+  "ai powered attacks",
+  "ai enabled attack",
+  "ai enabled attacks",
+  "ai assisted attack",
+  "ai assisted attacks",
+  "ai augmented",
+  "ai driven attack",
+  "ai driven attacks",
+  "offensive ai",
+  "offensive use of ai",
+  "ai generated phishing",
+  "ai based attacks",
+  "l ia par les attaquants",
+  "l ia par l attaquant",
+  "ia par les attaquants",
+  "ai by attackers",
+  "ai by the attacker",
+  "use of ai by attackers",
+  "cybermenaces liees a l ia",
+  "cybermenace liee a l ia",
+  "menaces liees a l ia",
+  "menace liee a l ia",
+  "ai enabled threats",
+  "ai driven threats",
+  "ai powered threats"
  ],
  "mitigations": {
   "M1013": {
@@ -74,8 +126,9 @@
     "penetration test",
     "test d intrusion",
     "tests d intrusion",
-    "attack surface",
-    "surface d attaque"
+    "attack surface management",
+    "gestion de la surface d attaque",
+    "easm"
    ]
   },
   "M1017": {
@@ -112,7 +165,11 @@
     "identity and access management",
     "gestion des identites",
     "least privilege",
-    "moindre privilege"
+    "moindre privilege",
+    "cycle de vie des identites",
+    "arrivees mobilites departs",
+    "arrivee mobilite depart",
+    "creation modification et suppression des acces"
    ]
   },
   "M1019": {
@@ -123,7 +180,10 @@
     "renseignement sur la menace",
     "veille sur la menace",
     "veille cyber",
-    "threat hunting"
+    "threat hunting",
+    "veille sur les cybermenaces",
+    "veille sur les menaces",
+    "threat watch"
    ]
   },
   "M1020": {
@@ -292,7 +352,15 @@
     "passkey",
     "passkeys",
     "carte a puce",
-    "smart card"
+    "smart card",
+    "phishing resistant",
+    "resistant au phishing",
+    "resistants au phishing",
+    "resistant a l hameconnage",
+    "resistants a l hameconnage",
+    "resistante a l hameconnage",
+    "resistantes a l hameconnage",
+    "multifacteur"
    ]
   },
   "M1033": {
@@ -497,7 +565,6 @@
     "supervision de securite",
     "supervision securite",
     "soc",
-    "detection",
     "monitoring",
     "event logs",
     "traces"
@@ -547,14 +614,20 @@
     "gestion des correctifs",
     "correctifs",
     "correctifs de securite",
-    "mises a jour",
-    "mise a jour",
-    "updates",
     "update software",
     "maintien en condition de securite",
     "mcs",
     "obsolescence",
-    "obsolete"
+    "obsolete",
+    "mises a jour de securite",
+    "mise a jour de securite",
+    "mises a jour logicielles",
+    "mise a jour des logiciels",
+    "mises a jour des logiciels",
+    "mise a jour des systemes",
+    "security updates",
+    "software updates",
+    "delais de correction"
    ]
   },
   "M1052": {
@@ -579,11 +652,8 @@
     "immutable backup",
     "sauvegardes immuables",
     "pra",
-    "pca",
     "disaster recovery",
-    "plan de reprise",
-    "plan de continuite",
-    "resilience"
+    "plan de reprise"
    ]
   },
   "M1054": {
@@ -619,7 +689,13 @@
     "communication de crise",
     "crisis communication",
     "cellule de crise",
-    "moyens de communication alternatifs"
+    "moyens de communication alternatifs",
+    "contre appel",
+    "contre appels",
+    "call back",
+    "callback",
+    "canal independant",
+    "verification independante"
    ]
   },
   "AML.M0000": {
@@ -687,10 +763,11 @@
   },
   "AML.M0006": {
    "terms": [
-    "ensemble",
-    "ensembles",
     "ensemble methods",
-    "modeles multiples"
+    "modeles multiples",
+    "methodes d ensemble",
+    "modeles d ensemble",
+    "ensemble learning"
    ],
    "ai": true
   },
@@ -1145,14 +1222,14 @@
    "terms": [
     "external resources",
     "ressources externes",
-    "lifecycle",
-    "cycle de vie",
     "third party ai",
     "fournisseurs ia",
     "ai suppliers",
-    "supply chain",
-    "chaine d approvisionnement",
-    "tiers"
+    "cycle de vie des ressources externes",
+    "serveurs mcp",
+    "mcp servers",
+    "outils des agents",
+    "agent tools"
    ],
    "ai": true
   }

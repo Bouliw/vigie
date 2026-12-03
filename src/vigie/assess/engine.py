@@ -6,7 +6,10 @@ The reasoning, kept simple enough to be explained to the people assessed:
    mitigation is as strong as the most mature control implementing it.
 2. A technique is as hard as the strongest mitigation MITRE lists against it:
    with maturity ``m`` on a scale of ``s``, the ratio ``m / s`` is below 0.4 =
-   *facilitated*, below 0.8 = *partly hindered*, and from 0.8 = *hindered*. A
+   *facilitated*, below 0.8 = *partly hindered*, and from 0.8 = *hindered*.
+   With the *weakest link* rule (``rule="weakest"``), a technique is as hard as
+   the weakest of its assessed mitigations instead: one mature counter-measure
+   (user training) no longer hides an immature one (MFA). A
    technique none of whose mitigations was assessed is *not assessed*, and one
    MITRE lists no preventive mitigation for (most of Reconnaissance, many
    Discovery techniques) *cannot be prevented by controls*.
@@ -75,6 +78,7 @@ STATUS_LABELS = {
     "unassessed": "Not assessed",
 }
 PRIORITY_LIMIT = 12
+RULES = ("strongest", "weakest")  # how a technique's level follows from its mitigations
 # Stages played out away from the organization: their techniques count half in
 # the priorities, which aim at what an organization's controls stop first.
 PRE_COMPROMISE = frozenset({"reconnaissance", "resource-development", "ai-attack-adaptation"})
@@ -152,6 +156,8 @@ class Assessment:
     # Mitigations proposed from the wording of controls that named none (--map):
     # control id -> [{"mitigation", "score", "terms"}]
     suggested: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    rule: str = "strongest"  # "weakest": a technique is as hard as its weakest mitigation
+    knowledge: KnowledgeBase | None = None  # the MITRE knowledge it was computed with
 
     @property
     def scale(self) -> int:
@@ -272,13 +278,18 @@ def assess(
     detection: dict[str, int] | None = None,
     detection_source: str = "",
     baseline: Questionnaire | None = None,
+    rule: str = "strongest",
 ) -> Assessment:
     """Run the assessment of ``questionnaire``.
 
     ``observed`` counts alerts per technique id, ``profile`` keeps the ATT&CK
     techniques of some groups, ``detection`` counts detection rules per technique
-    id, and ``baseline`` is a previous questionnaire to compare with.
+    id, ``baseline`` is a previous questionnaire to compare with, and ``rule``
+    says whether a technique is as hard as its strongest assessed mitigation
+    (``"strongest"``) or its weakest (``"weakest"``).
     """
+    if rule not in RULES:
+        raise ValueError(f"unknown rule {rule!r}; expected one of {', '.join(RULES)}")
     knowledge = knowledge or default_knowledge()
     scale = questionnaire.scale
     seen = _by_parent(observed or {})
@@ -297,14 +308,22 @@ def assess(
     levels = _levels(questionnaire.controls)
     results = tuple(
         _framework(
-            _in_profile(framework, profile), questionnaire.controls, levels, scale, seen, detected
+            _in_profile(framework, profile),
+            questionnaire.controls,
+            levels,
+            scale,
+            seen,
+            detected,
+            rule,
         )
         for framework in knowledge.frameworks
     )
-    priorities = _priorities(questionnaire, results, scale)
+    priorities = _priorities(questionnaire, results, scale, levels, rule)
     previous = None
     if baseline is not None:
-        previous = assess(baseline, knowledge, observed, profile=profile, detection=detection)
+        previous = assess(
+            baseline, knowledge, observed, profile=profile, detection=detection, rule=rule
+        )
     return Assessment(
         questionnaire=questionnaire,
         frameworks=results,
@@ -315,6 +334,8 @@ def assess(
         detection=detected,
         detection_source=detection_source,
         baseline=previous,
+        rule=rule,
+        knowledge=knowledge,
     )
 
 
@@ -394,13 +415,30 @@ def _levels(controls: list[Control]) -> tuple[dict[str, float], dict[str, float]
 
 
 def _technique_level(
-    technique: AttackTechnique, levels: tuple[dict[str, float], dict[str, float]]
+    technique: AttackTechnique,
+    levels: tuple[dict[str, float], dict[str, float]],
+    rule: str = "strongest",
 ) -> float | None:
     by_mitigation, by_technique = levels
     found = [by_mitigation[m] for m in technique.mitigations if m in by_mitigation]
     if technique.id in by_technique:
         found.append(by_technique[technique.id])
-    return max(found) if found else None
+    if not found:
+        return None
+    return min(found) if rule == "weakest" else max(found)
+
+
+def _raised(
+    levels: tuple[dict[str, float], dict[str, float]], control: Control, target: float
+) -> tuple[dict[str, float], dict[str, float]]:
+    """The levels once ``control`` is raised to ``target``."""
+    by_mitigation, by_technique = dict(levels[0]), dict(levels[1])
+    for mitigation_id in control.mitigations:
+        by_mitigation[mitigation_id] = max(by_mitigation.get(mitigation_id, -1), target)
+    for technique_id in control.techniques:
+        key = parent_id(technique_id)
+        by_technique[key] = max(by_technique.get(key, -1), target)
+    return by_mitigation, by_technique
 
 
 def _evaluate(
@@ -411,6 +449,7 @@ def _evaluate(
     scale: int,
     seen: dict[str, int],
     detected: dict[str, int] | None = None,
+    rule: str = "strongest",
 ) -> TechniqueResult:
     mapped = [
         control
@@ -420,7 +459,7 @@ def _evaluate(
     ]
     implemented = {m for control in mapped for m in control.mitigations}
     uncovered = tuple(m for m in technique.mitigations if m not in implemented)
-    level = _technique_level(technique, levels)
+    level = _technique_level(technique, levels, rule)
     direct = any(parent_id(t) == technique.id for c in mapped for t in c.techniques)
     if not technique.preventable and not direct:
         status, exposure = "unpreventable", 1.0
@@ -453,9 +492,12 @@ def _framework(
     scale: int,
     seen: dict[str, int],
     detected: dict[str, int] | None = None,
+    rule: str = "strongest",
 ) -> FrameworkResult:
     evaluated = {
-        technique.id: _evaluate(technique, framework.key, controls, levels, scale, seen, detected)
+        technique.id: _evaluate(
+            technique, framework.key, controls, levels, scale, seen, detected, rule
+        )
         for technique in framework.techniques
     }
     stages = []
@@ -525,7 +567,11 @@ def _share(members: list[TechniqueResult]) -> float | None:
 
 
 def _priorities(
-    questionnaire: Questionnaire, results: tuple[FrameworkResult, ...], scale: int
+    questionnaire: Questionnaire,
+    results: tuple[FrameworkResult, ...],
+    scale: int,
+    levels: tuple[dict[str, float], dict[str, float]],
+    rule: str = "strongest",
 ) -> list[Priority]:
     target = target_level(scale)
     on_path = {stage.step.technique.id for result in results for stage in result.path if stage.step}
@@ -542,11 +588,17 @@ def _priorities(
         relieved = []
         gain = 0.0
         path_count = observed = 0
+        raised = _raised(levels, control, target) if rule == "weakest" else levels
         for technique_id in sorted(techniques):
             technique = techniques[technique_id]
             if technique.status != "facilitated" or control.id not in technique.controls:
                 continue
             if status_of(target, scale) == "facilitated":
+                continue
+            if rule == "weakest" and (
+                status_of(_technique_level(technique.technique, raised, rule), scale)
+                == "facilitated"
+            ):
                 continue
             relieved.append(technique_id)
             factor = 1.0

@@ -96,7 +96,8 @@ def test_csv_with_french_headers_semicolons_and_loose_values(tmp_path):
     assert loaded.controls[2].maturity is None
     warnings = " ".join(loaded.warnings)
     assert "PC-04 maps to no MITRE mitigation" in warnings
-    assert "appears twice" in warnings and "'oui' is not a number" in warnings
+    assert "appears twice" in warnings
+    assert "'oui' is neither a number nor a known rating" in warnings
     assert loaded.title == "controles"
 
 
