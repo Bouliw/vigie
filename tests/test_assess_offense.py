@@ -343,7 +343,7 @@ def test_the_page_and_python_agree(tmp_path, seed, rule, offense):
     out = subprocess.run(
         [NODE, str(harness), str(page), str(data)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # the French text Node writes, on Windows too
         check=True,
         timeout=60,
     )
