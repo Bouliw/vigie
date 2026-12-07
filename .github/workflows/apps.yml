@@ -27,7 +27,11 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install Vigie and PyInstaller
-        run: pip install . pyinstaller==6.22.3
+        shell: bash
+        run: |
+          pip install --require-hashes -r .github/requirements/apps.txt
+          pip wheel --no-deps -w wheelhouse .
+          pip install --no-deps wheelhouse/*.whl
       - name: Build Vigie.exe
         run: pyinstaller --noconfirm --clean packaging/vigie.spec
       - name: Run the demo with the built program
@@ -63,7 +67,11 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install Vigie and PyInstaller
-        run: pip install . pyinstaller==6.22.3
+        shell: bash
+        run: |
+          pip install --require-hashes -r .github/requirements/apps.txt
+          pip wheel --no-deps -w wheelhouse .
+          pip install --no-deps wheelhouse/*.whl
       - name: Build Vigie.app
         run: pyinstaller --noconfirm --clean packaging/vigie.spec
       - name: Check the bundle and its signature
@@ -128,3 +136,14 @@ jobs:
             gh release create "$GITHUB_REF_NAME" apps/Vigie-windows.zip apps/Vigie-macos.zip \
               --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
           fi
+
+  # Signs the two apps with Sigstore once they are attached to the release.
+  sign:
+    name: Sign the release
+    needs: release
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/sign-releases.yml
+    with:
+      tags: ${{ github.ref_name }}
