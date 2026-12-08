@@ -605,6 +605,6 @@
 
   route();
   beat();
-  api("GET", "/api/update").then(showUpdate).catch(function () { /* the box stays as it was */ });
+  api("GET", "/api/update").then(showUpdate).catch(function () { checkBox.disabled = false; });
 })();
 {% endraw %}

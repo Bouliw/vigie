@@ -60,10 +60,11 @@ Vigie.app.
 When a newer version is out, the app says so at the top of its page, with a
 link to the release: download the new zip and replace the Vigie folder or
 Vigie.app with it; reports and settings are kept. To find out, the app asks
-GitHub for the number of the latest version, at most once a day, and sends
-nothing else. Untick **Check for new versions** at the bottom of its home page
-to stop it, or set `VIGIE_NO_UPDATE_CHECK=1` to turn it off for every user of
-a computer.
+GitHub for the number of the latest version, at most once a day; nothing about
+you or your logs is sent. Untick **Check for new versions** at the bottom of
+its home page to stop it, or set `VIGIE_NO_UPDATE_CHECK=1` in the environment
+Vigie starts in (on macOS, apps opened from the Finder take it from
+`launchctl setenv VIGIE_NO_UPDATE_CHECK 1`, which lasts until the next restart).
 
 The Mac app runs on Apple silicon (M1 and later). On an Intel Mac, use the
 installer below, which needs Python.

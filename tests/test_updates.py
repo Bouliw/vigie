@@ -180,12 +180,72 @@ def test_asks_once_a_day():
     assert fetch.calls == 2
 
 
-def test_offline_asks_again_next_time():
-    fetch = Fetch(latest=None)
-    check = UpdateCheck(fetch=fetch, now=Clock(), current="0.7.0")
+def test_offline_waits_an_hour_before_asking_again():
+    fetch, clock = Fetch(latest=None), Clock()
+    check = UpdateCheck(fetch=fetch, now=clock, current="0.7.0")
     assert check.newer() is None
+    clock.now += 600
     assert check.newer() is None
+    assert fetch.calls == 1
+    clock.now += updates.RETRY_AFTER
+    fetch.latest = "0.8.0"
+    assert check.newer() == "0.8.0"
     assert fetch.calls == 2
+
+
+def test_a_slow_github_does_not_hold_the_page():
+    release = threading.Event()
+
+    def slow():
+        release.wait(5)
+        return "0.8.0"
+
+    check = UpdateCheck(fetch=slow, now=Clock(), current="0.7.0", wait=0.05)
+    assert check.newer() is None  # the page goes on without the answer
+    assert check.newer() is None  # and a second page does not start a second question
+    release.set()
+    asking = check._asking
+    if asking is not None:
+        asking.join(5)
+    assert check.newer() == "0.8.0"  # the answer is there for the next page
+
+
+def test_the_answer_is_kept_in_memory_when_settings_cannot_be_written(monkeypatch):
+    def unwritable(_changes):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(updates, "save_config", unwritable)
+    fetch = Fetch()
+    check = UpdateCheck(fetch=fetch, now=Clock(), current="0.7.0")
+    assert check.newer() == "0.8.0"
+    assert check.newer() == "0.8.0"
+    assert fetch.calls == 1
+
+
+def test_a_deeply_nested_answer_is_refused():
+    assert updates.version_from_release(b"[" * 200_000) is None
+
+
+def test_macos_falls_back_on_the_system_certificates(monkeypatch, tmp_path):
+    loaded = []
+
+    class Context:
+        def get_ca_certs(self):
+            return []
+
+        def load_verify_locations(self, cafile):
+            loaded.append(cafile)
+
+    bundle = tmp_path / "cert.pem"
+    bundle.write_text("certificates", encoding="utf-8")
+    monkeypatch.setattr(updates.ssl, "create_default_context", Context)
+    monkeypatch.setattr(updates, "MACOS_CERTS", bundle)
+    monkeypatch.setattr(updates.sys, "platform", "darwin")
+    updates.ssl_context()
+    assert loaded == [str(bundle)]
+    monkeypatch.setattr(updates.sys, "platform", "linux")
+    updates.ssl_context()
+    assert loaded == [str(bundle)]  # elsewhere the system's own store is used as is
 
 
 def test_a_clock_set_back_asks_again():
