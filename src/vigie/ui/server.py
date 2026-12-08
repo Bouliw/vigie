@@ -15,7 +15,10 @@ reads logs, it is strict about who talks to it:
   copies in a private temporary folder (deleted when the analysis ends and
   when the server stops), and the reports it wrote itself;
 * it stops on Ctrl-C, or a few minutes after the last open page stopped
-  checking in.
+  checking in;
+* the only request it sends out is a question to GitHub, at most once a day,
+  about the number of the latest release (:mod:`vigie.updates`), which the
+  user or the machine can turn off.
 """
 
 from __future__ import annotations
@@ -62,6 +65,7 @@ from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
+from vigie.updates import UpdateCheck
 from vigie.userdirs import data_dir
 from vigie.watch import FOLLOWED_FORMATS, FileSource, Source, Watcher, describe
 
@@ -394,6 +398,7 @@ class App:
         idle_timeout: float = IDLE_TIMEOUT,
         opener: Callable[[str], Any] = webbrowser.open,
         reveal: Callable[[Path], Any] | None = None,
+        updates: UpdateCheck | None = None,
     ) -> None:
         self.token = token or secrets.token_urlsafe(32)
         self.reports_dir = reports_dir or data_dir() / "reports"
@@ -407,6 +412,7 @@ class App:
         self.last_seen = time.monotonic()
         self.opener = opener
         self.reveal = reveal or reveal_in_file_manager
+        self.updates = updates or UpdateCheck()
         self.port = 0
         self._ruleset: RuleSet | None = None
         self._lock = threading.Lock()
@@ -547,6 +553,19 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                 }
             )
+        elif method == "GET" and parts == ["api", "update"]:
+            self._send_json(app.updates.state())
+        elif method == "PUT" and parts == ["api", "update"]:
+            enabled = self._read_json().get("enabled")
+            if not isinstance(enabled, bool):
+                raise HTTPError(HTTPStatus.BAD_REQUEST, "enabled must be true or false")
+            try:
+                app.updates.set_enabled(enabled)
+            except OSError as exc:
+                raise HTTPError(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, "the setting could not be saved"
+                ) from exc
+            self._send_json(app.updates.state())
         elif method == "POST" and parts == ["api", "heartbeat"]:
             self._read_json()
             self._send_json({"ok": True})

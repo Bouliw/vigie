@@ -44,13 +44,22 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   </div>
 </header>
 
+<div class="update" id="update" role="status" hidden>
+  <div class="wrap">
+    <span class="update-dot" aria-hidden="true"></span>
+    <p><strong id="update-version"></strong> <span class="muted" id="update-current"></span></p>
+    <a class="btn" id="update-link" href="#" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>Download</a>
+    <button type="button" class="btn btn-quiet btn-icon" id="update-hide" aria-label="Hide until the next version"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+</div>
+
 <main id="main">
 
 <section class="view" id="view-home" aria-labelledby="home-title">
   <div class="wrap narrow">
     <div class="intro">
       <h1 id="home-title">What happened in these logs?</h1>
-      <p class="lede">Vigie reads Windows, Linux, macOS and AI agent logs, runs {{ rules }} detection rules on them and explains what it finds, mapped to MITRE ATT&amp;CK and ATLAS. Nothing leaves this computer.</p>
+      <p class="lede">Vigie reads Windows, Linux, macOS and AI agent logs, runs {{ rules }} detection rules on them and explains what it finds, mapped to MITRE ATT&amp;CK and ATLAS. Your logs never leave this computer.</p>
     </div>
 
     <div class="drop" id="drop" tabindex="-1">
@@ -84,6 +93,11 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       <h2 id="recent-title">Recent analyses</h2>
       <ul class="recent-list" id="recent-list"></ul>
     </section>
+
+    <p class="about muted">
+      <span>Vigie {{ version }}</span>
+      <label class="check" title="Once a day, Vigie asks GitHub for the number of the latest version. Nothing else is sent."><input type="checkbox" id="check-updates" disabled> Check for new versions</label>
+    </p>
   </div>
 </section>
 

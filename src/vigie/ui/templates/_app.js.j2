@@ -571,7 +571,40 @@
     api("POST", "/api/watches/" + watch.id + "/stop").catch(function (err) { toast(err.message); });
   });
 
+  // ---- New versions: the server asks GitHub at most once a day, only when the box is ticked ----
+  var PAGE_PREFIX = "https://github.com/Bouliw/vigie/releases/tag/v";
+  var checkBox = $("#check-updates");
+  var updateBar = $("#update");
+  function hiddenVersion() {
+    try { return localStorage.getItem("vigie-update-hidden"); } catch (e) { return null; }
+  }
+  function showUpdate(data) {
+    checkBox.checked = !!data.enabled;
+    checkBox.disabled = !!data.managed;
+    if (data.managed) { checkBox.parentNode.title = "Turned off on this computer (VIGIE_NO_UPDATE_CHECK)."; }
+    var next = data.available;
+    var valid = next && /^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$/.test(next.version) && next.page === PAGE_PREFIX + next.version;
+    if (!valid || hiddenVersion() === next.version) { updateBar.hidden = true; return; }
+    $("#update-version").textContent = "Vigie " + next.version + " is out.";
+    $("#update-current").textContent = "This is " + data.current + ".";
+    $("#update-link").href = next.page;
+    updateBar.hidden = false;
+  }
+  checkBox.addEventListener("change", function () {
+    var on = checkBox.checked;
+    checkBox.disabled = true;
+    api("PUT", "/api/update", { enabled: on }).then(function (data) {
+      showUpdate(data);
+      toast(on ? "Vigie will check for new versions once a day" : "Vigie will not check for new versions");
+    }).catch(function (err) { checkBox.checked = !on; checkBox.disabled = false; toast(err.message); });
+  });
+  $("#update-hide").addEventListener("click", function () {
+    try { localStorage.setItem("vigie-update-hidden", $("#update-link").href.slice(PAGE_PREFIX.length)); } catch (e) { /* storage blocked */ }
+    updateBar.hidden = true;
+  });
+
   route();
   beat();
+  api("GET", "/api/update").then(showUpdate).catch(function () { /* the box stays as it was */ });
 })();
 {% endraw %}

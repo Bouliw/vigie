@@ -31,6 +31,19 @@ label.btn { position: relative; }
 a.btn { text-decoration: none; }
 .btn[disabled] { opacity: .5; cursor: default; transform: none; }
 
+/* A newer version is out */
+.update { background: var(--accent-soft); border-bottom: 1px solid var(--line); animation: slidein .55s var(--spring) both; }
+.update[hidden] { display: none; }
+.update .wrap { display: flex; align-items: center; gap: 12px; min-height: 52px; padding-block: 8px; }
+.update p { margin: 0 auto 0 0; font-size: 14.5px; }
+.update-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--beacon); flex: none; }
+.update .btn { height: 32px; font-size: 13.5px; }
+.about { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap;
+  margin: 44px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.check input[disabled] { cursor: default; }
+
 /* Drop zone: the heart of the home screen */
 .drop { position: relative; border: 2px dashed var(--line-strong); border-radius: 22px; background: var(--surface);
   transition: border-color .2s, background-color .2s, transform .5s var(--spring), box-shadow .3s; outline: none; }

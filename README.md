@@ -57,6 +57,14 @@ the `app.log` file, which says what went wrong if Vigie does not open, are in
 macOS. To remove the app, delete the Vigie folder (and its Desktop icon) or
 Vigie.app.
 
+When a newer version is out, the app says so at the top of its page, with a
+link to the release: download the new zip and replace the Vigie folder or
+Vigie.app with it; reports and settings are kept. To find out, the app asks
+GitHub for the number of the latest version, at most once a day, and sends
+nothing else. Untick **Check for new versions** at the bottom of its home page
+to stop it, or set `VIGIE_NO_UPDATE_CHECK=1` to turn it off for every user of
+a computer.
+
 The Mac app runs on Apple silicon (M1 and later). On an Intel Mac, use the
 installer below, which needs Python.
 
@@ -122,8 +130,9 @@ your browser, served from your own computer only: drop log files or a folder,
 or try the sample logs, follow the analysis, then read the report, open it in
 the browser or show its file. The Watch tab follows logs as they are written,
 with alerts as they come. The Assess tab rates your controls against MITRE
-ATT&CK and ATLAS, on its own or crossed with the alerts of a report. Nothing
-leaves your computer.
+ATT&CK and ATLAS, on its own or crossed with the alerts of a report. Your logs
+never leave your computer; the app's only request out is the daily question to
+GitHub about the latest version number, which you can turn off.
 
 ![The Vigie app: drop logs, or try the sample logs; recent analyses below](docs/ui-home.png)
 
