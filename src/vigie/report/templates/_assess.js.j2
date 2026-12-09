@@ -1358,7 +1358,11 @@
         var cells = {}, max = -1;
         Array.prototype.forEach.call(row.getElementsByTagName("c"), function (cell, k) {
           var ref = (cell.getAttribute("r") || "").replace(/\d+/g, ""), col = k;
-          if (ref) { col = 0; for (var j = 0; j < ref.length; j++) { col = col * 26 + (ref.charCodeAt(j) - 64); } col -= 1; }
+          if (ref) {
+            col = 0; for (var j = 0; j < ref.length && j < 4; j++) { col = col * 26 + (ref.toUpperCase().charCodeAt(j) - 64); } col -= 1;
+            // A forged reference such as ZZZZZZZZ1 would make rows millions of cells wide.
+            if (ref.length > 3 || col < 0 || col >= 16384) { throw new Error("a cell of the workbook lies beyond the last column of Excel (XFD)"); }
+          }
           var type = cell.getAttribute("t") || "", v = cell.getElementsByTagName("v")[0], value = "";
           if (type === "s" && v) { value = shared[parseInt(v.textContent, 10)] || ""; }
           else if (type === "inlineStr") { value = Array.prototype.map.call(cell.getElementsByTagName("t"), function (t) { return t.textContent; }).join(""); }

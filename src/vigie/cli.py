@@ -51,7 +51,6 @@ from vigie.watch import (
     FOLLOWED_FORMATS,
     JOURNALCTL,
     LOG_COMMAND,
-    WEVTUTIL,
     WINDOWS_CHANNELS,
     FileSource,
     JournaldSource,
@@ -63,6 +62,7 @@ from vigie.watch import (
     desktop_notifier,
     journal_access_hint,
     windows_sources,
+    windows_wevtutil,
 )
 
 RENDERERS = {"html": render_html, "md": render_markdown, "json": render_json}
@@ -1108,7 +1108,7 @@ def _watch(args: argparse.Namespace) -> int:
             "it needs Linux with journalctl",
             "on a system with an auth.log, follow it instead: vigie watch /var/log/auth.log",
         )
-    if args.windows and (sys.platform != "win32" or not shutil.which(WEVTUTIL)):
+    if args.windows and (sys.platform != "win32" or not shutil.which(windows_wevtutil())):
         raise UsageError(
             "--windows reads the event log of the Windows machine Vigie runs on: it needs Windows"
         )

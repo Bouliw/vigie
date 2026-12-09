@@ -550,13 +550,21 @@ def _xml(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
     return ElementTree.fromstring(archive.read(name))
 
 
+MAX_COLUMN = 16_384  # XFD, the last column of Excel
+
+
 def _column_index(reference: str, fallback: int) -> int:
     letters = "".join(char for char in reference if char.isalpha())
     if not letters:
         return fallback
     index = 0
-    for char in letters.upper():
+    for char in letters.upper()[:4]:
         index = index * 26 + (ord(char) - 64)
+    if len(letters) > 3 or not 1 <= index <= MAX_COLUMN:
+        # A forged reference such as ZZZZZZZZ1 would make rows millions of cells wide.
+        raise QuestionnaireError(
+            "a cell of the workbook lies beyond the last column of Excel (XFD)"
+        )
     return index - 1
 
 

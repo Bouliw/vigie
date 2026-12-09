@@ -112,6 +112,11 @@ class AgentError(Exception):
     """The question could not be answered: no provider, or the provider failed."""
 
 
+class AgentTimeout(AgentError):
+    """No answer within the deadline: the exchange goes on in the background until its own
+    timeouts end it."""
+
+
 @dataclass(frozen=True)
 class AlertFacts:
     """What the model is told about an alert."""
@@ -205,17 +210,27 @@ def ask(
     alert: AlertFacts | None = None,
     provider: str = "auto",
     env: Mapping[str, str] | None = None,
+    finished: Callable[[], None] | None = None,
 ) -> Answer:
-    """Answer ``question`` about an alert (or about techniques alone) and verify the ids."""
-    if not question.strip():
-        raise AgentError("ask a question")
-    if not contexts:
-        raise AgentError("this alert maps to no MITRE ATLAS technique: nothing to ground on")
-    env = os.environ if env is None else env
-    name, call = resolve(provider, env)
-    text, model = _within(
-        DEADLINE, call, SYSTEM, build_prompt(question, alert, contexts, atlas.version)
-    )
+    """Answer ``question`` about an alert (or about techniques alone) and verify the ids.
+
+    ``finished`` is called once, when the exchange with the provider is really over: after the
+    answer, or later if it goes on in the background past the deadline.
+    """
+    handed = False
+    try:
+        if not question.strip():
+            raise AgentError("ask a question")
+        if not contexts:
+            raise AgentError("this alert maps to no MITRE ATLAS technique: nothing to ground on")
+        env = os.environ if env is None else env
+        name, call = resolve(provider, env)
+        prompt = build_prompt(question, alert, contexts, atlas.version)
+        handed = True
+        text, model = _within(DEADLINE, call, SYSTEM, prompt, finished)
+    finally:
+        if not handed and finished is not None:
+            finished()
     # Reasoning of the model is not part of the answer, even cut off before its end.
     text = clean(REASONING.sub("", text)).strip()
     if not text:
@@ -224,7 +239,9 @@ def ask(
     return Answer(text=marked, provider=name, model=clean(model)[:200], citations=citations)
 
 
-def _within(seconds: float, call: Call, system: str, user: str) -> tuple[str, str]:
+def _within(
+    seconds: float, call: Call, system: str, user: str, finished: Callable[[], None] | None = None
+) -> tuple[str, str]:
     """The result of ``call``, or an error once ``seconds`` have passed.
 
     Timeouts of the requests bound each read, not the exchange: a server that sends a
@@ -238,12 +255,15 @@ def _within(seconds: float, call: Call, system: str, user: str) -> tuple[str, st
             outcome.append((call(system, user), None))
         except Exception as exc:  # handed back to the caller below
             outcome.append((None, exc))
+        finally:
+            if finished is not None:
+                finished()
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(seconds)
     if not outcome:
-        raise AgentError(f"no answer within {seconds:.0f} seconds")
+        raise AgentTimeout(f"no answer within {seconds:.0f} seconds")
     result, error = outcome[0]
     if error is not None:
         raise error
@@ -602,12 +622,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+# A provider on this machine is reached directly, never through an HTTP(S)_PROXY of the environment:
+# the alert's events and the key must not leave the computer.
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _opener(url: str) -> urllib.request.OpenerDirector:
+    return _LOCAL_OPENER if is_loopback(url) else _OPENER
 
 
 def _answers(url: str, headers: dict[str, str] | None = None) -> bool:
     try:
         request = urllib.request.Request(url, headers=headers or {})
-        with _OPENER.open(request, timeout=PROBE_TIMEOUT) as response:
+        with _opener(url).open(request, timeout=PROBE_TIMEOUT) as response:
             return response.status == 200
     except (OSError, ValueError, http.client.HTTPException):
         return False
@@ -634,7 +661,7 @@ def _http(
         url, data=data, headers={"Content-Type": "application/json", **headers}
     )
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
+        with _opener(url).open(request, timeout=timeout) as response:
             raw = response.read(MAX_REPLY_BYTES + 1)
             reply = response.headers
     except urllib.error.HTTPError as exc:

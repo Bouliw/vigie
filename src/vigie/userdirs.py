@@ -17,6 +17,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -59,14 +61,28 @@ def load_config() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+_CONFIG_LOCK = threading.Lock()
+
+
 def save_config(changes: Mapping[str, Any]) -> None:
-    """Merge ``changes`` into the settings file (written whole, then renamed into place)."""
-    config = {**load_config(), **changes}
-    folder = config_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    partial = folder / ".config.json.tmp"
-    partial.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    partial.replace(folder / "config.json")
+    """Merge ``changes`` into the settings file (written whole, then renamed into place).
+
+    Writes are made one at a time, so the update check of a background thread cannot
+    bring back a setting the user has just changed.
+    """
+    with _CONFIG_LOCK:
+        config = {**load_config(), **changes}
+        folder = config_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(dir=folder, prefix=".config.", suffix=".tmp")
+        partial = Path(name)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps(config, indent=2, sort_keys=True) + "\n")
+            partial.replace(folder / "config.json")
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
 
 
 def desktop_dir(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path:

@@ -37,11 +37,31 @@ def _field(record: dict[str, Any], name: str) -> str | None:
     return None if value is None else str(value)
 
 
+_WATCHED = frozenset(name.lower() for name in IDENTIFIERS)
+
+
+def program_of(record: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The program of a journal entry, and the watched name it claimed if that name is not its own.
+
+    SYSLOG_IDENTIFIER is chosen by whoever writes the entry (``logger -t sshd`` lets any
+    user pose as sshd), while _COMM is filled in by the journal from the process that
+    wrote it, cut to 15 characters. An entry claiming to be a watched program but written
+    by another process is read as that process.
+    """
+    identifier = _field(record, "SYSLOG_IDENTIFIER")
+    comm = _field(record, "_COMM")
+    if identifier and comm and identifier.lower() in _WATCHED:
+        claimed, real = identifier.lower(), comm.lower()
+        if not (claimed.startswith(real) or real.startswith(claimed[:15])):
+            return comm, identifier
+    return identifier or comm, None
+
+
 def to_syslog_line(record: dict[str, Any]) -> str | None:
     """The auth.log line of a journal entry, or ``None`` if it has no message or time."""
     message = _field(record, "MESSAGE")
     realtime = _field(record, "__REALTIME_TIMESTAMP")
-    program = _field(record, "SYSLOG_IDENTIFIER") or _field(record, "_COMM")
+    program, _ = program_of(record)
     if message is None or program is None or not (realtime or "").isdigit():
         return None
     when = EPOCH + timedelta(microseconds=int(realtime or 0))
@@ -67,6 +87,10 @@ def parse_line(text: str, *, lineno: int, now: datetime, warnings: list[str]) ->
         return []
     line = to_syslog_line(record)
     if line is None:
+        return []
+    program, claimed = program_of(record)
+    if claimed is not None:  # not turned into events: a forged sshd line must not raise sshd alerts
+        warnings.append(f"{origin}: an entry signed {claimed} was written by {program}: skipped")
         return []
     result = authlog.parse_line(line, name=SOURCE_NAME, lineno=lineno, now=now)
     warnings += result.warnings

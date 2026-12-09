@@ -80,6 +80,21 @@ COOKIE = "vigie_token"
 REPORT_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 # Questions answered at once: a local model serves one or two, more would only queue.
 ASKING = threading.BoundedSemaphore(2)
+
+
+class _Slot:
+    """One place taken in a semaphore, given back once however many times it is called."""
+
+    def __init__(self, semaphore: threading.BoundedSemaphore) -> None:
+        self._semaphore, self._lock, self._held = semaphore, threading.Lock(), True
+
+    def __call__(self) -> None:
+        with self._lock:
+            if self._held:
+                self._held = False
+                self._semaphore.release()
+
+
 TOKEN_ID = re.compile(r"^[0-9a-f]{24}$")
 
 
@@ -818,9 +833,13 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(
                 HTTPStatus.TOO_MANY_REQUESTS, "other questions are being answered: try again"
             )
+        slot, keep = _Slot(ASKING), False
         try:
+            # The slot is given back when the exchange is really over, not at the deadline:
+            # an exchange given up there goes on in the background and still counts.
             answer = agent.ask(
                 question,
+                finished=slot,
                 atlas=atlas,
                 contexts=[
                     context
@@ -831,12 +850,16 @@ class Handler(BaseHTTPRequestHandler):
                     facts["title"], facts["level"], facts["description"], tuple(facts["events"])
                 ),
             )
+        except agent.AgentTimeout as exc:
+            keep = True  # the exchange in the background gives the slot back when it ends
+            raise HTTPError(HTTPStatus.BAD_GATEWAY, str(exc)[:500]) from exc
         except agent.AgentError as exc:
             raise HTTPError(HTTPStatus.BAD_GATEWAY, str(exc)[:500]) from exc
         except Exception as exc:  # a provider answering in an unforeseen way
             raise HTTPError(HTTPStatus.BAD_GATEWAY, "the provider failed to answer") from exc
         finally:
-            ASKING.release()
+            if not keep:
+                slot()
         return {
             "text": answer.text,
             "provider": answer.provider,
@@ -857,8 +880,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(
                     HTTPStatus.NOT_FOUND, "this report was made before Vigie 0.6: analyze again"
                 )
-            data = json.loads(observed_file.read_text(encoding="utf-8"))
-            observed = {str(k): int(v) for k, v in data.items()}
+            try:
+                data = json.loads(observed_file.read_text(encoding="utf-8"))
+                observed = {str(k): int(v) for k, v in data.items()}
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                raise HTTPError(
+                    HTTPStatus.NOT_FOUND,
+                    "the observations of this report cannot be read: analyze again",
+                ) from exc
         questionnaire = questionnaires.generic()
         ruleset = self.app.ruleset()
         rules = [*ruleset.detections, *ruleset.correlations]

@@ -48,6 +48,7 @@ def test_sudo_entry():
     entry = {
         **ENTRY,
         "SYSLOG_IDENTIFIER": "sudo",
+        "_COMM": "sudo",
         "MESSAGE": "   alice : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/alice ; "
         "USER=root ; COMMAND=/usr/bin/cat /etc/shadow",
     }
@@ -101,3 +102,12 @@ def test_lines_that_are_not_entries_are_reported():
 
 def test_identifiers_are_those_of_the_auth_log_parser():
     assert set(journald.IDENTIFIERS) == authlog.AUTH_PROGRAMS
+
+
+def test_entry_signed_by_another_program_is_read_as_its_writer():
+    # logger -t sshd-session lets any local user pose as sshd; the journal's _COMM tells the truth
+    warnings = []
+    assert parse({**ENTRY, "_COMM": "logger"}, warnings) == []
+    assert any("signed sshd-session was written by logger: skipped" in w for w in warnings)
+    # Names cut to 15 characters by the kernel, or another letter case, are the same program
+    assert parse({**ENTRY, "SYSLOG_IDENTIFIER": "sshd", "_COMM": "sshd-session"})

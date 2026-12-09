@@ -186,7 +186,7 @@ class FakeChannel:
 
     def __call__(self, command):
         self.commands.append(command)
-        assert command[:2] == ["wevtutil", "qe"]
+        assert command[0].endswith("wevtutil.exe") and command[1] == "qe"
         assert command[-3:] == ["/f:xml", "/e:Events", "/uni:true"]
         options = dict(option[1:].split(":", 1) for option in command[3:-3])
         records = self.records

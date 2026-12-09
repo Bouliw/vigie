@@ -48,7 +48,7 @@ OSASCRIPT = "/usr/bin/osascript"
 JOURNALCTL = "journalctl"
 JOURNAL_GROUPS = frozenset({"systemd-journal", "adm", "wheel"})
 NOTIFY_SEND = "notify-send"
-WEVTUTIL = "wevtutil"
+WEVTUTIL = "wevtutil"  # run from System32 (windows_wevtutil), never looked up in the current folder
 # The channels the shipped Windows rules read (Sysmon only where it is installed).
 WINDOWS_CHANNELS = ("Security", "System", "Microsoft-Windows-Sysmon/Operational")
 WINDOWS_PAGE = 32  # records asked for at each poll of a Windows channel
@@ -382,7 +382,15 @@ class WindowsEventSource:
         pass
 
     def _query(self, options: list[str]) -> list[ET.Element]:
-        command = [WEVTUTIL, "qe", self.channel, *options, "/f:xml", "/e:Events", "/uni:true"]
+        command = [
+            windows_wevtutil(),
+            "qe",
+            self.channel,
+            *options,
+            "/f:xml",
+            "/e:Events",
+            "/uni:true",
+        ]
         try:
             result = self.runner(command)
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -438,6 +446,13 @@ $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$title</text
 $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
 """  # noqa: E501
+
+
+def windows_wevtutil() -> str:
+    """wevtutil of System32: Windows looks in the current folder before the PATH, and
+    ``vigie watch --windows`` runs as an administrator."""
+    root = os.environ.get("SYSTEMROOT", r"C:\Windows")  # case-insensitive on Windows
+    return os.path.join(root, "System32", "wevtutil.exe")
 
 
 def windows_powershell() -> str:
