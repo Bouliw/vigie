@@ -1869,11 +1869,11 @@
   function exportReport(format, options) {
     var R = window.VigieRestitution;
     var stem = (options.client ? options.client.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() + "-" : "") + fileStem() + "-report";
-    var built;
-    try {
-      var model = R.buildModel({ result: compute(state.controls), DATA: DATA, state: state, theme: DATA.theme || null, T: typeof T === "function" ? T : null, options: options });
-      built = format === "pptx" ? R.toPptx(model, DATA.theme || null) : R.toPdf(model, DATA.theme || null);
-    } catch (err) { built = Promise.reject(err); }
+    var theme = DATA.theme || null, result = compute(state.controls);
+    var built = R.inspectTemplate(theme).then(function (info) {
+      var model = R.buildModel({ result: result, DATA: DATA, state: state, theme: theme, templateInfo: info, T: typeof T === "function" ? T : null, options: options });
+      return format === "pptx" ? R.toPptx(model, theme) : R.toPdf(model, theme);
+    });
     built.then(function (bytes) {
       if (format === "pptx") { download(stem + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes); }
       else { download(stem + ".pdf", "application/pdf", bytes); }

@@ -42,10 +42,28 @@ const R = window.VigieRestitution;
 window.__vigieAssessTest = function (api) {
   const state = Object.assign({}, api.state, opts.state || {});
   const result = api.compute(api.DATA.controls, state.profile, state.rule);
+  R.inspectTemplate(opts.theme || null).then(info => build(info));
+  function build(info) {
   const ctx = {
-    result, DATA: api.DATA, state, theme: opts.theme || null, options: opts.options || {}
+    result, DATA: api.DATA, state, theme: opts.theme || null, options: opts.options || {},
+    templateInfo: info
   };
   const model = R.buildModel(ctx);
+  // Where each text's lines are drawn, as one box per text.
+  const texts = slide => slide.elements.filter(el => el.type === "text");
+  const inks = model.slides.map(slide => texts(slide).map(el => {
+    const total = el.paras.reduce((h, p, k) => h + (k ? p.space : 0) + p.lines.length * p.lh, 0);
+    const free = el.h - total;
+    const y = el.anchor === "m" ? el.y + free / 2 : el.anchor === "b" ? el.y + free : el.y;
+    let x0 = Infinity, x1 = -Infinity;
+    el.paras.forEach(p => p.lines.forEach(line => {
+      const w = line.reduce((a, seg) => a + R.widthOf(seg.t, seg.size, seg.bold), 0);
+      const x = p.align === "c" ? el.x + (el.w - w) / 2 : p.align === "r" ? el.x + el.w - w : el.x;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x + w);
+    }));
+    const text = el.paras.map(p => p.lines.map(l => l.map(s => s.t).join("")).join(" ")).join(" ");
+    return { box: [x0, y, x1 - x0, total], role: el.role || "", pdfOnly: !!el.pdfOnly, text };
+  }));
   const again = R.buildModel(ctx);
   const overflow = [];
   model.slides.forEach((slide, i) => slide.elements.forEach(el => {
@@ -63,6 +81,7 @@ window.__vigieAssessTest = function (api) {
   fs.writeFileSync(outDir + "/model.json", JSON.stringify(model));
   const same = JSON.stringify(model) === JSON.stringify(again);
   fs.writeFileSync(outDir + "/check.json", JSON.stringify({ same, overflow }));
+  fs.writeFileSync(outDir + "/inks.json", JSON.stringify({ inks, info }));
   const theme = ctx.theme;
   Promise.all([R.toPptx(model, theme), R.toPdf(model, theme), R.toPptx(model, theme)])
   .then(([pptx, pdf, pptx2]) => {
@@ -70,6 +89,7 @@ window.__vigieAssessTest = function (api) {
     fs.writeFileSync(outDir + "/report.pdf", pdf);
     fs.writeFileSync(outDir + "/again.pptx", pptx2);
   });
+  }
 };
 const document = { getElementById: () => ({ textContent: data }) };
 new Function("window", "document", script)(window, document);
@@ -100,6 +120,7 @@ class Report:
         self.pptx = (folder / "report.pptx").read_bytes()
         self.pdf = (folder / "report.pdf").read_bytes()
         self.again = (folder / "again.pptx").read_bytes()
+        self.inks = json.loads((folder / "inks.json").read_text(encoding="utf-8"))
 
 
 def _build(tmp_path: Path, html: str, options=None, theme=None, state=None, name="out") -> Report:
@@ -402,7 +423,7 @@ def _inside(model: dict, box: list[float]) -> None:
     x, y, w, h = box
     for slide in model["slides"]:
         for el in slide["elements"]:
-            if el.get("pdfOnly") or el.get("role") == "title":
+            if el.get("pdfOnly") or el.get("role") == "title" or el["type"] == "image":
                 continue
             if el["type"] == "line":
                 xs, ys = (el["x1"], el["x2"]), (el["y1"], el["y2"])
@@ -676,3 +697,151 @@ def test_the_logo_goes_into_both_files(tmp_path, demo):
     assert report.pdf.count(b"/Subtype /Image") == 2 and b"/SMask" in report.pdf
     title = next(e for e in report.model["slides"][0]["elements"] if e.get("role") == "title")
     assert title["x"] + title["w"] <= 840
+
+
+# --- A corporate theme: large fonts, light status colors, a template of its own -------------
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(color):
+        c = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+    x, y = lum(a), lum(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+
+def _emu_box(x, y, w, h):
+    return (
+        f'<a:off x="{round(x * 12700)}" y="{round(y * 12700)}"/>'
+        f'<a:ext cx="{round(w * 12700)}" cy="{round(h * 12700)}"/>'
+    )
+
+
+PAGE_NUMBER = (
+    '<p:sp><p:nvSpPr><p:cNvPr id="9" name="Page"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+    '<p:spPr><a:xfrm>{box}</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+    '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="r"/>'
+    '<a:fld id="{{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}}" type="slidenum">'
+    '<a:rPr lang="en-US" sz="700"/>'
+    "<a:t>&lt;#&gt;</a:t></a:fld></a:p></p:txBody></p:sp>"
+)
+
+
+def _corporate_template(deck: bytes, title_width: float) -> bytes:
+    """A template made from one of our decks: its own layout name, title geometry and style,
+    and a page number written by the master."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck)) as src, zipfile.ZipFile(out, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "ppt/slideLayouts/slideLayout1.xml":
+                data = data.replace(b'name="Title Only"', b'name="Headline only"')
+            if item.filename == "ppt/slideMasters/slideMaster1.xml":
+                xml = data.decode()
+                at = xml.index('name="Title Placeholder 1"')
+                head, tail = xml[:at], xml[at:]
+                tail = re.sub(
+                    r'<a:off x="\d+" y="\d+"/><a:ext cx="\d+" cy="\d+"/>',
+                    _emu_box(33.5, 31.9, title_width, 73.8),
+                    tail,
+                    count=1,
+                )
+                tail = tail.replace('sz="2000" b="1"', 'sz="2400" b="0"', 1)
+                number = PAGE_NUMBER.format(box=_emu_box(834, 518, 93.6, 18.9))
+                xml = (head + tail).replace("</p:spTree>", number + "</p:spTree>", 1)
+                data = xml.encode()
+            dst.writestr(item.filename, data, zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+CORPORATE_COLORS = {
+    "primary": "#451dc7",
+    "accent": "#451dc7",
+    "ink": "#000000",
+    "muted": "#250f6b",
+    "line": "#e4e1f2",
+    "facilitated": "#ff2a49",
+    "unpreventable": "#8f00ff",
+    "partial": "#ffca4a",
+    "partial_text": "#000000",
+    "hindered": "#04f06a",
+    "hindered_text": "#000000",
+    "unassessed": "#f6f6f6",
+    "unassessed_text": "#250f6b",
+}
+
+
+@pytest.mark.parametrize("title_width", [893.1, 330])
+def test_a_corporate_theme_fits_without_overlap(tmp_path, demo, title_width):
+    html, py = demo
+    plain = _build(tmp_path, html, {}, name="seed")
+    rows = [[c for x in range(8) for c in (69, 29, 199, 255)] for _ in range(2)]
+    theme = {
+        "colors": CORPORATE_COLORS,
+        "min_font_pt": 10,
+        "footer": "Example footer",
+        "logo": {
+            "png": base64.b64encode(_png(8, 2, 6, 8, rows)).decode(),
+            "box": [846, 40, 80, 20],
+        },
+        "pptx": {
+            "template": base64.b64encode(_corporate_template(plain.pptx, title_width)).decode(),
+            "layout": "Headline only",
+            "title_box": [33.5, 31.9, 893.1, 73.8],
+            "content_box": [33.5, 96, 893, 412],
+        },
+    }
+    options = {"annexes": ALL_ANNEXES, "client": "Example client", "date": "2026-12-15"}
+    report = _build(tmp_path, html, options, theme=theme, name="corporate")
+    assert report.check["overflow"] == []
+    info = report.inks["info"]
+    assert info["title"]["box"] == [33.5, 31.9, title_width, 73.8] and info["title"]["size"] == 24
+    assert info["pageNumber"] == [834, 518, 93.6, 18.9]
+    priorities = [p["control"] for p in py["priorities"][:5]]
+    deck = _pptx(report.pptx)
+    assert all(c in _texts(deck["slides"][0]) for c in priorities)
+    assert all(c in _pdf(report.pdf)[0] for c in priorities)
+    paper = "#ffffff"
+    for number, (slide, inks) in enumerate(
+        zip(report.model["slides"], report.inks["inks"], strict=True)
+    ):
+        logo = next(e for e in slide["elements"] if e["type"] == "image")
+        assert not logo.get("pdfOnly")  # the deck draws it too
+        boxes = [i for i in inks if i["box"][2] > 0]
+        for k, a in enumerate(boxes):
+            assert not _overlap(a["box"], [logo["x"], logo["y"], logo["w"], logo["h"]]), a["text"]
+            for b in boxes[k + 1 :]:
+                assert not _overlap(a["box"], b["box"]), (number, a["text"], b["text"])
+        title = next(i for i in inks if i["role"] == "title")
+        assert title["box"][1] + title["box"][3] <= 31.9 + 73.8 + 0.01
+        top = min(i["box"][1] for i in inks if i["role"] != "title" and not i["pdfOnly"])
+        assert top >= title["box"][1] + title["box"][3]  # the subtitle sits under the title
+        _inside({"slides": [slide]}, theme["pptx"]["content_box"])
+        for el in slide["elements"]:
+            if el["type"] == "text" and el["anchor"] == "t" and not el.get("pdfOnly"):
+                for para in el["paras"]:
+                    for line in para["lines"]:
+                        for seg in line:
+                            assert _contrast(seg["color"], paper) >= 3, (number, seg)
+            statuses = [CORPORATE_COLORS[k] for k in ("partial", "hindered", "unassessed")]
+            filled = el["type"] in ("rect", "chevron") and el.get("fill") in statuses
+            if filled and _contrast(el["fill"], paper) < 1.3:
+                assert el["stroke"], el
+        numbers = [e for e in slide["elements"] if e.get("pdfOnly") and e["type"] == "text"]
+        assert any(abs(e["x"] + e["w"] - (834 + 93.6)) < 0.01 and e["y"] > 518 for e in numbers)
+    assert "ppt/media/vigie-logo.png" in deck["names"]
+    assert all('r:embed="rId2"' in s for s in deck["slides"])
+    if title_width < 400:
+        title = next(i for i in report.inks["inks"][0] if i["role"] == "title")
+        assert title["box"][3] > 40  # the title takes two lines
+
+
+def _overlap(a, b, slack=0.5):
+    return (
+        a[0] + slack < b[0] + b[2]
+        and b[0] + slack < a[0] + a[2]
+        and a[1] + slack < b[1] + b[3]
+        and b[1] + slack < a[1] + a[3]
+    )

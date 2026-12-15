@@ -347,6 +347,18 @@
     return names.length > 3 ? T("{names} and {count} more", { names: names.slice(0, 3).join(", "), count: names.length - 3 }) : names.join(", ");
   }
 
+  // The template inspection, checked: boxes of four numbers, a size, an anchor and an alignment.
+  function templateInfoOf(info) {
+    function box(b) { return Array.isArray(b) && b.length === 4 && b.every(function (n) { return typeof n === "number" && isFinite(n); }) && b[2] > 0 && b[3] > 0 ? b.slice() : null; }
+    if (!info || typeof info !== "object") { return null; }
+    var t = info.title, title = null;
+    if (t && box(t.box) && typeof t.size === "number" && t.size > 0) {
+      var ins = Array.isArray(t.insets) && t.insets.length === 4 && t.insets.every(function (n) { return typeof n === "number" && n >= 0; }) ? t.insets.slice() : [7.2, 3.6, 7.2, 3.6];
+      title = { box: box(t.box), size: Math.min(96, t.size), bold: !!t.bold, anchor: ["t", "m", "b"].indexOf(t.anchor) >= 0 ? t.anchor : "t", align: ["l", "c", "r"].indexOf(t.align) >= 0 ? t.align : "l", insets: ins };
+    }
+    return { title: title, pageNumber: box(info.pageNumber) };
+  }
+
   function makeEnv(ctx) {
     var DATA = ctx.DATA || {}, META = DATA.meta || {}, state = ctx.state || {}, o = ctx.options || {};
     var theme = themeOf(ctx.theme || DATA.theme);
@@ -368,7 +380,7 @@
     var frameworks = result.frameworks.map(function (f) { return f.fw.label + " " + f.fw.version; }).join(", ");
     var env = {
       theme: theme, C: C, S: S, DATA: DATA, META: META, state: state, result: result, options: o,
-      template: !!theme.pptx.template, byControl: byControl, scale: scale, target: target, onPath: onPath,
+      template: !!theme.pptx.template, tpl: templateInfoOf(ctx.templateInfo), byControl: byControl, scale: scale, target: target, onPath: onPath,
       answered: answered, facBelow: facBelow, hinderedFrom: hinderedFrom,
       labels: {
         facilitated: T("Facilitated"), unpreventable: T("No preventive control"), partial: T("Partly hindered"),
@@ -421,36 +433,66 @@
   // The title (stepped down to fit one line, else two, else cut) and the subtitle, under the
   // title when the title box holds both, else at the top of the content. Returns the height
   // the subtitle takes from the content.
+  function overlaps(a, b) { return a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]; }
+
+  // The title (stepped down to fit one line, else two, else cut) and the subtitle, under the
+  // title when the title box holds both, else at the top of the content and always below the
+  // title's actual height. With a template, the title takes the place and style of the
+  // template's title placeholder. Returns the height the subtitle takes from the content.
   function header(env, slide, title, subtitle) {
-    var C = env.C, S = env.S, tb = env.frame.title, tx = tb[0], tw = tb[2], th = tb[3], lb = env.theme.logo && env.theme.logo.box;
+    var C = env.C, S = env.S, tpl = env.template && env.tpl && env.tpl.title;
+    var box = tpl ? tpl.box.slice() : env.frame.title.slice(), lb = env.theme.logo && env.theme.logo.box, narrowed = false;
     // The title keeps clear of a logo set in its box.
-    if (lb && lb[1] < tb[1] + th && lb[1] + lb[3] > tb[1] && lb[0] < tx + tw && lb[0] + lb[2] > tx) {
-      if (lb[0] + lb[2] / 2 >= tx + tw / 2) { tw = Math.max(tw * 0.4, lb[0] - 12 - tx); }
-      else { var nx = Math.min(lb[0] + lb[2] + 12, tx + tw * 0.6); tw = tx + tw - nx; tx = nx; }
+    if (lb && overlaps(lb, box)) {
+      narrowed = true;
+      if (lb[0] + lb[2] / 2 >= box[0] + box[2] / 2) { box[2] = Math.max(box[2] * 0.4, lb[0] - 12 - box[0]); }
+      else { var nx = Math.min(lb[0] + lb[2] + 12, box[0] + box[2] * 0.6); box[2] = box[0] + box[2] - nx; box[0] = nx; }
     }
-    var para = null;
-    for (var size = S.title; size >= Math.max(S.tiny, 14) - 1e-9; size -= 1) {
-      para = P([run(title, size, C.primary, true, "h")], tw, { lines: 1, lh: 1.15 });
-      if (!para.truncated) { break; }
+    var para = null, titleBottom, c = env.frame.content, tx = box[0], tw = box[2], th = box[3];
+    if (tpl) {
+      var ins = tpl.insets, iw = tw - ins[0] - ins[2], ih = th - ins[1] - ins[3], least = Math.max(S.tiny, 12), fit = null;
+      for (var sz = tpl.size; sz >= least - 1e-9; sz -= sz > 24 ? 2 : 1) {
+        var p = P([run(title, sz, C.primary, tpl.bold, "h")], iw, { align: tpl.align });
+        if (parasHeight([p]) <= ih) { fit = { para: p, size: sz }; break; }
+      }
+      if (!fit) {
+        fit = { size: least, para: P([run(title, least, C.primary, tpl.bold, "h")], iw, { align: tpl.align, lines: Math.max(1, Math.floor(ih / (least * LH))) }) };
+      }
+      para = fit.para;
+      var titleH = parasHeight([para]), top = tpl.anchor === "m" ? (ih - titleH) / 2 : tpl.anchor === "b" ? ih - titleH : 0;
+      addText(slide, tx + ins[0], box[1] + ins[1], iw, [para], { role: "title", h: ih, anchor: tpl.anchor });
+      slide.elements[slide.elements.length - 1].tpl = {
+        size: fit.size === tpl.size ? null : fit.size, ph: narrowed ? box.map(r2) : null,
+        text: para.lines.map(function (l) { return l.map(function (s) { return s.t; }).join(""); }).join(" ")
+      };
+      titleBottom = box[1] + ins[1] + top + titleH;
+    } else {
+      for (var size = S.title; size >= Math.max(S.tiny, 14) - 1e-9; size -= 1) {
+        para = P([run(title, size, C.primary, true, "h")], tw, { lines: 1, lh: 1.15 });
+        if (!para.truncated) { break; }
+      }
+      if (para.truncated) {
+        var two = P([run(title, Math.max(S.tiny, 16), C.primary, true, "h")], tw, { lines: 2, lh: 1.15 });
+        if (parasHeight([two]) <= th) { para = two; }
+      }
+      var h1 = parasHeight([para]);
+      addText(slide, tx, box[1], tw, [para], { role: "title", h: env.template ? th : h1, anchor: env.template ? "m" : "t" });
+      // A template that could not be read: its title may fill its whole box.
+      titleBottom = env.template ? box[1] + th : box[1] + h1;
     }
-    if (para.truncated) {
-      var two = P([run(title, Math.max(S.tiny, 16), C.primary, true, "h")], tw, { lines: 2, lh: 1.15 });
-      if (parasHeight([two]) <= th) { para = two; }
-    }
-    var titleH = parasHeight([para]), sub = null, inBox = false;
-    if (subtitle) {
+    if (!subtitle) { return Math.max(0, titleBottom + 6 - c.y); }
+    var sub = null, inBox = false, tH = titleBottom - box[1];
+    if (!env.template) {
       [2, 1].some(function (n) {
         sub = P([run(subtitle, S.sub, C.muted)], tw, { lines: n });
-        inBox = !env.template && titleH + 3 + parasHeight([sub]) <= th;
+        inBox = tH + 3 + parasHeight([sub]) <= th;
         return inBox;
       });
-      if (!inBox) { sub = P([run(subtitle, S.sub, C.muted)], env.frame.content.w, { lines: 2 }); }
     }
-    addText(slide, tx, tb[1], tw, [para], { role: "title", h: env.template ? th : titleH, anchor: env.template ? "m" : "t" });
-    if (!sub) { return 0; }
-    if (inBox) { addText(slide, tx, tb[1] + titleH + 3, tw, [sub]); return 0; }
-    var c = env.frame.content;
-    return addText(slide, c.x, c.y, c.w, [sub]) + 8;
+    if (inBox) { addText(slide, tx, titleBottom + 3, tw, [sub]); return 0; }
+    sub = P([run(subtitle, S.sub, C.muted)], c.w, { lines: 2 });
+    var y = Math.max(c.y, titleBottom + 6);
+    return r2(y + addText(slide, c.x, y, c.w, [sub]) + 8 - c.y);
   }
 
   function sectionHead(env, slide, x, y, w, label, note, legend) {
@@ -478,7 +520,8 @@
   function drawLegend(env, slide, x, y, lh, items) {
     var S = env.S, sw = S.tiny, ty = y + (lh - S.tiny * LH) / 2;
     items.forEach(function (it) {
-      addRect(slide, x, ty + (S.tiny * LH - sw) / 2, sw, sw, { fill: it.fill, stroke: it.stroke, sw: it.stroke ? 0.75 : 0, radius: 1.5 });
+      var le = it.stroke ? { stroke: it.stroke, sw: 0.75 } : edge(env, it.fill);
+      addRect(slide, x, ty + (S.tiny * LH - sw) / 2, sw, sw, { fill: it.fill, stroke: le.stroke, sw: le.sw, radius: 1.5 });
       var tw = fitW(widthOf(it.label, S.tiny, false));
       addText(slide, x + sw + 4, ty, tw, [P([run(it.label, S.tiny, env.C.muted)], tw, { lines: 1 })]);
       x += sw + 4 + tw + 10;
@@ -524,6 +567,16 @@
     });
     return text + (c.unassessed ? T(", {count} not assessed", { count: c.unassessed }) : "") + ".";
   }
+  // WCAG contrast: a status color writes on paper only when it reads (3:1), else ink does; a
+  // fill too close to paper gets a border.
+  function luminance(hex) {
+    var c = [1, 3, 5].map(function (i) { var v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  function contrast(a, b) { var x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function onPaper(env, color) { return contrast(color, env.C.paper) >= 3 ? color : env.C.ink; }
+  function edge(env, fill) { return fill && contrast(fill, env.C.paper) < 1.3 ? { stroke: env.C.line, sw: 0.75 } : { stroke: null, sw: 0 }; }
+
   function gaugeColor(env, v) {
     var C = env.C;
     return v === null || v === undefined ? C.unassessed : v >= 60 ? C.facilitated : v >= 30 ? C.partial : C.hindered;
@@ -537,7 +590,7 @@
     if (!n) { return 0; }
     var d = 5, gap = 2, stopGap = 8, blocked = -1;
     stages.forEach(function (s, i) { if (s.stage.shortname === f.blockedAt) { blocked = i; } });
-    var nameSize = S.tiny, chevH = r2((nameLines || 2) * nameSize * 1.15 + 8);
+    var nameSize = S.tiny, vpad = v.tight ? 5 : 8, chevH = r2((nameLines || 2) * nameSize * 1.15 + vpad);
     // An id that does not fit on one line breaks after its last dot (AML. / T0051).
     function idNeed(s, i, split) {
       if (!s.step) { return 0; }
@@ -559,14 +612,15 @@
     if (!slide) { return Math.max(2, Math.max.apply(null, names.map(function (p) { return p.lines.length; }))); }
     var head = P([run(f.fw.label + " " + f.fw.version + " \u00b7 " + f.fw.scope, S.small, C.ink, true),
       run("   " + verdictOf(env, f), S.small, C.muted)], w, { lines: 1 });
-    y += addText(slide, x, y, w, [head]) + 3;
+    var gapY = v.tight ? 2 : 3;
+    y += addText(slide, x, y, w, [head]) + gapY;
     var xs = [], cx = x;
     widths.forEach(function (cw, i) { xs.push(cx); cx += cw + gap + (i === blocked ? extra : 0); });
     var cards = stages.map(function (s, i) {
       var left = i ? xs[i] + d / 2 : xs[i], right = i < n - 1 ? xs[i] + widths[i] + d / 2 : xs[i] + widths[i] + d;
       var beyond = blocked >= 0 && i > blocked, inner = right - left - 8, paras = [];
       if (s.step) {
-        paras.push(P([run(s.step.t.id, S.small, beyond ? C.muted : C[s.status], true)], inner, { align: "c", lines: 2 }));
+        paras.push(P([run(s.step.t.id, S.small, beyond ? C.muted : onPaper(env, C[s.status]), true)], inner, { align: "c", lines: 2 }));
         if (v.names) {
           paras.push(P([run(s.step.t.name, S.tiny, beyond ? C.muted : C.ink)], inner, { align: "c", lines: v.names, lh: 1.15, space: 1 }));
         }
@@ -575,31 +629,46 @@
       }
       return { left: left, right: right, paras: paras, beyond: beyond };
     });
-    var cardH = r2(Math.max.apply(null, cards.map(function (c) { return parasHeight(c.paras); })) + 8);
+    var cardPad = v.tight ? 3 : 4, cardH = r2(Math.max.apply(null, cards.map(function (c) { return parasHeight(c.paras); })) + 2 * cardPad);
     stages.forEach(function (s, i) {
       var c = cards[i];
-      addChevron(slide, xs[i], y, widths[i] + d, chevH, d, i > 0, { fill: c.beyond ? C.paper : C[s.status], stroke: c.beyond ? C.line : null, sw: c.beyond ? 0.75 : 0 });
+      var ce = c.beyond ? { stroke: C.line, sw: 0.75 } : edge(env, C[s.status]);
+      addChevron(slide, xs[i], y, widths[i] + d, chevH, d, i > 0, { fill: c.beyond ? C.paper : C[s.status], stroke: ce.stroke, sw: ce.sw });
       var tl = xs[i] + (i ? d + 1 : 3), tr = xs[i] + widths[i] - 1;
       addText(slide, tl, y, tr - tl, [names[i]], { h: chevH, anchor: "m" });
-      var cy = y + chevH + 3;
+      var cy = y + chevH + gapY;
       addRect(slide, c.left, cy, c.right - c.left, cardH, { fill: C.paper, stroke: C.line, sw: 0.75 });
-      addText(slide, c.left + 4, cy + 4, c.right - c.left - 8, c.paras);
+      addText(slide, c.left + 4, cy + cardPad, c.right - c.left - 8, c.paras);
     });
     if (extra) {
       var bx = xs[blocked] + widths[blocked] + (stopGap + d) / 2;
-      addLine(slide, bx, y - 2, bx, y + chevH + 3 + cardH + 2, { color: C.primary, sw: 1.5 });
+      addLine(slide, bx, y - 2, bx, y + chevH + gapY + cardH + 2, { color: C.primary, sw: 1.5 });
     }
-    return r2(y + chevH + 3 + cardH - y0);
+    return r2(y + chevH + gapY + cardH - y0);
   }
 
   function exposureColumn(env, slide, x, y, w, v) {
     var C = env.C, S = env.S;
-    y += sectionHead(env, slide, x, y, w, T("Exposure index"), null, null) + 6;
+    y += sectionHead(env, slide, x, y, w, T("Exposure index"), null, null) + (v.tight ? 4 : 6);
+    if (v.side) {
+      // The knowledge bases side by side: the number, the bar, no counts.
+      var fws = env.result.frameworks, n = fws.length || 1, bw = (w - 12 * (n - 1)) / n, bottom = y;
+      fws.forEach(function (f, i) {
+        var bx = x + i * (bw + 12), by = y, color = gaugeColor(env, f.index);
+        by += addText(slide, bx, by, bw, [P([run(f.fw.label, S.small, C.ink, true)], bw, { lines: 1 })]);
+        by += addText(slide, bx, by, bw, [P([run(f.index === null ? "\u2013" : String(f.index), S.big, onPaper(env, color), true, "h"),
+          run(" / 100", S.label, C.muted)], bw, { lines: 1, lh: 1.1 })]) + 2;
+        addRect(slide, bx, by, bw, 5, { fill: C.line, radius: 2.5 });
+        if (f.index) { addRect(slide, bx, by, Math.max(5, bw * f.index / 100), 5, { fill: color, radius: 2.5 }); }
+        bottom = Math.max(bottom, by + 5);
+      });
+      return bottom;
+    }
     env.result.frameworks.forEach(function (f, i) {
       if (i) { y += 10; }
       var color = gaugeColor(env, f.index);
       y += addText(slide, x, y, w, [P([run(f.fw.label, S.small, C.ink, true), run(" \u00b7 " + f.fw.scope, S.small, C.muted)], w, { lines: 1 })]);
-      y += addText(slide, x, y, w, [P([run(f.index === null ? "\u2013" : String(f.index), S.big, color, true, "h"),
+      y += addText(slide, x, y, w, [P([run(f.index === null ? "\u2013" : String(f.index), S.big, onPaper(env, color), true, "h"),
         run(" / 100", S.label, C.muted)], w, { lines: 1, lh: 1.1 })]) + 2;
       addRect(slide, x, y, w, 5, { fill: C.line, radius: 2.5 });
       if (f.index) { addRect(slide, x, y, Math.max(5, w * f.index / 100), 5, { fill: color, radius: 2.5 }); }
@@ -613,7 +682,7 @@
     var C = env.C, out = [];
     function sep() { if (out.length) { out.push(run(" \u00b7 ", size, C.muted)); } }
     if (p.onPath) { sep(); out.push(run(T("{count} on the easiest path", { count: p.onPath }), size, C.accent, true)); }
-    if (p.observed) { sep(); out.push(run(T("{count} seen in the logs", { count: p.observed }), size, C.facilitated, true)); }
+    if (p.observed) { sep(); out.push(run(T("{count} seen in the logs", { count: p.observed }), size, onPaper(env, C.facilitated), true)); }
     if (p.control.domain) { sep(); out.push(run(p.control.domain, size, C.muted)); }
     return out;
   }
@@ -632,7 +701,7 @@
   function prioritiesTable(env, slide, x, y, w, v, maxY, more) {
     var C = env.C, S = env.S, list = env.result.priorities.slice(0, v.prios), level = env.target, name = env.levelName(level);
     y += sectionHead(env, slide, x, y, w, T("What to raise first"),
-      name ? T("raise to level {level} ({name})", { level: level, name: name }) : T("raise to level {level}", { level: level }), null) + 6;
+      name ? T("raise to level {level} ({name})", { level: level, name: name }) : T("raise to level {level}", { level: level }), null) + (v.tight ? 4 : 6);
     if (!list.length) { return y + addText(slide, x, y, w, [P([run(noPriorities(env), S.body, C.muted)], w, { lines: 3 })]); }
     var lc = levelColumn(env), rc = Math.max(58, Math.ceil(fitW(widthOf(T("techniques"), S.tiny, false)) + 4));
     var cols = { ctl: x + 18, now: x + w - rc - 2 * lc, target: x + w - rc - lc, rel: x + w - rc };
@@ -642,7 +711,7 @@
     y += r2(S.tiny * LH) + 3;
     addLine(slide, x, y, x + w, y, { color: C.line, sw: 0.75 });
     for (var i = 0; i < list.length; i++) {
-      var p = list[i], pad = 4.5 + (more || 0);
+      var p = list[i], pad = (v.tight ? 3.5 : 4.5) + (more || 0);
       var ctl = [P([run(p.control.id, S.body, C.ink, true), run("  " + p.control.title, S.body, C.ink)], ctlW, { lines: v.titles })];
       if (v.facts) { var facts = factRuns(env, p, S.tiny); if (facts.length) { ctl.push(P(facts, ctlW, { lines: 1, space: 1.5 })); } }
       var now = [P([run(fmtLevel(p.control.maturity), S.body, C.ink, true)], lc, { align: "c", lines: 1 })];
@@ -666,7 +735,8 @@
     return y;
   }
 
-  // From the fullest main slide to the sparest: the first that fits is used.
+  // From the fullest main slide to the sparest: the first that fits is used. The five
+  // priorities stay: technique names, facts and counts go first, then the spacing tightens.
   var MAIN_VARIANTS = [
     { names: 2, titles: 2, facts: true, counts: 3, levels: true, prios: 5 },
     { names: 1, titles: 2, facts: true, counts: 3, levels: true, prios: 5 },
@@ -674,10 +744,11 @@
     { names: 0, titles: 1, facts: true, counts: 3, levels: true, prios: 5 },
     { names: 0, titles: 1, facts: true, counts: 1, levels: true, prios: 5 },
     { names: 0, titles: 1, facts: true, counts: 1, levels: false, prios: 5 },
-    { names: 0, titles: 1, facts: false, counts: 1, levels: false, prios: 5 },
-    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 5 },
-    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 4 },
-    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 3, clip: true }
+    { names: 0, titles: 1, facts: true, counts: 0, levels: false, prios: 5, side: true },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 5, side: true },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 5, side: true, tight: true },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 4, side: true, tight: true },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 3, side: true, tight: true, clip: true }
   ];
 
   function mainBody(env, slide, b, v, spare) {
@@ -685,12 +756,12 @@
     spare = spare || { rows: 0, section: 0, pad: 0 };
     var lines = frameworks.reduce(function (m, f) { return Math.max(m, chainRow(env, null, f, b.x, 0, b.w, v)); }, 2);
     var beyond = frameworks.some(function (f) { return f.blockedAt && f.stages[f.stages.length - 1].stage.shortname !== f.blockedAt; });
-    y += sectionHead(env, slide, b.x, y, b.w, T("The easiest way through"), null, legendItems(env, beyond)) + 6;
+    y += sectionHead(env, slide, b.x, y, b.w, T("The easiest way through"), null, legendItems(env, beyond)) + (v.tight ? 4 : 6);
     frameworks.forEach(function (f, i) {
-      if (i) { y += 9 + spare.rows; }
+      if (i) { y += (v.tight ? 6 : 9) + spare.rows; }
       y += chainRow(env, slide, f, b.x, y, b.w, v, lines);
     });
-    y += 16 + spare.section;
+    y += (v.tight ? 10 : 16) + spare.section;
     var lw = Math.round(b.w * 0.27), gap = 28;
     var y1 = exposureColumn(env, slide, b.x, y, lw, v);
     var y2 = prioritiesTable(env, slide, b.x + lw + gap, y, b.w - lw - gap, v, b.y + b.h, spare.pad);
@@ -777,7 +848,7 @@
         T("target: {level}", { level: fmtLevel(p.target) + (to ? " (" + to + ")" : "") }), S.tiny, C.ink)], tw, { lines: 2, space: 2 }));
       var facts = [run(p.relieved.length === 1 ? T("Relieves 1 technique") : T("Relieves {count} techniques", { count: p.relieved.length }), S.tiny, C.ink, true)];
       if (p.onPath) { facts.push(run(" \u00b7 " + T("{count} on the easiest path", { count: p.onPath }), S.tiny, C.accent, true)); }
-      if (p.observed) { facts.push(run(" \u00b7 " + T("{count} seen in the logs", { count: p.observed }), S.tiny, C.facilitated, true)); }
+      if (p.observed) { facts.push(run(" \u00b7 " + T("{count} seen in the logs", { count: p.observed }), S.tiny, onPaper(env, C.facilitated), true)); }
       left.push(P(facts, tw, { lines: 2, space: 1 }));
       var ids = p.relieved.slice().sort(function (a, b) {
         var ka = (env.onPath[a] ? 0 : 2) + ((env.result.byId[a] || {}).observed ? 0 : 1), kb = (env.onPath[b] ? 0 : 2) + ((env.result.byId[b] || {}).observed ? 0 : 1);
@@ -799,10 +870,10 @@
             var e = env.result.byId[id], col = Math.floor(j / rows), row = j % rows;
             var cx = x + lw + gap + col * (colW + 12), cy = y + pad + row * lh;
             var suffix = env.onPath[id] ? [run("  " + T("easiest path"), S.tiny, C.accent, true)] : [];
-            if (e && e.observed) { suffix.push(run("  " + T("seen in the logs"), S.tiny, C.facilitated, true)); }
+            if (e && e.observed) { suffix.push(run("  " + T("seen in the logs"), S.tiny, onPaper(env, C.facilitated), true)); }
             var room = colW - slack(colW) - widthOf(id + "  ", S.tiny, true) - lineWidth(suffix);
             var nameText = e ? fitText(e.t.name, Math.max(0, room), S.tiny, false) : "";
-            addText(slide, cx, cy, colW, [P([run(id, S.tiny, C.facilitated, true), run("  " + nameText, S.tiny, C.ink)].concat(suffix), colW, { lines: 1 })]);
+            addText(slide, cx, cy, colW, [P([run(id, S.tiny, onPaper(env, C.facilitated), true), run("  " + nameText, S.tiny, C.ink)].concat(suffix), colW, { lines: 1 })]);
           });
           if (shown < ids.length) {
             var j = shown, col = Math.floor(j / rows), row = j % rows;
@@ -868,10 +939,10 @@
       var c = columns(w), pad = 4, beyond = blocked >= 0 && i > blocked, ink = beyond ? C.muted : C.ink;
       var stage = [P([run(s.stage.name, S.small, ink, true)], c.stageW, { lines: v.lines })];
       var assessed = s.counts.facilitated + s.counts.partial + s.counts.hindered;
-      var note = i === blocked ? run(T("Path blocked here"), S.tiny, C.hindered, true) : beyond ? run(T("Beyond the block"), S.tiny, C.muted)
+      var note = i === blocked ? run(T("Path blocked here"), S.tiny, onPaper(env, C.hindered), true) : beyond ? run(T("Beyond the block"), S.tiny, C.muted)
         : run(assessed ? T("{count} of {total} facilitated", { count: s.counts.facilitated, total: assessed }) : T("{count} techniques", { count: s.techniques.length }), S.tiny, C.muted);
       if (v.lines > 1 || i === blocked) { stage.push(P([note], c.stageW, { lines: 1, space: 1 })); }
-      var tech = [s.step ? P([run(s.step.t.id, S.small, beyond ? C.muted : C[s.status], true), run("  " + s.step.t.name, S.small, ink)], c.techW, { lines: v.lines })
+      var tech = [s.step ? P([run(s.step.t.id, S.small, beyond ? C.muted : onPaper(env, C[s.status]), true), run("  " + s.step.t.name, S.small, ink)], c.techW, { lines: v.lines })
         : P([run(T("No technique"), S.small, C.muted)], c.techW, { lines: 1 })];
       var ctl = [controlsPara(s.step, c.ctlW, v.lines, ink)];
       var label = L[s.status], pillW = Math.min(c.statusW, fitW(widthOf(label, S.tiny, true)) + 10), pillH = r2(S.tiny * LH + 4);
@@ -885,7 +956,8 @@
           addText(slide, x, y + pad, 18, [P([run(pad2(i + 1), S.tiny, C.muted)], 18, { lines: 1 })]);
           addText(slide, x + c.stage, y + pad, c.stageW, stage);
           addText(slide, x + c.tech, y + pad, c.techW, tech);
-          addRect(slide, x + c.status, y + pad, pillW, pillH, { fill: beyond ? C.paper : C[s.status], stroke: beyond ? C.line : null, sw: beyond ? 0.75 : 0, radius: pillH / 2 });
+          var pe = beyond ? { stroke: C.line, sw: 0.75 } : edge(env, C[s.status]);
+          addRect(slide, x + c.status, y + pad, pillW, pillH, { fill: beyond ? C.paper : C[s.status], stroke: pe.stroke, sw: pe.sw, radius: pillH / 2 });
           addText(slide, x + c.status, y + pad, pillW, [P([run(label, S.tiny, beyond ? C.muted : C[s.status + "_text"], true)], pillW, { align: "c", lines: 1 })], { h: pillH, anchor: "m" });
           addText(slide, x + c.ctl, y + pad, c.ctlW, ctl);
           addLine(slide, x, bottom, x + w, bottom, { color: i === blocked ? C.primary : C.line, sw: i === blocked ? 1.5 : 0.5 });
@@ -949,7 +1021,8 @@
       y += addText(slide, x, y, colW, bl.body);
       (bl.items || []).forEach(function (p, k) {
         y += p.space;
-        addRect(slide, x, y + (p.lh - bl.size) / 2, bl.size, bl.size, { fill: C[STATUSES[k]], radius: 1.5 });
+        var me = edge(env, C[STATUSES[k]]);
+        addRect(slide, x, y + (p.lh - bl.size) / 2, bl.size, bl.size, { fill: C[STATUSES[k]], stroke: me.stroke, sw: me.sw, radius: 1.5 });
         y += addText(slide, x + bl.size + 6, y, colW - bl.size - 6, [Object.assign({}, p, { space: 0 })]);
       });
     });
@@ -965,33 +1038,50 @@
     } catch (e) { return null; }
   }
 
+  // The width a line of text may take from x without running into one of the boxes.
+  function clearOf(x, y, w, h, boxes) {
+    boxes.forEach(function (b) {
+      if (b && b[1] < y + h && b[1] + b[3] > y && b[0] + b[2] > x && b[0] < x + w) { w = Math.max(0, b[0] - 12 - x); }
+    });
+    return w;
+  }
+
   function finish(env, slides) {
     var C = env.C, S = env.S, lh = r2(S.tiny * LH), logo = env.theme.logo, size = logo ? pngSize(logo.png) : null;
+    var logoBox = null, pageBox = env.template && env.tpl && env.tpl.pageNumber;
     slides.forEach(function (slide, i) {
       var number = String(i + 1);
       if (logo && size && size.w && size.h) {
         var bx = logo.box, k = Math.min(bx[2] / size.w, bx[3] / size.h), lw = size.w * k, lhgt = size.h * k;
-        addImage(slide, bx[0] + bx[2] - lw, bx[1] + (bx[3] - lhgt) / 2, lw, lhgt, { ref: "logo", pdfOnly: env.template });
+        logoBox = [bx[0] + bx[2] - lw, bx[1] + (bx[3] - lhgt) / 2, lw, lhgt];
+        addImage(slide, logoBox[0], logoBox[1], logoBox[2], logoBox[3], { ref: "logo" });
       }
       if (!env.template) {
         var f = env.frame.foot, right = (env.theme.footer ? env.theme.footer + "   " : "") + number;
         var rw = Math.min(fitW(widthOf(right, S.tiny, false)), f.w * 0.4);
         addLine(slide, f.x, f.y - 4, f.x + f.w, f.y - 4, { color: C.line, sw: 0.75 });
         addText(slide, f.x + f.w - rw, f.y, rw, [P([run(right, S.tiny, C.muted)], rw, { align: "r", lines: 1 })]);
-        addText(slide, f.x, f.y, f.w - rw - 12, [P([run(env.source, S.tiny, C.muted)], f.w - rw - 12, { lines: 1 })]);
-        addText(slide, f.x, f.y + lh, f.w, [P([run(env.caveat, S.tiny, C.muted)], f.w, { lines: 1 })]);
+        var sw = clearOf(f.x, f.y, f.w - rw - 12, lh, [logoBox]);
+        addText(slide, f.x, f.y, sw, [P([run(env.source, S.tiny, C.muted)], sw, { lines: 1 })]);
+        var cw = clearOf(f.x, f.y + lh, f.w, lh, [logoBox]);
+        addText(slide, f.x, f.y + lh, cw, [P([run(env.caveat, S.tiny, C.muted)], cw, { lines: 1 })]);
         return;
       }
-      var nt = env.frame.notes;
-      addText(slide, nt.x, nt.y, nt.w, [P([run(env.source, S.tiny, C.muted)], nt.w, { lines: 1 })]);
-      addText(slide, nt.x, nt.y + lh, nt.w, [P([run(env.caveat, S.tiny, C.muted)], nt.w, { lines: 1 })]);
-      var pf = env.frame.pdfFoot;
-      if (pf) {
-        var nw = fitW(widthOf(number, S.tiny, false));
-        addText(slide, pf.x + pf.w - nw, pf.y, nw, [P([run(number, S.tiny, C.muted)], nw, { align: "r", lines: 1 })], { pdfOnly: true });
-        if (env.theme.footer) {
-          addText(slide, pf.x, pf.y, pf.w - nw - 12, [P([run(env.theme.footer, S.tiny, C.muted)], pf.w - nw - 12, { lines: 1 })], { pdfOnly: true });
-        }
+      var nt = env.frame.notes, avoid = [logoBox, pageBox];
+      var w1 = clearOf(nt.x, nt.y, nt.w, lh, avoid), w2 = clearOf(nt.x, nt.y + lh, nt.w, lh, avoid);
+      addText(slide, nt.x, nt.y, w1, [P([run(env.source, S.tiny, C.muted)], w1, { lines: 1 })]);
+      addText(slide, nt.x, nt.y + lh, w2, [P([run(env.caveat, S.tiny, C.muted)], w2, { lines: 1 })]);
+      // The PDF cannot use the master: it numbers the page where the master does, or at the bottom right.
+      var pf = env.frame.pdfFoot, nw = fitW(widthOf(number, S.tiny, false)), numberBox = null;
+      if (pageBox) {
+        numberBox = [pageBox[0] + pageBox[2] - nw, pageBox[1] + (pageBox[3] - lh) / 2, nw, lh];
+      } else if (pf) {
+        numberBox = [pf.x + pf.w - nw, pf.y, nw, lh];
+      }
+      if (numberBox) { addText(slide, numberBox[0], numberBox[1], nw, [P([run(number, S.tiny, C.muted)], nw, { align: "r", lines: 1 })], { pdfOnly: true }); }
+      if (pf && env.theme.footer) {
+        var fw = clearOf(pf.x, pf.y, pf.w, lh, [logoBox, numberBox, pageBox]);
+        if (fw > 24) { addText(slide, pf.x, pf.y, fw, [P([run(env.theme.footer, S.tiny, C.muted)], fw, { lines: 1 })], { pdfOnly: true }); }
       }
     });
   }
@@ -1231,10 +1321,11 @@
       id += 1;
       var nm = function (kind) { return "<p:cNvPr id=\"" + id + "\" name=\"" + kind + " " + (id - 1) + "\"/>"; };
       if (el.role === "title" && o.title === "placeholder") {
-        var fit = fitTemplateTitle(slide.title || plainTitle(el), o.titleFit, el);
+        var fit = el.tpl || {};
         shapes.push("<p:sp><p:nvSpPr>" + nm("Title") + "<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"" + o.titleType +
-          "\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"" +
-          (fit.size ? " sz=\"" + Math.round(fit.size * 100) + "\"" : "") + " dirty=\"0\"/><a:t>" + esc(fit.text) + "</a:t></a:r></a:p></p:txBody></p:sp>");
+          "\"/></p:nvPr></p:nvSpPr>" + (fit.ph ? "<p:spPr>" + xfrm(o, fit.ph[0], fit.ph[1], fit.ph[2], fit.ph[3]) + "</p:spPr>" : "<p:spPr/>") +
+          "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"" + (fit.size ? " sz=\"" + Math.round(fit.size * 100 * o.tf.s) + "\"" : "") +
+          " dirty=\"0\"/><a:t>" + esc(fit.text || slide.title || plainTitle(el)) + "</a:t></a:r></a:p></p:txBody></p:sp>");
         return;
       }
       if (el.type === "text") {
@@ -1279,28 +1370,27 @@
     var lsp = sp(layoutXml), msp = sp(masterXml), style = (/<p:titleStyle>[\s\S]*?<\/p:titleStyle>/.exec(masterXml || "") || [""])[0];
     function box(s) { var m = /<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"/.exec(s); return m ? [m[1], m[2], m[3], m[4]].map(function (v) { return Number(v) / EMU; }) : null; }
     function rpr(s) { var m = /<a:lvl1pPr\b[^>]*>[\s\S]*?<a:defRPr\b([^>]*)>/.exec(s); return m ? m[1] : ""; }
-    var size = null, bold = null;
+    var size = null, bold = null, anchor = null, align = null, insets = [null, null, null, null];
     [rpr(lsp), rpr(msp), rpr(style)].forEach(function (a) {
       var sz = /\bsz="(\d+)"/.exec(a), b = /\bb="(1|true)"/.exec(a);
       if (size === null && sz) { size = Number(sz[1]) / 100; }
       if (bold === null && /\bb="/.test(a)) { bold = !!b; }
     });
-    return { box: box(lsp) || box(msp), size: size || 44, bold: !!bold };
+    [lsp, msp].forEach(function (s) {
+      var body = (/<a:bodyPr\b[^>]*>/.exec(s) || [""])[0];
+      if (anchor === null && attr(body, "anchor")) { anchor = attr(body, "anchor"); }
+      ["lIns", "tIns", "rIns", "bIns"].forEach(function (k, i) { if (insets[i] === null && attr(body, k) !== null) { insets[i] = Number(attr(body, k)) / EMU; } });
+    });
+    [lsp, msp, style].forEach(function (s) {
+      var p = (/<a:lvl1pPr\b[^>]*>/.exec(s) || [""])[0];
+      if (align === null && attr(p, "algn")) { align = attr(p, "algn"); }
+    });
+    var defaults = [7.2, 3.6, 7.2, 3.6];
+    return {
+      box: box(lsp) || box(msp), size: size || 44, bold: !!bold, anchor: { ctr: "m", b: "b" }[anchor] || "t",
+      align: { ctr: "c", r: "r" }[align] || "l", insets: insets.map(function (v, i) { return v === null || !isFinite(v) ? defaults[i] : v; })
+    };
   }
-  // A title kept in the template's style when it fits its placeholder, else stepped down, else cut.
-  function fitTemplateTitle(title, style, el) {
-    if (!style || !style.box) { return { size: null, text: title }; }
-    var w = style.box[2] - 14.4, h = style.box[3] - 7.2;
-    function lines(size) { return wrapRuns([run(title, size, "#000000", style.bold)], w - slack(w), 0).lines.length; }
-    for (var size = style.size; size >= 12; size -= size > 24 ? 2 : 1) {
-      var n = lines(size);
-      if (n * size * 1.2 <= h || (n === 1 && size * 1.2 <= h + size * 0.2)) { return { size: size === style.size ? null : size, text: title }; }
-    }
-    var keep = Math.max(1, Math.floor(h / (12 * 1.2)));
-    var cutTo = wrapRuns([run(title, 12, "#000000", style.bold)], w - slack(w), keep).lines.map(function (l) { return l.map(function (s) { return s.t; }).join(""); }).join(" ");
-    return { size: 12, text: cutTo };
-  }
-
   function relsXml(rels) {
     return XML_HEAD + "<Relationships xmlns=\"" + NS_REL + "\">" + rels.map(function (r) {
       return r.raw || "<Relationship Id=\"" + r.id + "\" Type=\"" + r.type + "\" Target=\"" + esc(r.target) + "\"" + (r.external ? " TargetMode=\"External\"" : "") + "/>";
@@ -1378,10 +1468,8 @@
   }
 
   function plainPptx(model, theme) {
-    var images = {}, logo = null;
-    if (theme.logo && model.slides.some(function (s) { return s.elements.some(function (e) { return e.type === "image"; }); })) {
-      try { logo = fromBase64(theme.logo.png); images.logo = "rId2"; } catch (e) { logo = null; }
-    }
+    var images = {}, logo = logoBytes(model, theme);
+    if (logo) { images.logo = "rId2"; }
     var o = { tf: { s: 1, ox: 0, oy: 0 }, fonts: { h: theme.fonts.heading, b: theme.fonts.body }, title: "explicit", titleType: "title", images: images, logoTarget: logo ? "../media/logo.png" : null };
     var slides = slideFiles(model, o, "../slideLayouts/slideLayout1.xml", 1);
     var files = [], n = slides.length;
@@ -1426,6 +1514,11 @@
     return zip(files);
   }
 
+  function logoBytes(model, theme) {
+    if (!theme.logo || !model.slides.some(function (s) { return s.elements.some(function (e) { return e.type === "image" && !e.pdfOnly; }); })) { return null; }
+    try { return fromBase64(theme.logo.png); } catch (e) { return null; }
+  }
+
   function relsPath(part) { var i = part.lastIndexOf("/"); return part.slice(0, i + 1) + "_rels/" + part.slice(i + 1) + ".rels"; }
   function resolvePart(base, target) {
     var t = target;
@@ -1442,8 +1535,9 @@
 
   // The deck on a template: its masters, layouts and theme are kept, its own slides (and what
   // only they used: notes, comments, pictures) removed, ours added on the layout the theme names.
-  function templatePptx(model, theme) {
-    return unzip(fromBase64(theme.pptx.template)).then(function (files) {
+  // A template's package, read: its presentation, master, layouts, the layout the theme names
+  // (else the first with a title) and the transform from the 960 x 540 page to its slides.
+  function openTemplate(files, theme) {
       var dec = new TextDecoder(), lower = {}, order = Object.keys(files), changed = {};
       order.forEach(function (k) { lower[k.toLowerCase()] = k; });
       function real(name) { return lower[String(name).toLowerCase()] || null; }
@@ -1472,9 +1566,54 @@
       var size = /<p:sldSz\b[^>]*>/.exec(pres), cx = size ? Number(attr(size[0], "cx")) : W * EMU, cy = size ? Number(attr(size[0], "cy")) : H * EMU;
       if (!(cx > 0 && cy > 0)) { cx = W * EMU; cy = H * EMU; }
       var s = Math.min(cx / (W * EMU), cy / (H * EMU));
-      var o = { tf: { s: s, ox: (cx / EMU - W * s) / 2, oy: (cy / EMU - H * s) / 2 }, fonts: { h: "+mj-lt", b: "+mn-lt" },
-        title: layout.title ? "placeholder" : "box", titleType: layout.title || "title", images: {},
-        titleFit: titleStyleOf(read(layout.path), master) };
+      return {
+        files: files, order: order, changed: changed, real: real, read: read, types: types, rootRels: rootRels, presPath: presPath,
+        pres: pres, presRelsPath: presRelsPath, presRels: presRels, master: master, masterPath: masterPath, layout: layout,
+        tf: { s: s, ox: (cx / EMU - W * s) / 2, oy: (cy / EMU - H * s) / 2 }
+      };
+  }
+
+  // What the model needs to know of a template: where its title goes and in what style, and
+  // where its master already numbers the pages. Null without a template, or when it cannot be read.
+  function inspectTemplate(rawTheme) {
+    var theme = themeOf(rawTheme);
+    if (!theme.pptx.template) { return Promise.resolve(null); }
+    return unzip(fromBase64(theme.pptx.template)).then(function (files) {
+      var tp = openTemplate(files, theme), tf = tp.tf, layoutXml = tp.read(tp.layout.path);
+      function toPage(b) { return b ? [r2((b[0] - tf.ox) / tf.s), r2((b[1] - tf.oy) / tf.s), r2(b[2] / tf.s), r2(b[3] / tf.s)] : null; }
+      var style = titleStyleOf(layoutXml, tp.master);
+      var showMaster = !/<p:sldLayout\b[^>]*\bshowMasterSp="(0|false)"/.test(layoutXml);
+      return {
+        layout: tp.layout.name,
+        title: tp.layout.title && style.box ? {
+          box: toPage(style.box), size: r2(style.size / tf.s), bold: style.bold, anchor: style.anchor, align: style.align,
+          insets: style.insets.map(function (v) { return r2(v / tf.s); })
+        } : null,
+        pageNumber: toPage(pageNumberBox(layoutXml) || (showMaster ? pageNumberBox(tp.master) : null))
+      };
+    }).catch(function () { return null; });
+  }
+
+  // A shape of a layout or master, not a placeholder, that writes the slide number.
+  function pageNumberBox(xml) {
+    var found = null;
+    (String(xml || "").match(/<p:sp\b[\s\S]*?<\/p:sp>/g) || []).some(function (sp) {
+      if (/<p:ph\b/.test(sp) || !/<a:fld\b[^>]*\btype="slidenum"/.test(sp)) { return false; }
+      var m = /<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"/.exec(sp);
+      found = m ? [m[1], m[2], m[3], m[4]].map(function (v) { return Number(v) / EMU; }) : null;
+      return !!found;
+    });
+    return found;
+  }
+
+  function templatePptx(model, theme) {
+    return unzip(fromBase64(theme.pptx.template)).then(function (files) {
+      var tp = openTemplate(files, theme), order = tp.order, changed = tp.changed, real = tp.real, read = tp.read, types = tp.types;
+      var rootRels = tp.rootRels, presPath = tp.presPath, pres = tp.pres, presRelsPath = tp.presRelsPath, presRels = tp.presRels;
+      var layout = tp.layout, master = tp.master;
+      var o = { tf: tp.tf, fonts: { h: "+mj-lt", b: "+mn-lt" }, title: layout.title ? "placeholder" : "box", titleType: layout.title || "title", images: {} };
+      var logo = logoBytes(model, theme);
+      if (logo) { o.images.logo = "rId2"; o.logoTarget = "../media/vigie-logo.png"; }
       // Out with the template's slides and what points at them.
       var kept = presRels.filter(function (r) { return !/\/slide$/.test(r.type); }), used = {};
       kept.forEach(function (r) { used[r.id] = true; });
@@ -1528,12 +1667,14 @@
         add(sl.name, sl.xml);
         add("ppt/slides/_rels/slide" + (i + 1) + ".xml.rels", sl.rels);
       });
+      if (logo) { add("ppt/media/vigie-logo.png", logo); }
       // Content types: the template's, less the parts dropped, plus ours.
       var defaults = (types.match(/<Default\b[^>]*>/g) || []).map(function (t) { return t.replace(/\s*\/?>$/, "/>"); });
       var exts = {};
       defaults.forEach(function (t) { exts[(attr(t, "Extension") || "").toLowerCase()] = true; });
       if (!exts.rels) { defaults.push("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"); }
       if (!exts.xml) { defaults.push("<Default Extension=\"xml\" ContentType=\"application/xml\"/>"); }
+      if (logo && !exts.png) { defaults.push("<Default Extension=\"png\" ContentType=\"image/png\"/>"); }
       var overrides = (types.match(/<Override\b[^>]*>/g) || []).map(function (t) { return t.replace(/\s*\/?>$/, "/>"); }).filter(function (t) {
         var nm = (attr(t, "PartName") || "").replace(/^\//, "").toLowerCase();
         return names[nm] && !/^ppt\/slides\/slide\d+\.xml$/.test(nm) && nm !== corePath.toLowerCase() && nm !== appPath.toLowerCase();
@@ -1779,6 +1920,7 @@
     buildModel: buildModel,
     toPptx: toPptx,
     toPdf: toPdf,
+    inspectTemplate: inspectTemplate,
     themeOf: themeOf,
     widthOf: widthOf,
     winAnsi: winAnsi,
