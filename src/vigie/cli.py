@@ -112,6 +112,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Output piped into a command that stopped reading, such as head: stop quietly.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
+    except OSError as exc:
+        # Backstop for what a command does not check itself (a folder that is not there, a
+        # permission refused, a full disk): one line instead of a traceback. Only OSError:
+        # any other exception is a bug and keeps its traceback.
+        _error(_os_error(exc), None)
+        return 1
+
+
+def _os_error(exc: OSError) -> str:
+    """``[Errno 2] No such file or directory: 'x'`` as ``no such file or directory: x``."""
+    if not exc.strerror or exc.filename is None:
+        return str(exc) or type(exc).__name__
+    names = [exc.filename] if exc.filename2 is None else [exc.filename, exc.filename2]
+    where = " -> ".join(os.fsdecode(n) if isinstance(n, bytes) else str(n) for n in names)
+    return f"{exc.strerror[:1].lower()}{exc.strerror[1:]}: {where}"
 
 
 def _first_run() -> None:

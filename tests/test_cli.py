@@ -215,6 +215,56 @@ def test_broken_pipe_is_quiet(monkeypatch):
     assert len(redirected) == 1
 
 
+def test_system_error_is_one_line_not_a_traceback(logs, tmp_path, capsys):
+    """An OSError no command checks for (here a file where a folder must be created)."""
+    (tmp_path / "taken").write_text("keep me", encoding="utf-8")
+    out = tmp_path / "taken" / "report"
+    assert main(["analyze", str(logs), "-o", str(out), "--year", "2024", "--plain"]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("vigie: error: ") and lines[0].endswith(str(out))
+    assert (tmp_path / "taken").read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (PermissionError(13, "Permission denied", "/srv/out"), "permission denied: /srv/out"),
+        # (errno, strerror, filename, winerror, filename2), as os.rename raises it
+        (
+            OSError(18, "Invalid cross-device link", "/a", None, "/b"),
+            "invalid cross-device link: /a -> /b",
+        ),
+        (
+            OSError(28, "No space left on device", b"/srv/r\xc3\xa9port"),
+            "no space left on device: /srv/r\xe9port",
+        ),
+        (OSError("the disk went away"), "the disk went away"),
+        (ConnectionRefusedError(), "ConnectionRefusedError"),
+    ],
+)
+def test_system_errors_are_printed_with_exit_code_1(monkeypatch, capsys, error, message):
+    def failing(_args):
+        raise error
+
+    monkeypatch.setattr(cli, "_list_rules", failing)
+    assert main(["rules"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"vigie: error: {message}")
+    assert len(err.splitlines()) == 1
+
+
+def test_other_exceptions_keep_their_traceback(monkeypatch):
+    """The backstop is for the system's errors only: a bug must not be hidden."""
+
+    def buggy(_args):
+        raise KeyError("a bug")
+
+    monkeypatch.setattr(cli, "_list_rules", buggy)
+    with pytest.raises(KeyError, match="a bug"):
+        main(["rules"])
+
+
 def test_rules_command_reports_rejected_rules(tmp_path, capsys):
     assert main(["rules", "--rules", str(_rules_folder(tmp_path, valid=True))]) == 0
     captured = capsys.readouterr()
