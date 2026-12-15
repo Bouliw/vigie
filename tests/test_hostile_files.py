@@ -779,3 +779,18 @@ def test_long_system_prompts_of_many_sessions_stay_within_a_budget(monkeypatch):
     echo = {**AGENT_RECORD, "session_id": "s-59", "type": "response", "content": prompt[:5000]}
     events = reader.read_line(json.dumps(echo), origin="a:echo", warnings=warnings)
     assert events[0].get("system_prompt_echo") == "true"
+
+
+def test_the_threat_model_states_the_limits_of_links_and_convictions_files():
+    from vigie.assess import convictions, links
+
+    text = (Path(__file__).parents[1] / "docs" / "threat-model.md").read_text(encoding="utf-8")
+    rows = {line.split(" | ")[0]: line for line in text.splitlines() if line.startswith("| ")}
+    (links_row,) = (row for name, row in rows.items() if "--links" in name)
+    (convictions_row,) = (row for name, row in rows.items() if "--convictions" in name)
+    assert f"at most {links.MAX_FILE_BYTES // MB} MB per file" in links_row
+    assert f"{links.MAX_RECORDS:,} links" in links_row
+    assert f"at most {convictions.MAX_FILE_BYTES // MB} MB" in convictions_row
+    assert f"{convictions.MAX_CONVICTIONS:,} convictions" in convictions_row
+    assert f"depth {safeio.MAX_JSON_DEPTH}" in links_row
+    assert f"{safeio.MAX_JSON_CONTAINERS:,} objects and arrays" in links_row

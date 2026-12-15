@@ -21,6 +21,8 @@ counter-measure. File references are `file:function`; tests are under `tests/`.
 |---|---|---|
 | Log files (EVTX, JSON exports, auth.log, unified log, AI agent JSON Lines, `.gz`, `.zip`) | The attacker, on the compromised host | `vigie/collect.py`, `vigie/parsers/*`, `vigie/watch.py` |
 | Questionnaires (CSV, XLSX, JSON) | A third party | `vigie/assess/questionnaire.py`, `vigie/safeio.py` |
+| Links files and mapping libraries (`vigie assess --links`: CSV, JSON, XLSX) | Whoever reviewed the mappings: a colleague, an auditor, a supplier | `vigie/assess/links.py:read_links`: at most 20 MB per file and 100,000 links; JSON through `safeio.py:load_json` (depth 64, at most 500,000 objects and arrays and about 2,000,000 values), CSV through `safeio.py:read_csv`, XLSX through the workbook reader of questionnaires |
+| Convictions files (`vigie assess --convictions`, JSON) | Whoever wrote them | `vigie/assess/convictions.py:load`: at most 2 MB and 1,000 convictions, JSON through `safeio.py:load_json` (the same depth and size limits) |
 | Model replies (agent mode) | The model, possibly steered by events | `vigie/atlas/agent.py:ask` |
 | The local app (`vigie ui`) | Any web page open in the same browser | `vigie/ui/server.py:Handler` |
 | The update check | GitHub, or anyone on the path | `vigie/updates.py` |
@@ -121,6 +123,11 @@ characters, very long events.
   (backslash before `< > [ ] | * _` and the rest). Raw HTML and Markdown images
   never come from a log.
 - The app builds every value it shows with `textContent`.
+- Questionnaire, links and convictions text reaches Markdown in two ways:
+  `assessment.md`, written by `assess/render.py` with `md`, and the Markdown
+  export of the assessment page, built in the browser by
+  `_assess.js.j2:exportMarkdown`. Every value the assessment writes to
+  Markdown is escaped only once that export escapes its values too.
 - Tests: `test_hostile_files.py:test_log_fields_cannot_inject_markup_into_reports`,
   `test_questionnaire_cells_cannot_break_out_of_the_assessment_page`,
   `test_assess.py:test_page_text_is_escaped`.
