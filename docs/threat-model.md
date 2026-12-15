@@ -139,9 +139,14 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   (`term.py:fit`, `toast`), the `vigie assess` summary (questionnaire title,
   ratings, warnings, controls), rule titles and rule errors, and every error
   message (`cli.py:_error`).
+- In the HTML and Markdown reports, every value the templates print goes
+  through `visible` (`report/render.py:_shown`, `md`), and log text is laid
+  out with `unicode-bidi: isolate`, so right-to-left text in one value cannot
+  reorder its neighbours. The Watch tab of the app shows `watch.py:describe`.
+  The JSON report keeps the log text byte for byte: it is data for programs.
 - Tests: `test_untrusted_text.py` (an OSC 52 clipboard write, line erasing,
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
-  `assess` and error messages).
+  `assess`, error messages, and the HTML, Markdown and JSON reports).
 
 ### 6. The local app: CSRF and DNS rebinding
 
