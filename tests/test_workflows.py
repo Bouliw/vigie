@@ -62,9 +62,13 @@ def test_a_release_waits_for_ci_and_its_signatures():
     assert "workflow_call" in triggers(load("ci.yml"))
     jobs = load("apps.yml")["jobs"]
     assert jobs["tests"]["uses"] == "./.github/workflows/ci.yml"
-    assert set(jobs["release"]["needs"]) == {"tests", "windows", "macos", "provenance"}
+    assert set(jobs["release"]["needs"]) == {"tests", "gate", "windows", "macos", "provenance"}
+    # Nothing is attested or signed before CI and the gate passed.
+    assert set(jobs["provenance"]["needs"]) == {"tests", "gate", "windows", "macos"}
+    gate = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate
+    assert jobs["gate"]["permissions"] == {"contents": "read"}
     script = "\n".join(step.get("run", "") for step in jobs["release"]["steps"])
-    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in script
     assert "sigstore.json" in script  # uploaded with the zips, never left behind
 
 
