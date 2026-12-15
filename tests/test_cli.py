@@ -222,7 +222,9 @@ def test_system_error_is_one_line_not_a_traceback(logs, tmp_path, capsys):
     assert main(["analyze", str(logs), "-o", str(out), "--year", "2024", "--plain"]) == 1
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 1, lines
-    assert lines[0].startswith("vigie: error: ") and lines[0].endswith(str(out))
+    # The path the system names: the folder to create, or (on Windows) the file in its way.
+    assert lines[0].startswith("vigie: error: ")
+    assert lines[0].endswith((str(out), str(out.parent)))
     assert (tmp_path / "taken").read_text(encoding="utf-8") == "keep me"
 
 
