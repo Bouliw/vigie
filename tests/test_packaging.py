@@ -318,6 +318,17 @@ class TestSbom:
         assert sbom.problems(bom, ["jinja2", "python", "acme"]) == []
         assert ENVIRONMENT["components"][3].get("properties") is None  # the input is untouched
 
+    def test_a_pack_without_a_version(self, tmp_path):
+        manifest = {"pack_format": 1, "id": "acme", "questionnaires": [GENERIC]}
+        pack = make_pack(tmp_path / "pack", manifest)
+        component = sbom.pack_component(pack)
+        assert re.fullmatch(r"sha256:[0-9a-f]{16}", component["version"])
+        assert sbom.problems(sbom.make(ENVIRONMENT, {"jinja2"}, pack), ["acme"]) == []
+        (pack / "notes.txt").write_text("not bundled", encoding="utf-8")
+        assert sbom.pack_component(pack) == component  # the same files: the same version
+        (pack / "questionnaires" / "generic.csv").write_text("id,control\nC1,x\n", encoding="utf-8")
+        assert sbom.pack_component(pack)["version"] != component["version"]
+
     def test_bundled_distributions_from_the_collected_files(self, tmp_path):
         collected = tmp_path / "site" / "jinja2" / "__init__.py"
         files = {os.path.realpath(collected): "jinja2", "/elsewhere/pip.py": "pip"}

@@ -19,6 +19,7 @@ schema, with the cyclonedx-python-lib that cyclonedx-py comes with.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -77,25 +78,39 @@ def python_component() -> dict:
     }
 
 
-def find_pack(path: Path) -> Path:
-    """The pack directory at ``path``, found as packaging/vigie.spec finds it."""
+def pack_files(path: Path) -> tuple[Path, list[Path]]:
+    """The pack directory at ``path`` and the files bundled from it, as packaging/vigie.spec
+    chooses them."""
     found = importlib.util.spec_from_file_location(
         "build_support", Path(__file__).with_name("build_support.py")
     )
     support = importlib.util.module_from_spec(found)
     found.loader.exec_module(support)
-    return support.find_pack(path)
+    return support.pack_files(path)
 
 
 def pack_component(pack: Path) -> dict:
-    manifest = json.loads((find_pack(pack) / "vigie-pack.json").read_text(encoding="utf-8"))
-    return {
+    root, files = pack_files(pack)
+    manifest = json.loads((root / "vigie-pack.json").read_bytes().decode("utf-8-sig"))
+    component = {
         "type": "data",
         "bom-ref": PACK_REF,
         "name": str(manifest.get("id") or pack.name),
         "version": str(manifest.get("version") or ""),
         "description": f"Pack bundled as vigie_pack/: {manifest.get('name') or ''}".strip(" :"),
     }
+    if not component["version"]:
+        # A pack need not have a version, a component must: the SHA-256 of the files bundled, each
+        # with its path, stands for it.
+        digest = hashlib.sha256()
+        for file in files:
+            digest.update(file.as_posix().encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256((root / file).read_bytes()).digest())
+        component["version"] = f"sha256:{digest.hexdigest()[:16]}"
+        component["properties"] = [
+            {"name": "vigie:version", "value": "the pack has none: SHA-256 of its bundled files"}
+        ]
+    return component
 
 
 def make(environment: dict, keep: set[str], pack: Path | None = None) -> dict:
