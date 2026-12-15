@@ -384,3 +384,36 @@ class TestRepeatedMessages:
         log.write_text("Mar 10 09:00:00 web01 app[7]: message repeated often: [x]\n")
         (event,) = authlog.parse(log, year=2024).events
         assert event.get("message") == "message repeated often: [x]"
+
+
+@pytest.mark.parametrize(
+    ("year", "month", "day", "clock"),
+    [
+        (2024, 2, 29, "23:59:59"),  # leap day
+        (2026, 2, 29, "10:00:00"),  # no such day
+        (2026, 4, 31, "10:00:00"),
+        (2026, 3, 0, "10:00:00"),
+        (2026, 3, 32, "10:00:00"),
+        (2026, 3, 1, "24:00:00"),
+        (2026, 3, 1, "10:60:00"),
+        (2026, 3, 1, "10:00:60"),  # leap second
+        (2026, 3, 1, "10:00:61"),
+        (999, 3, 1, "10:00:00"),  # strptime wants four digits
+        (1000, 1, 1, "00:00:00"),
+        (9999, 12, 31, "23:59:59"),
+        (10000, 1, 1, "00:00:00"),
+    ],
+)
+def test_classic_timestamp_matches_strptime(year, month, day, clock):
+    """The fast path gives what strptime gives, and the same error text for a bad date."""
+    line = authlog._Line(1, "", "host", "rest", month=month, day=day, clock=clock)
+    tz = timezone(timedelta(hours=2))
+    text = f"{year}-{month:02d}-{day:02d} {clock}"
+    try:
+        expected = datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+    except ValueError as exc:
+        with pytest.raises(ValueError) as raised:
+            authlog._classic_timestamp(line, year, tz)
+        assert str(raised.value) == str(exc)
+    else:
+        assert authlog._classic_timestamp(line, year, tz) == expected
