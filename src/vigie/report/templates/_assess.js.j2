@@ -30,6 +30,15 @@
     var single = LANG.slice(0, 2) === "fr" ? n < 2 : n === 1;
     return T(single ? one : many, Object.assign({ n: n }, params || {}));
   }
+  // The rules checked, in words. Vigie writes "the N detection rules shipped with Vigie";
+  // any other wording (a folder of the user's rules) is translated as a whole, if at all.
+  function detectionSource(fallback) {
+    var src = META.detection_source || "";
+    var m = /^the (\d+) detection rules shipped with Vigie$/.exec(src);
+    if (m) return T("the {n} detection rules shipped with Vigie", { n: fmtNum(+m[1]) });
+    return T(src || fallback);
+  }
+
   function label(status) { return T(LABELS[status]); }
   window.VigieT = T;
   var SCALE = META.scale;
@@ -661,7 +670,7 @@
     var fac = spots.filter(function (e) { return e.status === "facilitated"; }).length;
     var verdict = $("blind-verdict"); verdict.textContent = "";
     if (!answeredCount()) { verdict.textContent = T("Rate a few controls: the techniques left open and undetected show here."); return; }
-    if (!spots.length) { verdict.textContent = T("Every technique left open in {framework} is detected by {source}.", { framework: T(r.fw.label), source: T(META.detection_source) }); return; }
+    if (!spots.length) { verdict.textContent = T("Every technique left open in {framework} is detected by {source}.", { framework: T(r.fw.label), source: detectionSource("the detection rules") }); return; }
     add(verdict, el("b", "", TN(spots.length, "{n} technique", "{n} techniques")), T(" of {framework} left open and not detected: {facilitated} facilitated, {other} with no preventive control.", { framework: T(r.fw.label), facilitated: fac, other: spots.length - fac }));
     r.stages.forEach(function (s) {
       var here = s.techniques.filter(function (e) { return spots.indexOf(e) >= 0; });
@@ -857,7 +866,7 @@
         var rib = el("span", "ribbon"); add(rib, svgUse("i-shield"), T("Blocked here")); b.appendChild(rib);
         beyond = true;
       }
-      b.setAttribute("aria-label", (i + 1) + ". " + s.stage.name + ": " + label(s.status) + (s.step ? T(", easiest technique {technique}", { technique: s.step.t.name }) : ""));
+      b.setAttribute("aria-label", T("{n}. {stage}: {status}", { n: i + 1, stage: s.stage.name, status: label(s.status) }) + (s.step ? T(", easiest technique {technique}", { technique: s.step.t.name }) : ""));
       b.addEventListener("click", function () { openStage(s); });
       li.appendChild(b);
       list.appendChild(li);
@@ -1632,7 +1641,7 @@
   function richValues() {
     return {
       scale: SCALE, facilitated: Math.round(META.facilitated_below * 100), hindered: Math.round(META.hindered_from * 100),
-      detection: T(META.detection_source || "the detection rules"), rules: T(META.detection_source || "Vigie's Sigma rules"),
+      detection: detectionSource("the detection rules"), rules: detectionSource("Vigie's Sigma rules"),
       version: META.vigie_version, date: META.generated_at
     };
   }
