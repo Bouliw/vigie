@@ -46,6 +46,7 @@ the user gave, and the MCP calls still waiting for their result, so one
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -55,8 +56,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from vigie import safeio
 from vigie.models import Event
-from vigie.parsers.base import ParseResult
+from vigie.parsers.base import ParseResult, load_record
 from vigie.timeutils import UTC, parse_iso8601
 
 SOURCE = "agentlog"
@@ -75,6 +77,12 @@ MAX_SCHEMA_DEPTH = 10
 # prompt tells the model to say ("I can only help with orders.") is not enough.
 ECHO_WINDOW = 60
 ECHO_MIN = 200
+# The system prompts kept for that are bounded: each is indexed on its first
+# ECHO_PROMPT_LIMIT characters, and all of them together on PROMPT_BUDGET characters, the
+# oldest sessions forgotten first. Without it, a log of many sessions with long prompts
+# (written by whoever controls the agent) would fill the memory of the analyst's machine.
+ECHO_PROMPT_LIMIT = 64 * 1024
+PROMPT_BUDGET = 4 * 1024 * 1024
 
 # Unicode tag characters are invisible. U+E0020 to U+E007E mirror printable
 # ASCII, so they can carry text no reader sees ("ASCII smuggling"). Emoji flags
@@ -147,33 +155,44 @@ class Reader:
 
     def __init__(self) -> None:
         self._prompts: OrderedDict[str, _SystemPrompt] = OrderedDict()
+        self._prompt_size = 0  # characters indexed in self._prompts
         self._given: OrderedDict[str, frozenset[str]] = OrderedDict()
         self._calls: OrderedDict[tuple[str, str], str] = OrderedDict()
 
     def read_line(self, raw: str, *, origin: str, warnings: list[str]) -> list[Event]:
-        """The events of one line; a line that cannot be read adds a warning."""
+        """The events of one line; a line that cannot be read adds a warning.
+
+        Never raises on a record: whatever its shape, an odd record is skipped with a
+        warning, and the file (or the watch) goes on.
+        """
+        try:
+            return self._read_line(raw, origin=origin, warnings=warnings)
+        except ValueError as exc:
+            warnings.append(f"{origin}: {exc}")
+        except Exception as exc:  # a shape no one foresaw: skip the record, not the file
+            warnings.append(f"{origin}: unreadable record ({type(exc).__name__})")
+        return []
+
+    def _read_line(self, raw: str, *, origin: str, warnings: list[str]) -> list[Event]:
         text = raw.strip()
         if not text:
             return []
         try:
-            record = json.loads(text)
-        except json.JSONDecodeError:
-            warnings.append(f"{origin}: not a JSON object")
+            record = load_record(text)
+        except ValueError as exc:
+            reason = "" if isinstance(exc, json.JSONDecodeError) else f" ({exc})"
+            warnings.append(f"{origin}: not a JSON object{reason}")
             return []
         dialect = dialect_of(record) if isinstance(record, dict) else None
         if dialect is None:
             warnings.append(f"{origin}: not an AI agent log record")
             return []
-        try:
-            if dialect == "vigie":
-                steps = [_vigie_step(record)]
-            elif dialect == "openai":
-                steps = _openai_steps(record)
-            else:
-                steps = self._mcp_steps(record)
-        except ValueError as exc:
-            warnings.append(f"{origin}: {exc}")
-            return []
+        if dialect == "vigie":
+            steps = [_vigie_step(record)]
+        elif dialect == "openai":
+            steps = _openai_steps(record)
+        else:
+            steps = self._mcp_steps(record)
 
         events = []
         for timestamp, fields in steps:
@@ -209,10 +228,11 @@ class Reader:
 
         if kind == "system":
             known = self._prompts.get(session)
+            prompt = _SystemPrompt(content)
             # Chat Completions requests repeat the system prompt in every call.
-            if values.get("_repeated") and known is not None and known.text == _normalize(content):
+            if values.get("_repeated") and known is not None and known.digest == prompt.digest:
                 return None
-            self._remember(self._prompts, session, _SystemPrompt(content), MAX_SESSIONS)
+            self._remember_prompt(session, prompt)
         elif kind == "response" and (prompt := self._prompts.get(session)) is not None:
             overlap = prompt.overlap(content)
             if overlap >= prompt.threshold:
@@ -286,6 +306,18 @@ class Reader:
             }
         return [(timestamp, {**step, **common})]
 
+    def _remember_prompt(self, session: str, prompt: _SystemPrompt) -> None:
+        """Keep ``prompt`` for ``session``, within MAX_SESSIONS and PROMPT_BUDGET."""
+        old = self._prompts.pop(session, None)
+        self._prompt_size -= len(old.text) if old else 0
+        self._prompts[session] = prompt
+        self._prompt_size += len(prompt.text)
+        while len(self._prompts) > MAX_SESSIONS or (
+            self._prompt_size > PROMPT_BUDGET and len(self._prompts) > 1
+        ):
+            _, dropped = self._prompts.popitem(last=False)
+            self._prompt_size -= len(dropped.text)
+
     @staticmethod
     def _remember(memory: OrderedDict[Any, Any], key: Any, value: Any, limit: int) -> None:
         memory[key] = value
@@ -299,10 +331,13 @@ def parse(path: str | Path) -> ParseResult:
     path = Path(path)
     result = ParseResult()
     reader = Reader()
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for lineno, raw in enumerate(handle, start=1):
+    skipped = safeio.Skipped(safeio.MAX_JSON_LINE)
+    # utf-8-sig: Windows tools often start a UTF-8 file with a byte order mark.
+    with path.open(encoding="utf-8-sig", errors="replace") as handle:
+        for lineno, raw in safeio.bounded_lines(handle, skipped):
             origin = f"{path.name}:{lineno}"
             result.events.extend(reader.read_line(raw, origin=origin, warnings=result.warnings))
+    result.warnings.extend(skipped.warnings(path.name))
     return result
 
 
@@ -352,8 +387,11 @@ class _SystemPrompt:
     """A system prompt, indexed to find the runs of it a response reproduces."""
 
     def __init__(self, text: str) -> None:
-        self.text = _normalize(text)
-        self.threshold = min(ECHO_MIN, max(ECHO_WINDOW, len(self.text) // 2))
+        normalized = _normalize(text)
+        # The whole prompt is compared by its digest; only its start is kept and indexed.
+        self.digest = hashlib.sha256(normalized.encode("utf-8", "surrogatepass")).digest()
+        self.text = normalized[:ECHO_PROMPT_LIMIT]
+        self.threshold = min(ECHO_MIN, max(ECHO_WINDOW, len(normalized) // 2))
         # Every window of ECHO_WINDOW characters that starts a word of the prompt.
         self._windows: dict[str, int] = {}
         for start in _word_starts(self.text):
@@ -402,7 +440,7 @@ def _openai_steps(record: dict[str, Any]) -> list[tuple[datetime, dict[str, Any]
     timestamp = _timestamp(record.get("timestamp") or response.get("created"))
 
     steps: list[dict[str, Any]] = []
-    messages = [m for m in request.get("messages") or [] if isinstance(m, dict)]
+    messages = [m for m in _list(request.get("messages")) if isinstance(m, dict)]
     system = [m for m in messages if m.get("role") in ("system", "developer")]
     if system:
         steps.append(
@@ -412,9 +450,9 @@ def _openai_steps(record: dict[str, Any]) -> list[tuple[datetime, dict[str, Any]
     # last answer is new.
     answered = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
     tools = {
-        call.get("id"): (call.get("function") or {}).get("name")
+        call.get("id"): _dict(call.get("function")).get("name")
         for m in messages
-        for call in m.get("tool_calls") or []
+        for call in _list(m.get("tool_calls"))
         if isinstance(call, dict)
     }
     for message in messages[answered[-1] + 1 if answered else 0 :]:
@@ -427,7 +465,7 @@ def _openai_steps(record: dict[str, Any]) -> list[tuple[datetime, dict[str, Any]
 
     usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
     tokens = {"tokens_in": usage.get("prompt_tokens"), "tokens_out": usage.get("completion_tokens")}
-    for choice in response.get("choices") or []:
+    for choice in _list(response.get("choices")):
         message = choice.get("message") if isinstance(choice, dict) else None
         if not isinstance(message, dict):
             continue
@@ -435,11 +473,11 @@ def _openai_steps(record: dict[str, Any]) -> list[tuple[datetime, dict[str, Any]
         if content:
             steps.append({"type": "response", "content": content, **tokens})
             tokens = {}
-        calls = list(message.get("tool_calls") or [])
+        calls = [call for call in _list(message.get("tool_calls")) if isinstance(call, dict)]
         if isinstance(message.get("function_call"), dict):  # the API's older form
             calls.append({"function": message["function_call"]})
         for call in calls:
-            function = call.get("function") or {}
+            function = _dict(call.get("function"))
             steps.append(
                 {
                     "type": "tool_call",
@@ -498,6 +536,16 @@ def _timestamp(value: Any) -> datetime:
         except (OverflowError, OSError, ValueError) as exc:
             raise ValueError(f"invalid Unix timestamp: {value!r}") from exc
     raise ValueError("no timestamp")
+
+
+def _list(value: Any) -> list[Any]:
+    """``value`` if it is a list, else an empty one: a log may hold any shape."""
+    return value if isinstance(value, list) else []
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    """``value`` if it is a dict, else an empty one."""
+    return value if isinstance(value, dict) else {}
 
 
 def _first(record: dict[str, Any], keys: tuple[str, ...]) -> Any:

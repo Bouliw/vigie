@@ -33,9 +33,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from vigie import safeio
 from vigie.models import Event
 from vigie.parsers import authlog
-from vigie.parsers.base import ParseResult
+from vigie.parsers.base import ParseResult, load_record
 from vigie.timeutils import parse_iso8601
 
 SOURCE = "unifiedlog"
@@ -116,23 +117,38 @@ def parse(path: str | Path) -> ParseResult:
     """Parse a file written by ``log show`` or ``log stream`` with ``--style ndjson``."""
     path = Path(path)
     result = ParseResult()
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for lineno, raw in enumerate(handle, start=1):
+    skipped = safeio.Skipped(safeio.MAX_JSON_LINE)
+    # utf-8-sig: a file saved by a Windows tool can start with a byte order mark.
+    with path.open(encoding="utf-8-sig", errors="replace") as handle:
+        for lineno, raw in safeio.bounded_lines(handle, skipped):
             event = parse_line(raw, origin=f"{path.name}:{lineno}", warnings=result.warnings)
             if event is not None:
                 result.events.append(event)
+    result.warnings.extend(skipped.warnings(path.name))
     return result
 
 
 def parse_line(raw: str, *, origin: str, warnings: list[str]) -> Event | None:
-    """The event of one ndjson line, or ``None`` for a line that holds no log message."""
+    """The event of one ndjson line, or ``None`` for a line that holds no log message.
+
+    Never raises on a record: an odd one is skipped with a warning.
+    """
+    try:
+        return _parse_line(raw, origin=origin, warnings=warnings)
+    except Exception as exc:  # a shape no one foresaw: skip the record, not the file
+        warnings.append(f"{origin}: unreadable record ({type(exc).__name__})")
+        return None
+
+
+def _parse_line(raw: str, *, origin: str, warnings: list[str]) -> Event | None:
     text = raw.strip()
     if not text or text.startswith(STREAM_HEADER):
         return None
     try:
-        record = json.loads(text)
-    except json.JSONDecodeError:
-        warnings.append(f"{origin}: not a JSON object")
+        record = load_record(text)
+    except ValueError as exc:
+        reason = "" if isinstance(exc, json.JSONDecodeError) else f" ({exc})"
+        warnings.append(f"{origin}: not a JSON object{reason}")
         return None
     # Skip what is not a log message: activities, signposts, boot markers, and
     # the {"count": ..., "finished": 1} line that ends `log show`.

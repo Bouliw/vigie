@@ -17,20 +17,26 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+import zlib
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
+from vigie import safeio
 from vigie.models import Event
-from vigie.parsers.base import ParseResult
+from vigie.parsers.base import ParseResult, load_record
 from vigie.parsers.windows import channel_to_source, field_value
 from vigie.timeutils import UTC, parse_iso8601
 
 TIMESTAMP_KEYS = ("@timestamp", "TimeCreated", "EventTime")
 OFFSET_STEP = timedelta(minutes=15)
+# A zipped export is read member by member, as a stream: these bound how many members,
+# and how much each unpacks to (OTRF datasets are a few hundred megabytes at most).
+MAX_ENTRIES = 10_000
+MAX_MEMBER = 4 * 1024 * 1024 * 1024
 
 
 @dataclass
@@ -55,48 +61,83 @@ def parse(path: str | Path) -> ParseResult:
             "to match Sysmon UtcTime (local time labeled as UTC)"
         )
     for row in rows:
-        result.events.append(_build_event(row, offset))
+        try:
+            result.events.append(_build_event(row, offset))
+        except Exception as exc:  # one odd record never costs the others of the file
+            result.warnings.append(f"{row.origin}: unreadable record ({type(exc).__name__})")
     return result
 
 
 def _read_rows(path: Path, result: ParseResult) -> Iterator[_Row]:
-    if path.suffix == ".zip":
+    if path.suffix.lower() == ".zip":
         try:
-            archive = zipfile.ZipFile(path)
-        except zipfile.BadZipFile as exc:
+            with (
+                path.open("rb") as handle,
+                safeio.open_zip(handle, max_entries=MAX_ENTRIES) as archive,
+            ):
+                yield from _zip_rows(path.name, archive, result)
+        except (zipfile.BadZipFile, safeio.LimitError) as exc:
             result.warnings.append(f"{path.name}: cannot open archive ({exc})")
-            return
-        with archive:
-            for member in archive.namelist():
-                if member.endswith((".json", ".jsonl")):
-                    with archive.open(member) as raw:
-                        text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
-                        yield from _parse_lines(f"{path.name}/{member}", text, result)
     else:
-        with path.open(encoding="utf-8", errors="replace") as text:
+        # utf-8-sig: Windows tools often start a UTF-8 file with a byte order mark.
+        with path.open(encoding="utf-8-sig", errors="replace") as text:
             yield from _parse_lines(path.name, text, result)
 
 
-def _parse_lines(name: str, lines: Iterable[str], result: ParseResult) -> Iterator[_Row]:
-    for lineno, line in enumerate(lines, start=1):
+def _zip_rows(name: str, archive: zipfile.ZipFile, result: ParseResult) -> Iterator[_Row]:
+    """The rows of the JSON members of an archive, each read as a stream; a member that
+    unpacks past :data:`MAX_MEMBER`, or like a zip bomb, is skipped with a warning."""
+    for info in archive.infolist():
+        if not info.filename.lower().endswith((".json", ".jsonl")):
+            continue
+        origin = f"{name}/{info.filename}"
+        try:
+            safeio.check_member(info, MAX_MEMBER)
+            with archive.open(info) as raw:
+                text = io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace")
+                yield from _parse_lines(origin, text, result)
+        except safeio.LimitError as exc:
+            result.warnings.append(f"{origin}: skipped ({exc})")
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            OSError,
+            RuntimeError,
+            NotImplementedError,
+        ) as exc:
+            result.warnings.append(f"{origin}: damaged member, the rest is skipped ({exc})")
+
+
+def _parse_lines(name: str, lines: IO[str], result: ParseResult) -> Iterator[_Row]:
+    skipped = safeio.Skipped(safeio.MAX_JSON_LINE)
+    for lineno, line in safeio.bounded_lines(lines, skipped):
         if not line.strip():
             continue
         origin = f"{name}:{lineno}"
         try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            result.warnings.append(f"{origin}: invalid JSON ({exc.msg})")
+            data = load_record(line)
+        except ValueError as exc:
+            reason = exc.msg if isinstance(exc, json.JSONDecodeError) else exc
+            result.warnings.append(f"{origin}: invalid JSON ({reason})")
             continue
         if not isinstance(data, dict) or "Channel" not in data or "EventID" not in data:
             result.warnings.append(f"{origin}: not a Windows event (no Channel or EventID)")
             continue
+        channel = str(field_value(data["Channel"])).strip()
+        if not channel:
+            result.warnings.append(f"{origin}: not a Windows event (empty Channel)")
+            continue
         try:
             event_id = int(str(field_value(data["EventID"])))
             timestamp = _timestamp(data)
-        except ValueError as exc:
-            result.warnings.append(f"{origin}: {exc}")
+        except Exception as exc:  # a value of an odd type, a number too large...
+            result.warnings.append(
+                f"{origin}: {exc if isinstance(exc, ValueError) else type(exc).__name__}"
+            )
             continue
-        yield _Row(origin, data, str(data["Channel"]), event_id, timestamp)
+        yield _Row(origin, data, channel, event_id, timestamp)
+    result.warnings.extend(skipped.warnings(name))
 
 
 def _timestamp(data: dict[str, Any]) -> datetime:

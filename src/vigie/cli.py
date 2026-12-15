@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import os
 import shutil
@@ -18,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from vigie import __version__
+from vigie import __version__, safeio
 from vigie.analysis import analyze
 from vigie.assess import questionnaire as questionnaires
 from vigie.assess.engine import (
@@ -987,8 +985,10 @@ def _write_template(console: Console, path: Path) -> int:
         )
         path.write_text(text + "\n", encoding="utf-8")
     elif path.suffix.lower() in (".csv", ".txt"):
-        # A byte order mark, so Excel opens the file as UTF-8.
-        path.write_text("\ufeff" + questionnaires.to_csv(questionnaire), encoding="utf-8")
+        # A byte order mark, so Excel opens the file as UTF-8; cells that a spreadsheet would
+        # read as formulas are neutralized (vigie.safeio.csv_text).
+        rows = questionnaires.to_rows(questionnaire)
+        path.write_text("\ufeff" + safeio.csv_text(rows), encoding="utf-8")
     else:
         raise UsageError("--template writes a .csv or a .json file")
     console.print(
@@ -1012,9 +1012,8 @@ def _mapped_csv(
                 for s in found
             )
         )
-    buffer = io.StringIO()
-    csv.writer(buffer, lineterminator="\n").writerows(rows)
-    return buffer.getvalue()
+    # Control texts come from someone else: a cell starting like a formula is neutralized.
+    return safeio.csv_text(rows)
 
 
 def _mapping_summary(
@@ -1260,7 +1259,7 @@ def _followed_format(path: Path) -> str:
     if not path.is_file():
         raise UsageError(f"no such file: {path}", "check the path of the log file to follow")
     fmt = detect_format(path)
-    if path.suffix == ".gz" or fmt not in FOLLOWED_FORMATS:
+    if path.suffix.lower() == ".gz" or fmt not in FOLLOWED_FORMATS:
         raise UsageError(
             f"{path}: vigie watch follows auth.log files, unified log exports (ndjson) and "
             "AI agent logs (JSON Lines); analyze other logs with vigie analyze",

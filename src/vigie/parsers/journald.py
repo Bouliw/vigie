@@ -10,12 +10,12 @@ are the same as for an auth.log.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
 from typing import Any
 
 from vigie.models import Event
 from vigie.parsers import authlog
+from vigie.parsers.base import load_record
 from vigie.timeutils import UTC
 
 SOURCE_NAME = "journald"
@@ -77,7 +77,7 @@ def parse_line(text: str, *, lineno: int, now: datetime, warnings: list[str]) ->
     """The events of one line of ``journalctl --output=json``."""
     origin = f"{SOURCE_NAME}:{lineno}"
     try:
-        record = json.loads(text)
+        record = load_record(text)  # nesting bounded: no RecursionError ends the watch
     except ValueError:
         if text.strip():
             warnings.append(f"{origin}: not a JSON journal entry")

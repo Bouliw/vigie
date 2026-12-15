@@ -36,16 +36,27 @@ import json
 import re
 import unicodedata
 import zipfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
+from vigie import safeio
+
 DEFAULT_SCALE = 5
 MAX_SCALE = 100
 MAX_CONTROLS = 5000
 MAX_FILE_BYTES = 20 * 1024 * 1024
+# Limits on what a questionnaire file may hold once unpacked or parsed (see vigie.safeio).
+MAX_JSON_DEPTH = 32
+MAX_JSON_FIELDS = 1_000
+MAX_XLSX_ENTRIES = 2_000  # files inside the workbook
+MAX_XLSX_TOTAL = 256 * 1024 * 1024  # all of them unpacked, as the archive declares them
+MAX_XLSX_PART = 64 * 1024 * 1024  # one XML part unpacked
+MAX_SHARED_STRINGS = 1_000_000
+MAX_XLSX_CELLS = 4_000_000  # cells of all the sheets read, empty ones inside a row included
 LEVEL_NAMES_5 = (
     "Absent",
     "Initial",
@@ -253,7 +264,7 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         questionnaire = from_rows(rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok)
     elif suffix == ".json":
         questionnaire = parse_json(
-            path.read_text(encoding="utf-8-sig"), scale, path.name, unmapped_ok=unmapped_ok
+            _decode(path.read_bytes()), scale, path.name, unmapped_ok=unmapped_ok
         )
     elif suffix in (".csv", ".tsv", ".txt"):
         questionnaire = parse_csv(
@@ -271,12 +282,19 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
 def parse_csv(
     text: str, scale: int | None = None, source: str = "", unmapped_ok: bool = False
 ) -> Questionnaire:
+    """A questionnaire from CSV text, read within :mod:`vigie.safeio` limits (field size,
+    rows, columns); cells Vigie neutralized when it wrote them read back unchanged."""
+    if len(text) > MAX_FILE_BYTES:
+        raise QuestionnaireError(f"{source or 'the table'}: the file is larger than 20 MB")
     sample = text[:4096]
     try:
         dialect: Any = csv.Sniffer().sniff(sample, delimiters=",;\t")
     except csv.Error:
         dialect = csv.excel
-    rows = [row for row in csv.reader(io.StringIO(text), dialect)]
+    try:
+        rows = safeio.read_csv(text, dialect)
+    except safeio.LimitError as exc:
+        raise QuestionnaireError(f"{source or 'the table'}: {exc}") from exc
     return from_rows(rows, scale=scale, source=source, unmapped_ok=unmapped_ok)
 
 
@@ -284,9 +302,11 @@ def parse_json(
     text: str, scale: int | None = None, source: str = "", unmapped_ok: bool = False
 ) -> Questionnaire:
     try:
-        data = json.loads(text)
+        data = safeio.load_json(text, max_chars=MAX_FILE_BYTES, max_depth=MAX_JSON_DEPTH)
     except json.JSONDecodeError as exc:
         raise QuestionnaireError(f"{source or 'JSON'}: not valid JSON ({exc.msg})") from exc
+    except safeio.LimitError as exc:
+        raise QuestionnaireError(f"{source or 'JSON'}: {exc}") from exc
     title = ""
     if isinstance(data, dict):
         title = str(data.get("title", ""))
@@ -299,11 +319,16 @@ def parse_json(
         raise QuestionnaireError(
             f'{source or "JSON"}: expected a list of controls, or an object with a "controls" list'
         )
-    keys: list[str] = []
+    if len(items) > MAX_CONTROLS:
+        raise QuestionnaireError(f"{source or 'JSON'}: more than {MAX_CONTROLS} controls")
+    found: dict[str, None] = {}  # in order of appearance; a dict, not a list: no quadratic search
     for item in items:
-        for key in item:
-            if key not in keys:
-                keys.append(key)
+        found.update(dict.fromkeys(item))
+        if len(found) > MAX_JSON_FIELDS:
+            raise QuestionnaireError(
+                f"{source or 'JSON'}: the controls use more than {MAX_JSON_FIELDS} different fields"
+            )
+    keys = list(found)
     rows: list[list[str]] = [keys]
     for item in items:
         rows.append([_cell(item.get(key)) for key in keys])
@@ -476,78 +501,166 @@ def _carries_answer(row: list[str], columns: dict[str, int]) -> bool:
 
 
 def read_xlsx_sheets(data: bytes, first_only: bool = False) -> list[tuple[str, list[list[str]]]]:
-    """The sheets of an .xlsx workbook, in order, as (name, rows of text)."""
+    """The sheets of an .xlsx workbook, in order, as (name, rows of text).
+
+    :func:`read_xlsx_numbered` gives the Excel number of each row too.
+    """
+    return [(name, rows) for name, rows, _ in read_xlsx_numbered(data, first_only)]
+
+
+def read_xlsx_numbered(
+    data: bytes, first_only: bool = False
+) -> list[tuple[str, list[list[str]], list[int]]]:
+    """The sheets of an .xlsx workbook as (name, rows of text, Excel number of each row).
+
+    Excel leaves empty rows out of the file, so the position of a row in the list is not
+    its number on the sheet: the numbers come from the ``r`` attribute of each row.
+
+    A workbook comes from someone else: the archive and each XML part are read within
+    the limits above (entries, unpacked sizes, compression ratio, shared strings, rows,
+    cells), XML parts are parsed as streams and refused if they declare a DOCTYPE, and
+    formulas are never evaluated: a cell gives the value Excel saved with it. A damaged
+    workbook (cut short, corrupted, not well-formed XML) is a :class:`QuestionnaireError`.
+    """
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = safeio.open_zip(data, max_entries=MAX_XLSX_ENTRIES)
     except zipfile.BadZipFile as exc:
         raise QuestionnaireError("not an Excel .xlsx file") from exc
+    except safeio.LimitError as exc:
+        raise QuestionnaireError(f"the workbook is refused: {exc}") from exc
     with archive:
-        names = set(archive.namelist())
-        ns = {
-            "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-            "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-            "p": "http://schemas.openxmlformats.org/package/2006/relationships",
+        try:
+            return _read_sheets(archive, first_only)
+        except safeio.DamagedError as exc:
+            raise QuestionnaireError(f"the workbook is damaged: {exc}") from exc
+        except safeio.LimitError as exc:
+            raise QuestionnaireError(f"the workbook is refused: {exc}") from exc
+
+
+def _read_sheets(
+    archive: zipfile.ZipFile, first_only: bool
+) -> list[tuple[str, list[list[str]], list[int]]]:
+    infos = archive.infolist()
+    if sum(info.file_size for info in infos) > MAX_XLSX_TOTAL:
+        raise safeio.LimitError(f"its files unpack to more than {safeio.size_text(MAX_XLSX_TOTAL)}")
+    names = {info.filename for info in infos}
+    ns = {
+        "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "p": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
+    paths: list[tuple[str, str]] = []
+    if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
+        targets = {
+            rel.get("Id"): rel.get("Target", "").lstrip("/")
+            for rel in _xml(archive, "xl/_rels/workbook.xml.rels", f"{{{ns['p']}}}Relationship")
         }
-        paths: list[tuple[str, str]] = []
-        if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            workbook = _xml(archive, "xl/workbook.xml")
-            rels = _xml(archive, "xl/_rels/workbook.xml.rels")
-            targets = {
-                rel.get("Id"): rel.get("Target", "").lstrip("/")
-                for rel in rels.findall("p:Relationship", ns)
-            }
-            for sheet in workbook.findall("m:sheets/m:sheet", ns):
-                target = targets.get(sheet.get(f"{{{ns['r']}}}id"), "")
-                if target:
-                    path = target if target.startswith("xl/") else f"xl/{target}"
-                    paths.append((sheet.get("name", ""), path))
-        paths = [(name, path) for name, path in paths if path in names]
-        if not paths and "xl/worksheets/sheet1.xml" in names:
-            paths = [("", "xl/worksheets/sheet1.xml")]
-        if not paths:
-            raise QuestionnaireError("the workbook has no readable sheet")
-        if first_only:
-            paths = paths[:1]
-        shared: list[str] = []
-        if "xl/sharedStrings.xml" in names:
-            for item in _xml(archive, "xl/sharedStrings.xml").findall("m:si", ns):
-                shared.append("".join(text.text or "" for text in item.iter(f"{{{ns['m']}}}t")))
-        return [(name, _sheet_rows(_xml(archive, path), shared, ns)) for name, path in paths]
+        for sheet in _xml(archive, "xl/workbook.xml", f"{{{ns['m']}}}sheet"):
+            target = targets.get(sheet.get(f"{{{ns['r']}}}id"), "")
+            if target:
+                path = target if target.startswith("xl/") else f"xl/{target}"
+                paths.append((sheet.get("name", ""), path))
+    paths = [(name, path) for name, path in paths if path in names]
+    if not paths and "xl/worksheets/sheet1.xml" in names:
+        paths = [("", "xl/worksheets/sheet1.xml")]
+    if not paths:
+        raise QuestionnaireError("the workbook has no readable sheet")
+    if first_only:
+        paths = paths[:1]
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in names:
+        for item in _xml(archive, "xl/sharedStrings.xml", f"{{{ns['m']}}}si"):
+            if len(shared) >= MAX_SHARED_STRINGS:
+                raise safeio.LimitError(f"more than {MAX_SHARED_STRINGS:,} shared strings")
+            shared.append("".join(text.text or "" for text in item.iter(f"{{{ns['m']}}}t")))
+    sheets, budget = [], MAX_XLSX_CELLS
+    for name, path in paths:
+        rows, numbers = _sheet_rows(_xml(archive, path, f"{{{ns['m']}}}row"), shared, ns, budget)
+        budget -= sum(len(row) for row in rows)
+        sheets.append((name, rows, numbers))
+    return sheets
+
+
+MAX_ROW_NUMBER = 1_048_576  # the last row of Excel
 
 
 def _sheet_rows(
-    sheet: ElementTree.Element, shared: list[str], ns: dict[str, str]
-) -> list[list[str]]:
+    rows_xml: Iterable[ElementTree.Element],
+    shared: list[str],
+    ns: dict[str, str],
+    budget: int = MAX_XLSX_CELLS,
+) -> tuple[list[list[str]], list[int]]:
+    """The rows of a sheet as text, and the Excel number of each, from its ``row``
+    elements read one at a time.
+
+    A row is as wide as its last cell holding text: empty cells styled far to the right
+    do not widen it. Blank rows at the end are dropped, those between data rows are kept
+    (empty); ``budget`` bounds the cells of all the rows.
+    """
     rows: list[list[str]] = []
-    for row in sheet.iter(f"{{{ns['m']}}}row"):
+    numbers: list[int] = []
+    blank: list[int] = []  # numbers of the blank rows since the last row with text
+    empty: list[str] = []
+    number = 0
+    for row in rows_xml:
+        reference = row.get("r", "").strip()
+        given = int(reference) if reference.isdigit() and len(reference) <= 7 else 0
+        number = given if number < given <= MAX_ROW_NUMBER else number + 1
         cells: dict[int, str] = {}
         for cell in row.findall("m:c", ns):
             column = _column_index(cell.get("r", ""), len(cells))
             kind = cell.get("t", "")
             value = cell.find("m:v", ns)
             if kind == "s" and value is not None and value.text is not None:
-                index = int(value.text)
-                text = shared[index] if 0 <= index < len(shared) else ""
+                index_text = value.text.strip()
+                if not index_text.isdigit() or len(index_text) > 9:
+                    raise safeio.DamagedError(
+                        f"cell {cell.get('r', '?')[:20]} points to shared string "
+                        f"{index_text[:20]!r}, which is not a number"
+                    )
+                index = int(index_text)
+                text = shared[index] if index < len(shared) else ""
             elif kind == "inlineStr":
                 text = "".join(t.text or "" for t in cell.iter(f"{{{ns['m']}}}t"))
             elif value is not None and value.text is not None:
+                # The value Excel saved: a formula (<f>) is never read, let alone evaluated.
                 text = value.text
                 if kind in ("", "n") and re.fullmatch(r"-?\d+\.0+", text):
                     text = text.split(".")[0]
             else:
                 text = ""
-            cells[column] = text
-        if cells:
-            width = max(cells) + 1
-            rows.append([cells.get(index, "") for index in range(width)])
-    return rows
+            if text:
+                cells[column] = text
+            else:
+                cells.setdefault(column, "")
+        filled = [column for column, text in cells.items() if text]
+        if not filled:
+            blank.append(number)
+            if len(blank) > safeio.MAX_TABLE_ROWS:
+                raise safeio.LimitError(f"a sheet has more than {safeio.MAX_TABLE_ROWS:,} rows")
+            continue
+        width = max(filled) + 1
+        if len(rows) + len(blank) >= safeio.MAX_TABLE_ROWS:
+            raise safeio.LimitError(f"a sheet has more than {safeio.MAX_TABLE_ROWS:,} rows")
+        budget -= width
+        if budget < 0:
+            raise safeio.LimitError(f"the sheets hold more than {MAX_XLSX_CELLS:,} cells")
+        rows.extend([empty] * len(blank))
+        numbers.extend(blank)
+        blank = []
+        line = [""] * width
+        for column, text in cells.items():
+            if text:
+                line[column] = text
+        rows.append(line)
+        numbers.append(number)
+    return rows, numbers
 
 
-def _xml(archive: zipfile.ZipFile, name: str) -> ElementTree.Element:
-    info = archive.getinfo(name)
-    if info.file_size > MAX_FILE_BYTES * 5:
-        raise QuestionnaireError("the workbook is too large")
-    return ElementTree.fromstring(archive.read(name))
+def _xml(archive: zipfile.ZipFile, name: str, tag: str) -> Iterator[ElementTree.Element]:
+    """The ``tag`` elements of an XML part of the workbook, streamed one at a time."""
+    chunks = safeio.member_chunks(archive, name, MAX_XLSX_PART)
+    return safeio.xml_records(chunks, tag)
 
 
 MAX_COLUMN = 16_384  # XFD, the last column of Excel
@@ -679,9 +792,6 @@ def _cell(value: Any) -> str:
 
 
 def _decode(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
+    """UTF-8 (BOM or not), UTF-16 with a BOM (Excel's "Unicode text"), or Windows-1252,
+    line by line when a file mixes them (:func:`vigie.safeio.decode_text`)."""
+    return safeio.decode_text(data)

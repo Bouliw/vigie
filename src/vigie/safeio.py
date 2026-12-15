@@ -1,0 +1,474 @@
+"""Bounded readers and safe writers for files that come from someone else.
+
+Logs are written by whoever is being investigated, and questionnaires come from
+third parties: Vigie reads both without trusting their size or their shape.
+Every reader here stops at a stated limit with a :class:`LimitError` (a
+``ValueError`` whose message is meant for the user), and never evaluates what it
+reads:
+
+* ZIP archives (Excel workbooks, zipped log exports): the number of entries is
+  read from the end of the archive before :mod:`zipfile` builds its index, and
+  each member is checked for its declared size and compression ratio, then read
+  in chunks against the same limit;
+* XML (the parts of a workbook): parsed as a stream with the standard library, a
+  ``DOCTYPE`` (and with it any entity declaration) is refused before anything is
+  expanded, the nesting depth is bounded, and only the records asked for (rows,
+  shared strings) are built, one at a time;
+* CSV and JSON: bounded field size, row count, width, nesting depth;
+* log lines: a line longer than the limit is skipped, read away without being
+  kept, and counted, so one hostile line costs neither memory nor the rest of
+  the file.
+
+On the way out, :func:`csv_text` writes CSV that a spreadsheet opens without
+running anything: a cell that starts like a formula gets a leading single quote.
+"""
+
+from __future__ import annotations
+
+import codecs
+import csv
+import io
+import json
+import threading
+import zipfile
+import zlib
+from collections import deque
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from typing import IO, Any, BinaryIO
+from xml.etree import ElementTree
+
+
+class LimitError(ValueError):
+    """An input goes past a limit, or is damaged: the message says which, for the user."""
+
+
+class DamagedError(LimitError):
+    """An input is not what it claims to be: cut short, corrupted, not well formed."""
+
+
+def size_text(count: int) -> str:
+    """``8 MiB``, ``64 KiB`` or ``512 bytes``."""
+    for unit, size in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if count >= size and count % size == 0:
+            return f"{count // size} {unit}"
+    return f"{count:,} bytes"
+
+
+# --- CSV written by Vigie ---------------------------------------------------------------
+
+# A spreadsheet runs a cell that starts with one of these as a formula (=, +, - and @, and
+# tab or carriage return, which some of them skip before looking). The full-width forms are
+# turned into their ASCII ones by some input methods.
+FORMULA_START = frozenset("=+-@\t\r\uff1d\uff0b\uff0d\uff20")
+
+
+def formula_like(text: str) -> bool:
+    """Whether a spreadsheet could read ``text`` as a formula (leading spaces skipped)."""
+    if not text:
+        return False
+    if text[0] in FORMULA_START:
+        return True
+    stripped = text.lstrip(" \t\r\n\u00a0")
+    return bool(stripped) and stripped[0] in FORMULA_START
+
+
+def safe_csv_cell(value: object) -> str:
+    """A cell as Vigie writes it to CSV: a formula-like value gets a leading ``'``."""
+    text = "" if value is None else str(value)
+    return "'" + text if formula_like(text) else text
+
+
+def restore_csv_cell(text: str) -> str:
+    """The value :func:`safe_csv_cell` wrote: a CSV written by Vigie reads back unchanged."""
+    if len(text) > 1 and text[0] == "'" and formula_like(text[1:]):
+        return text[1:]
+    return text
+
+
+_QUOTED = frozenset('",;\t\r\n')
+
+
+def csv_text(rows: Iterable[Iterable[object]]) -> str:
+    """CSV of ``rows``, comma-separated, every cell neutralized (:func:`safe_csv_cell`).
+
+    A cell holding a comma, a quote, a line break, and also a semicolon or a tab, is
+    quoted: a value such as ``a;=HYPERLINK(...)`` stays in one cell when a spreadsheet
+    splits lines on semicolons, as it does in many locales.
+    """
+    lines = []
+    for row in rows:
+        cells = []
+        for value in row:
+            text = safe_csv_cell(value)
+            if _QUOTED.intersection(text):
+                text = '"' + text.replace('"', '""') + '"'
+            cells.append(text)
+        lines.append(",".join(cells) + "\n")
+    return "".join(lines)
+
+
+# --- Text and tables from someone else -------------------------------------------------
+
+MAX_CSV_FIELD = 128 * 1024  # characters in one CSV field
+MAX_TABLE_ROWS = 200_000  # rows of a CSV file or of a sheet, blank ones between data included
+MAX_TABLE_COLUMNS = 16_384  # as many as Excel has (XFD)
+_CSV_LOCK = threading.Lock()  # csv.field_size_limit is one setting for the whole process
+
+
+def decode_text(data: bytes) -> str:
+    """Text of a file in UTF-8 (with or without BOM), UTF-16 with BOM, or Windows-1252.
+
+    A file that is not UTF-8 throughout is decoded line by line: UTF-8 where a line is,
+    Windows-1252 elsewhere, so a few lines pasted from another program do not turn the
+    accents of all the others into garbage. NUL characters are dropped.
+    """
+    if data.startswith(codecs.BOM_UTF8):
+        text = data[len(codecs.BOM_UTF8) :].decode("utf-8", "replace")
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16", "replace")
+    else:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            parts = []
+            for line in data.splitlines(keepends=True):
+                try:
+                    parts.append(line.decode("utf-8"))
+                except UnicodeDecodeError:
+                    parts.append(line.decode("cp1252", "replace"))
+            text = "".join(parts)
+    return text.replace("\x00", "")
+
+
+def read_csv(
+    text: str,
+    dialect: Any = csv.excel,
+    *,
+    max_rows: int = MAX_TABLE_ROWS,
+    max_columns: int = MAX_TABLE_COLUMNS,
+    max_field: int = MAX_CSV_FIELD,
+) -> list[list[str]]:
+    """The rows of a CSV text, within limits; blank rows at the end are dropped.
+
+    Blank rows between data rows are kept (as empty lists) so row numbers stay right.
+    NUL characters are dropped. Cells written by :func:`csv_text` read back unchanged.
+    """
+    rows: list[list[str]] = []
+    blank = 0
+    empty: list[str] = []
+    with _CSV_LOCK:
+        previous = csv.field_size_limit(max_field)
+        try:
+            reader = csv.reader(io.StringIO(text.replace("\x00", "")), dialect)
+            try:
+                for row in reader:
+                    if len(row) > max_columns:
+                        raise LimitError(
+                            f"line {reader.line_num} has more than {max_columns:,} columns"
+                        )
+                    if not any(cell.strip() for cell in row):
+                        blank += 1
+                        continue
+                    if len(rows) + blank >= max_rows:
+                        raise LimitError(f"more than {max_rows:,} rows")
+                    rows.extend([empty] * blank)
+                    blank = 0
+                    rows.append([restore_csv_cell(cell) for cell in row])
+            except csv.Error as exc:
+                if "field larger than field limit" in str(exc):
+                    raise LimitError(
+                        f"line {reader.line_num} has a field longer than {max_field:,} characters"
+                    ) from exc
+                raise LimitError(f"line {reader.line_num} is not valid CSV ({exc})") from exc
+        finally:
+            csv.field_size_limit(previous)
+    return rows
+
+
+MAX_JSON_DEPTH = 64
+MAX_JSON_CONTAINERS = 500_000  # objects and arrays
+MAX_JSON_ITEMS = 2_000_000  # roughly, the values in all arrays and objects
+
+
+def load_json(text: str, *, max_chars: int, max_depth: int = MAX_JSON_DEPTH) -> Any:
+    """``json.loads`` within limits on size, nesting and number of values.
+
+    A malformed text raises :class:`json.JSONDecodeError` as usual; a text past a limit
+    raises :class:`LimitError` before it is parsed whenever that can be told by counting.
+    """
+    if len(text) > max_chars:
+        raise LimitError(f"larger than {size_text(max_chars)}")
+    # Counted in strings too, so these are upper bounds: cheap, and enough to refuse a
+    # text that would turn into millions of Python objects.
+    if text.count("{") + text.count("[") > MAX_JSON_CONTAINERS:
+        raise LimitError(f"more than {MAX_JSON_CONTAINERS:,} objects and arrays")
+    if text.count(",") > MAX_JSON_ITEMS:
+        raise LimitError(f"more than {MAX_JSON_ITEMS:,} values")
+    try:
+        data = json.loads(text)
+    except RecursionError as exc:
+        raise LimitError(f"nested more than {max_depth} levels deep") from exc
+    check_depth(data, max_depth)
+    return data
+
+
+def check_depth(data: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Raise :class:`LimitError` if ``data`` nests lists and dicts deeper than ``max_depth``."""
+    stack = [(data, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, dict):
+            children: Iterable[Any] = value.values()
+        elif isinstance(value, list):
+            children = value
+        else:
+            continue
+        if depth > max_depth:
+            raise LimitError(f"nested more than {max_depth} levels deep")
+        stack.extend((child, depth + 1) for child in children)
+
+
+# --- Lines of a log file ---------------------------------------------------------------
+
+MAX_TEXT_LINE = 64 * 1024  # characters in a syslog line (rsyslog's default is 8 KiB)
+MAX_JSON_LINE = 8 * 1024 * 1024  # characters in a JSON Lines record (an agent's whole context)
+
+
+@dataclass
+class Skipped:
+    """Lines skipped for their length, counted to make one warning instead of one per line."""
+
+    limit: int
+    count: int = 0
+    first: int = 0
+
+    def add(self, lineno: int) -> None:
+        self.count += 1
+        self.first = self.first or lineno
+
+    def warnings(self, name: str) -> list[str]:
+        if not self.count:
+            return []
+        lines = "line" if self.count == 1 else "lines"
+        return [
+            f"{name}: {self.count:,} {lines} longer than {size_text(self.limit)} skipped "
+            f"(first at line {self.first})"
+        ]
+
+
+def bounded_lines(handle: IO[str], skipped: Skipped) -> Iterator[tuple[int, str]]:
+    """(line number, line) for each line of a text file, but those longer than the limit.
+
+    A line too long is read away in pieces of the limit's size and never kept whole; it
+    is counted in ``skipped``. Memory stays within the limit whatever the file holds.
+    """
+    limit = skipped.limit
+    lineno = 0
+    while True:
+        line = handle.readline(limit + 1)
+        if not line:
+            return
+        lineno += 1
+        if len(line) > limit and not line.endswith("\n"):
+            while True:
+                rest = handle.readline(limit + 1)
+                if not rest or rest.endswith("\n"):
+                    break
+            skipped.add(lineno)
+            continue
+        yield lineno, line
+
+
+# --- ZIP archives ----------------------------------------------------------------------
+
+MAX_RATIO = 200  # uncompressed size over compressed size, for a member over RATIO_FLOOR
+RATIO_FLOOR = 1 << 20
+_CD_ENTRY = 400  # bytes allowed per entry of the central directory (46 plus name and extras)
+_CHUNK = 64 * 1024
+
+
+def check_zip_directory(handle: BinaryIO, max_entries: int) -> None:
+    """Refuse an archive with too many entries, before :mod:`zipfile` reads its index.
+
+    The count and the size of the central directory come from the end-of-archive record
+    (and its ZIP64 form). Without that record the file is left for :mod:`zipfile` to
+    refuse as not being an archive.
+    """
+    handle.seek(0, io.SEEK_END)
+    size = handle.tell()
+    tail_size = min(size, 22 + 65_535 + 20)  # the record, its comment, the ZIP64 locator
+    handle.seek(size - tail_size)
+    tail = handle.read(tail_size)
+    end = tail.rfind(b"PK\x05\x06")
+    if end < 0 or len(tail) - end < 22:
+        return
+    entries = int.from_bytes(tail[end + 10 : end + 12], "little")
+    directory = int.from_bytes(tail[end + 12 : end + 16], "little")
+    locator = tail.rfind(b"PK\x06\x07", 0, end)
+    if (entries == 0xFFFF or directory == 0xFFFFFFFF) and locator >= 0:
+        handle.seek(int.from_bytes(tail[locator + 8 : locator + 16], "little"))
+        record = handle.read(56)
+        if record[:4] == b"PK\x06\x06" and len(record) == 56:
+            entries = int.from_bytes(record[32:40], "little")
+            directory = int.from_bytes(record[40:48], "little")
+    if entries > max_entries or directory > max_entries * _CD_ENTRY:
+        raise LimitError(f"the archive holds more than {max_entries:,} files")
+
+
+def open_zip(source: bytes | BinaryIO, *, max_entries: int) -> zipfile.ZipFile:
+    """A :class:`zipfile.ZipFile` on ``source`` once its index passed
+    :func:`check_zip_directory`; :class:`zipfile.BadZipFile` if it is not an archive."""
+    handle = io.BytesIO(source) if isinstance(source, bytes) else source
+    check_zip_directory(handle, max_entries)
+    handle.seek(0)
+    return zipfile.ZipFile(handle)
+
+
+def check_member(info: zipfile.ZipInfo, limit: int) -> None:
+    """Refuse a member whose declared size passes ``limit`` or that is compressed like a bomb."""
+    if info.file_size > limit:
+        raise LimitError(f"{info.filename} unpacks to more than {size_text(limit)}")
+    if info.file_size > RATIO_FLOOR and info.file_size > MAX_RATIO * max(info.compress_size, 1):
+        raise LimitError(
+            f"{info.filename} is compressed more than {MAX_RATIO} times: refused as a zip bomb"
+        )
+
+
+def member_chunks(archive: zipfile.ZipFile, name: str, limit: int) -> Iterator[bytes]:
+    """The bytes of a member, in chunks, after :func:`check_member`; never more than ``limit``.
+
+    A damaged or encrypted member raises :class:`DamagedError`.
+    """
+    info = archive.getinfo(name)
+    check_member(info, limit)
+    read = 0
+    try:
+        with archive.open(info) as member:
+            while chunk := member.read(_CHUNK):
+                read += len(chunk)
+                if read > limit:
+                    raise LimitError(f"{name} unpacks to more than {size_text(limit)}")
+                yield chunk
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:
+        raise DamagedError(f"{name} is damaged ({exc})") from exc
+    except NotImplementedError as exc:  # a compression method zipfile does not know
+        raise DamagedError(f"{name} uses a compression Vigie cannot read") from exc
+    except RuntimeError as exc:  # encrypted
+        raise DamagedError(f"{name} is encrypted") from exc
+
+
+# --- XML -------------------------------------------------------------------------------
+
+MAX_XML_DEPTH = 64
+
+
+@dataclass(frozen=True)
+class RecordLimits:
+    """Bounds on what one record of an XML part may hold."""
+
+    elements: int = 200_000
+    text: int = 4 * 1024 * 1024  # characters
+
+
+class _Records:
+    """A target for :class:`ElementTree.XMLParser` that builds only the records asked for.
+
+    Everything outside a record is counted and dropped, so a part of any size is read
+    in the memory of one record. A ``DOCTYPE`` stops the parse: no workbook part has
+    one, and refusing it refuses every entity declaration with it.
+    """
+
+    def __init__(self, tag: str, limits: RecordLimits, max_depth: int) -> None:
+        self.tag, self.limits, self.max_depth = tag, limits, max_depth
+        self.depth = 0
+        self.builder: ElementTree.TreeBuilder | None = None
+        self.record_depth = 0
+        self.elements = 0
+        self.characters = 0
+        self.done: deque[ElementTree.Element] = deque()
+
+    def start(self, tag: str, attrib: dict[str, str]) -> None:
+        self.depth += 1
+        if self.depth > self.max_depth:
+            raise LimitError(f"elements nested more than {self.max_depth} levels deep")
+        if self.builder is None:
+            if tag != self.tag:
+                return
+            self.builder = ElementTree.TreeBuilder()
+            self.record_depth, self.elements, self.characters = self.depth, 0, 0
+        self.elements += 1
+        if self.elements > self.limits.elements:
+            raise LimitError(f"a {_local(self.tag)} element holds too many elements")
+        self.builder.start(tag, attrib)
+
+    def end(self, tag: str) -> None:
+        if self.builder is not None:
+            self.builder.end(tag)
+            if self.depth == self.record_depth:
+                self.done.append(self.builder.close())
+                self.builder = None
+        self.depth -= 1
+
+    def data(self, text: str) -> None:
+        if self.builder is not None:
+            self.characters += len(text)
+            if self.characters > self.limits.text:
+                raise LimitError(f"a {_local(self.tag)} element holds too much text")
+            self.builder.data(text)
+
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise LimitError("an XML part declares a DOCTYPE, which a workbook never does")
+
+    def close(self) -> None:
+        return None
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _prolog_declares(chunk: bytes) -> bool:
+    """Whether the start of an XML part holds a DOCTYPE or an ENTITY declaration.
+
+    Checked on the bytes, in UTF-8 and UTF-16, before the parser sees them; the parser
+    refuses a DOCTYPE again on its own (:meth:`_Records.doctype`).
+    """
+    head = chunk[:4096]
+    for encoding in ("utf-16-le", "utf-16-be"):
+        if head[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) or b"\x00" in head[:4]:
+            head = head + head.decode(encoding, "ignore").encode("utf-8", "ignore")
+    upper = head.upper()
+    return b"<!DOCTYPE" in upper or b"<!ENTITY" in upper
+
+
+def xml_records(
+    chunks: Iterable[bytes],
+    tag: str,
+    *,
+    limits: RecordLimits | None = None,
+    max_depth: int = MAX_XML_DEPTH,
+) -> Iterator[ElementTree.Element]:
+    """Each ``tag`` element of an XML document read from ``chunks``, as a small tree.
+
+    Raises :class:`LimitError` for a DOCTYPE, too deep a nesting or too large a record,
+    and :class:`DamagedError` for XML that is not well formed.
+    """
+    target = _Records(tag, limits or RecordLimits(), max_depth)
+    parser = ElementTree.XMLParser(target=target)  # type: ignore[arg-type]
+    first = True
+    try:
+        for chunk in chunks:
+            if first and _prolog_declares(chunk):
+                raise LimitError(
+                    "an XML part declares a DOCTYPE or an entity, which a workbook never does"
+                )
+            first = False
+            parser.feed(chunk)
+            while target.done:
+                yield target.done.popleft()
+        parser.close()
+    except ElementTree.ParseError as exc:
+        raise DamagedError(f"an XML part is not well formed ({exc})") from exc
+    while target.done:
+        yield target.done.popleft()
