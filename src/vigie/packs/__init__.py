@@ -55,6 +55,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from vigie.assess import questionnaire as questionnaires
+from vigie.assess.knowledge import default_knowledge, sector_key
 from vigie.assess.library import LibraryError, MappingLibrary, parse_library
 from vigie.assess.questionnaire import ZIP_ERRORS
 from vigie.packs.theme import ThemeError, check_theme, default_theme
@@ -585,13 +586,18 @@ class _Reader:
             ai_offense = item.get("ai_offense", False)
             if not isinstance(ai_offense, bool):
                 raise PackError(f"{MANIFEST}: {where}.ai_offense must be true or false")
+            sector = self._text(item.get("sector", ""), f"{where}.sector", 40).strip()
+            if sector:
+                # Its key, as the page needs it: "Healthcare" or "health" name "healthcare".
+                # A sector ATT&CK does not know is kept, for vigie pack check to report.
+                sector = sector_key(sector, default_knowledge().sectors) or sector
             presets.append(
                 Preset(
                     id=pid,
                     title=self._text(item.get("title"), f"{where}.title", 120, required=True),
                     description=self._text(item.get("description", ""), where, 600),
                     rule=rule,
-                    sector=self._text(item.get("sector", ""), f"{where}.sector", 40),
+                    sector=sector,
                     groups=tuple(g[:80] for g in groups[:50]),
                     ai_offense=ai_offense,
                     questionnaire=questionnaire_id,

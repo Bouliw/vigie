@@ -21,11 +21,13 @@ import pytest
 from vigie import cli, packs
 from vigie.assess import questionnaire as q
 from vigie.assess.engine import assess
+from vigie.assess.knowledge import default_knowledge
 from vigie.assess.library import LibraryError, load_library, parse_library, to_csv
 from vigie.assess.render import payload, render_html, script_hashes
 from vigie.assess.suggest import (
     map_questionnaire,
     merge_keywords,
+    normalize,
     normalized_keywords,
     raw_keywords,
 )
@@ -660,6 +662,122 @@ def test_the_web_build_writes_a_closed_static_site(tmp_path):
     # The page asks for nothing on the network.
     script = "".join(re.findall(r"<script(?![^>]*type=)[^>]*>(.*?)</script>", html, re.S))
     assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(", script)
+
+
+def _page_data(html: str) -> dict:
+    return json.loads(html.split('id="vigie-data">')[1].split("</script>")[0])
+
+
+def test_the_web_build_maps_a_pack_questionnaire_as_assess_does(tmp_path):
+    pack = load_pack(EXAMPLE)
+    preset = next(p for p in pack.presets if p.id == "ai-attacks")
+    questionnaire = pack.questionnaire(preset.questionnaire).questionnaire
+    site = build(tmp_path / "site", pack, questionnaire, preset)
+    data = _page_data(site.index.read_text(encoding="utf-8"))
+    expected, report = map_questionnaire(questionnaire, library=pack.library)
+    assert [(c["mitigations"], c["techniques"]) for c in data["controls"]] == [
+        (list(c.mitigations), list(c.techniques)) for c in expected.controls
+    ]
+    mapped = [c for c in data["controls"] if c["mitigations"] or c["techniques"]]
+    assert len(mapped) == 10 == sum(1 for item in report if item.validated)
+    assert data["controls"][0]["validated"]["by"] == "Security team"
+    assert not any("maps to no MITRE" in w for w in data["warnings"])
+    # Without a pack questionnaire the generic one is already mapped: nothing is proposed.
+    plain = _page_data(build(tmp_path / "plain").index.read_text(encoding="utf-8"))
+    assert not any("suggested" in c or "validated" in c for c in plain["controls"])
+
+
+@pytest.mark.parametrize(
+    ("sector", "key"),
+    [("financial", "financial"), ("Healthcare", "healthcare"), (" health ", "healthcare")],
+)
+def test_a_preset_sector_is_read_as_its_key(pack_dir, sector, key):
+    data = manifest(pack_dir)
+    data["presets"][0]["sector"] = sector
+    write_manifest(pack_dir, data)
+    pack = load_pack(pack_dir)
+    assert pack.presets[0].sector == key
+    assert pack.describe()["presets"][0]["sector"] == key
+
+
+def test_a_preset_sector_attack_does_not_know_is_reported(pack_dir, capsys):
+    data = manifest(pack_dir)
+    data["presets"][0]["sector"] = "Mars"
+    write_manifest(pack_dir, data)
+    assert load_pack(pack_dir).presets[0].sector == "Mars"
+    assert run("pack", "check", str(pack_dir), "--strict") == 1
+    assert "unknown sector 'Mars'" in capsys.readouterr().out
+
+
+API_HARNESS = """
+const fs = require("fs");
+const html = fs.readFileSync(process.argv[2], "utf8");
+const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const data = html.split('id="vigie-data">')[1].split("</script>")[0];
+const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const window = { __vigieAssessTest: function (api) {
+  process.stdout.write(JSON.stringify({
+    normalized: (input.texts || []).map(api.normalizeText),
+    profiles: (input.presets || []).map(api.presetProfile)
+  }));
+} };
+const document = { getElementById: () => ({ textContent: data }) };
+new Function("window", "document", script)(window, document);
+"""
+
+
+def _page_api(tmp_path: Path, html: str, **inputs) -> dict:
+    """What the page's own functions give for ``inputs``, run in Node."""
+    page, harness, data = tmp_path / "api.html", tmp_path / "api.js", tmp_path / "api.json"
+    page.write_text(html, encoding="utf-8")
+    harness.write_text(API_HARNESS, encoding="utf-8")
+    data.write_text(json.dumps(inputs), encoding="utf-8")
+    out = subprocess.run(
+        [NODE, str(harness), str(page), str(data)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js")
+def test_a_preset_gives_the_page_the_profile_python_gives(tmp_path):
+    presets = [
+        {"sector": "financial", "groups": []},
+        {"sector": "financial", "groups": ["APT29", " fin7 "]},
+        {"sector": "", "groups": ["Cozy Bear", "G0016"]},
+        {"sector": "", "groups": []},
+    ]
+    html = render_html(assess(q.generic()), pack=load_pack(EXAMPLE))
+    got = _page_api(tmp_path, html, presets=presets)["profiles"]
+    knowledge = default_knowledge()
+    for preset, page in zip(presets, got, strict=True):
+        if not (preset["sector"] or preset["groups"]):
+            assert page is None
+            continue
+        profile = knowledge.profile(preset["sector"], preset["groups"])
+        if profile.sector:
+            assert page == {"sector": profile.sector, "groups": []}
+        else:
+            assert page == {"sector": None, "groups": sorted(profile.groups)}
+    assert len(got[1]["groups"]) > len(knowledge.profile("financial").groups)
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js")
+def test_the_page_normalizes_wordings_as_python_does(tmp_path):
+    texts = [
+        "Sauvegardes hors-ligne testées",
+        "Réseaux SÉGMENTÉS",
+        "a\u20d7b",  # a combining mark beyond U+036F, between two letters
+        "x\u1dc4y z\u0483w",
+        "\uff26\uff55\uff4c\uff4c \ufb01 ligature",  # fullwidth letters, a ligature
+        "İstanbul ǅ",
+        "  multi-FACTOR authentications for remote access! ",
+    ]
+    html = render_html(assess(q.generic()))
+    assert _page_api(tmp_path, html, texts=texts)["normalized"] == [normalize(t) for t in texts]
 
 
 def test_the_catalog_lists_what_a_translator_needs():

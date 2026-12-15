@@ -135,7 +135,7 @@ class KnowledgeBase:
         """
         chosen: dict[str, Group] = {}
         if sector:
-            key = _sector_key(sector, self.sectors)
+            key = sector_key(sector, self.sectors)
             if key is None:
                 raise ProfileError(
                     f"unknown sector {sector!r}; known sectors: {', '.join(self.sectors)}"
@@ -173,7 +173,8 @@ class KnowledgeBase:
         )
 
 
-def _sector_key(value: str, sectors: dict[str, str]) -> str | None:
+def sector_key(value: str, sectors: dict[str, str]) -> str | None:
+    """The key of the sector ``value`` names: its key, its label or the start of its label."""
     wanted = value.strip().casefold()
     for key, label in sectors.items():
         if wanted in (key, label.casefold()) or label.casefold().startswith(wanted):

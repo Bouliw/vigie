@@ -66,6 +66,12 @@ adds to a .zip (`__MACOSX/`, `._` files) is left out.
 Unknown entries are reported as warnings and ignored, so a newer pack still
 loads in an older Vigie of the same format.
 
+A preset's `sector` is a sector key (`financial`) or its name, or the start of
+its name (`Banking`): it is read as its key, and `vigie pack check` reports one
+that ATT&CK does not know. With `groups` too, the threat profile is the groups
+that target the sector and the groups named, together, as with `vigie assess
+--sector ... --group ...`.
+
 ## Theme
 
 ```json

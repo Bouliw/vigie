@@ -314,7 +314,8 @@
   // Mitigations a control's wording points to (vigie/assess/suggest.py: keep in step).
   function singular(w) { return w.length > 3 && (/s$/.test(w) || /eaux$/.test(w)) ? w.slice(0, -1) : w; }
   function normalizeText(text) {
-    var t = String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    // Every combining mark goes (Unicode category Mn), as unicodedata.category in Python.
+    var t = String(text || "").toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
     return (t.match(/[a-z0-9]+/g) || []).map(singular).join(" ");
   }
   var KW = (function () {
@@ -401,9 +402,35 @@
     return n;
   }
 
+  // ATT&CK groups named by id, name or alias, case ignored (vigie/assess/knowledge.py: profile).
+  function groupIds(names) {
+    var ids = [];
+    names.forEach(function (name) {
+      var wanted = String(name).trim().toLowerCase();
+      Object.keys(DATA.groups).forEach(function (id) {
+        var g = DATA.groups[id];
+        if (id.toLowerCase() === wanted || g.name.toLowerCase() === wanted || g.aliases.some(function (a) { return a.toLowerCase() === wanted; })) { ids.push(id); }
+      });
+    });
+    return ids.filter(function (id, i) { return ids.indexOf(id) === i; });
+  }
+  // The threat profile of a pack's preset, as Python builds it (KnowledgeBase.profile): a sector
+  // alone stays a sector; with groups, the groups that target the sector and the groups named.
+  function presetProfile(preset) {
+    var sector = preset.sector && hasOwn(DATA.sectors, preset.sector) ? preset.sector : null;
+    var ids = groupIds(preset.groups || []);
+    if (sector && !ids.length) { return { sector: sector, groups: [] }; }
+    if (sector) {
+      Object.keys(DATA.groups).forEach(function (id) {
+        if (DATA.groups[id].sectors.indexOf(sector) >= 0 && ids.indexOf(id) < 0) { ids.push(id); }
+      });
+    }
+    return ids.length ? { sector: null, groups: ids.sort() } : null;
+  }
+
   // Exposed for the tests, which run this file in Node and compare with Python.
   if (typeof window.__vigieAssessTest === "function") {
-    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA, T: T, TN: TN, mapControls: mapControls, lang: LANG });
+    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA, T: T, TN: TN, mapControls: mapControls, lang: LANG, normalizeText: normalizeText, presetProfile: presetProfile });
     return;
   }
 
@@ -1734,23 +1761,11 @@
     body.appendChild(list);
     openDrawer(T("Presets"), DATA.pack.name, body);
   }
-  function groupIds(names) {
-    var ids = [];
-    names.forEach(function (name) {
-      var wanted = String(name).toLowerCase();
-      Object.keys(DATA.groups).forEach(function (id) {
-        var g = DATA.groups[id];
-        if (id.toLowerCase() === wanted || g.name.toLowerCase() === wanted || g.aliases.some(function (a) { return a.toLowerCase() === wanted; })) { ids.push(id); }
-      });
-    });
-    return ids.filter(function (id, i) { return ids.indexOf(id) === i; });
-  }
   function applyPreset(preset) {
     var before = { rule: state.rule, profile: state.profile, offense: state.offense, controls: state.controls, title: state.title };
     if (preset.questionnaire && !loadTemplate(preset.questionnaire, true)) { return; }
     state.rule = preset.rule;
-    var groups = groupIds(preset.groups);
-    state.profile = preset.sector && DATA.sectors[preset.sector] ? { sector: preset.sector, groups: [] } : groups.length ? { sector: null, groups: groups } : null;
+    state.profile = presetProfile(preset);
     setOffense(preset.ai_offense);
     renderResults();
     toast(T("Preset applied: {preset}.", { preset: T(preset.title) }), { label: T("Undo"), run: function () {
