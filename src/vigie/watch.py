@@ -25,7 +25,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, Protocol, TextIO
@@ -62,11 +62,57 @@ READ_CHUNK = 4 * 1024 * 1024
 READ_LIMIT = 64 * 1024 * 1024
 LINE_LIMITS = {"authlog": safeio.MAX_TEXT_LINE}  # JSON Lines formats: safeio.MAX_JSON_LINE
 NOTIFY_COOLDOWN = 60.0  # seconds between two notifications of the same rule
+MAX_WARNINGS = 500  # warnings kept per followed source; the others are counted
 ANSI_COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "34", "informational": "2"}
 
 
 class WatchError(Exception):
     """A source stopped working (``log stream`` exited, for example)."""
+
+
+class Warnings(list[str]):
+    """The warnings of a followed source: the first ``MAX_WARNINGS``, then one line counting
+    the others.
+
+    A watch can run for days on a log that is malformed on every line: a warning per line
+    would grow without end, in memory and in each rewrite of the live report.
+    """
+
+    def __init__(self, limit: int | None = None) -> None:
+        super().__init__()
+        self.limit = MAX_WARNINGS if limit is None else limit
+        self.dropped = 0
+
+    def append(self, text: str) -> None:
+        if not self.dropped and len(self) < self.limit:
+            super().append(text)
+            return
+        self.dropped += 1
+        note = (
+            f"{self.dropped:,} more warning{'s' if self.dropped != 1 else ''} not kept "
+            f"(the first {self.limit:,} are above)"
+        )
+        if self.dropped == 1:
+            super().append(note)
+        else:
+            self[-1] = note
+
+    def extend(self, texts: Iterable[str]) -> None:
+        for text in texts:
+            self.append(text)
+
+    def __iadd__(self, texts: Iterable[str]) -> Warnings:  # type: ignore[override,misc]
+        self.extend(texts)
+        return self
+
+    def reserve(self) -> int:
+        """The index of a new place for a warning kept up to date as the watch goes (lines
+        skipped for their length), made even once the list is full."""
+        if self.dropped:
+            super().insert(len(self) - 1, "")  # before the line that counts the others
+            return len(self) - 2
+        super().append("")
+        return len(self) - 1
 
 
 class Source(Protocol):
@@ -118,7 +164,7 @@ class FileSource:
         self.path = path
         self.format = fmt
         self.tz = tz
-        self.report = FileReport(str(path), fmt, 0)
+        self.report = FileReport(str(path), fmt, 0, Warnings())
         # An agent log record can depend on earlier ones (the system prompt of its
         # session, the MCP call it answers): one reader for the life of the source.
         self._agent_reader = agentlog.Reader()
@@ -182,8 +228,7 @@ class FileSource:
         """Count a line skipped for its length, in one warning kept up to date."""
         if self._skipped is None:
             self._skipped = safeio.Skipped(limit)
-            self.report.warnings.append("")
-            self._skipped_at = len(self.report.warnings) - 1
+            self._skipped_at = self.report.warnings.reserve()
         self._skipped.add(lineno)
         self.report.warnings[self._skipped_at] = self._skipped.warnings(self.path.name)[0]
 
@@ -217,6 +262,7 @@ class CommandSource:
     def __init__(self, command: Sequence[str], report: FileReport) -> None:
         self.command = list(command)
         self.report = report
+        self.report.warnings = Warnings()
         # stderr goes to a file: a pipe nobody reads could fill up and block the command.
         self._stderr = tempfile.TemporaryFile()  # noqa: SIM115 (closed by close())
         self._process = subprocess.Popen(
@@ -391,7 +437,7 @@ class WindowsEventSource:
     def __init__(self, channel: str, *, runner: Runner = _run) -> None:
         self.channel = channel
         self.runner = runner
-        self.report = FileReport(f"Windows event log: {channel}", "evtx", 0)
+        self.report = FileReport(f"Windows event log: {channel}", "evtx", 0, Warnings())
         newest = self._query(["/c:1", "/rd:true"])
         self._last = winxml.record_id(newest[0]) if newest else 0
 
