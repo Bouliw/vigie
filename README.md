@@ -69,6 +69,46 @@ Vigie starts in (on macOS, apps opened from the Finder take it from
 The Mac app runs on Apple silicon (M1 and later). On an Intel Mac, use the
 installer below, which needs Python.
 
+### Check a download
+
+Each zip of a release comes with:
+
+- `Vigie-<system>.cdx.json`: its SBOM, the [CycloneDX](https://cyclonedx.org)
+  list of what the app holds: Vigie's dependencies, the Python runtime (with
+  its CPE, for vulnerability scanners) and PyInstaller's bootloader, with
+  their versions and licenses. It lists what PyInstaller put in the app, not
+  every package of the machine that built it.
+- `Vigie-<system>.zip.intoto.jsonl` and `Vigie-<system>.zip.sbom.intoto.jsonl`:
+  the attestations that the release workflow of this repository built the zip
+  and that this SBOM describes it, signed with Sigstore.
+- `FILE.sigstore.json` for every file above: its Sigstore signature.
+
+With the [GitHub CLI](https://cli.github.com) (2.49 or later), check that a zip
+was built here and read its attested SBOM:
+
+```bash
+gh attestation verify Vigie-macos.zip --repo Bouliw/vigie
+gh attestation verify Vigie-macos.zip --repo Bouliw/vigie \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json --jq '.[0].verificationResult.statement.predicate' > attested.cdx.json
+```
+
+Add `--bundle Vigie-macos.zip.sbom.intoto.jsonl` to check offline, against the
+attestation attached to the release. With [cosign](https://docs.sigstore.dev),
+check the signature of any file, the SBOM included:
+
+```bash
+cosign verify-blob Vigie-macos.cdx.json --bundle Vigie-macos.cdx.json.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/Bouliw/vigie/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+To list the components, `jq -r '.components[] | "\(.name) \(.version)"'
+Vigie-macos.cdx.json`; to look for known vulnerabilities, give the file to a
+scanner that reads CycloneDX, such as `grype sbom:Vigie-macos.cdx.json` or
+`osv-scanner scan --sbom Vigie-macos.cdx.json`. To build signed apps with a
+pack of your own, see [Building signed apps](docs/building-signed-apps.md).
+
 ## Install without a terminal
 
 You need Python, then the installer of your system sets up everything else:

@@ -1,0 +1,308 @@
+"""The build of the standalone apps: the pack and signing settings of packaging/vigie.spec, the
+SBOM of an app, the pack check of the smoke test, and the pinning rules of the apps workflow."""
+
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "packaging" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+support = load("build_support")
+sbom = load("sbom")
+smoke = load("smoke_test")
+
+
+def make_pack(folder: Path, manifest: object = None) -> Path:
+    folder.mkdir(parents=True)
+    manifest = (
+        {"pack_format": 1, "id": "acme", "version": "1.2.0"} if manifest is None else manifest
+    )
+    (folder / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (folder / "questionnaires").mkdir()
+    (folder / "questionnaires" / "generic.csv").write_text("id,control\n", encoding="utf-8")
+    return folder
+
+
+class TestPack:
+    def test_datas_copy_every_file_under_vigie_pack(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        datas = support.pack_datas(pack)
+        assert sorted((Path(src).relative_to(pack).as_posix(), dest) for src, dest in datas) == [
+            ("questionnaires/generic.csv", str(Path("vigie_pack", "questionnaires"))),
+            ("vigie-pack.json", "vigie_pack"),
+        ]
+
+    def test_the_folder_that_holds_the_pack_is_accepted(self, tmp_path):
+        pack = make_pack(tmp_path / "artifact" / "acme")
+        assert support.find_pack(tmp_path / "artifact") == pack
+
+    def test_no_manifest(self, tmp_path):
+        (tmp_path / "empty").mkdir()
+        with pytest.raises(support.BuildError, match=r"no vigie-pack\.json"):
+            support.pack_datas(tmp_path / "empty")
+
+    @pytest.mark.parametrize("manifest", ["not json {", "[1]", '{"id": "x"}'])
+    def test_a_manifest_that_is_not_a_pack(self, tmp_path, manifest):
+        pack = make_pack(tmp_path / "pack")
+        (pack / "vigie-pack.json").write_text(manifest, encoding="utf-8")
+        with pytest.raises(support.BuildError, match=r"vigie-pack\.json"):
+            support.pack_datas(pack)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
+    def test_a_symbolic_link_is_refused(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        secret = tmp_path / "secret.txt"
+        secret.write_text("key", encoding="utf-8")
+        (pack / "questionnaires" / "link.csv").symlink_to(secret)
+        with pytest.raises(support.BuildError, match="symbolic link"):
+            support.pack_datas(pack)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
+    def test_a_pack_that_is_a_link_is_refused(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        (tmp_path / "link").symlink_to(pack)
+        with pytest.raises(support.BuildError, match="not a directory"):
+            support.pack_datas(tmp_path / "link")
+
+    def test_size_limits(self, tmp_path, monkeypatch):
+        pack = make_pack(tmp_path / "pack")
+        monkeypatch.setattr(support, "MAX_PACK_FILES", 1)
+        with pytest.raises(support.BuildError, match="larger than"):
+            support.pack_datas(pack)
+
+    def test_environment(self, tmp_path):
+        assert support.bundle_pack({}) is None
+        assert support.bundle_pack({"VIGIE_BUNDLE_PACK": " "}) is None
+        assert support.bundle_pack({"VIGIE_BUNDLE_PACK": str(tmp_path)}) == tmp_path.resolve()
+
+
+class TestSigning:
+    def test_ad_hoc_without_identity(self, tmp_path):
+        options = support.signing_options({}, "darwin", tmp_path / "missing.plist")
+        assert options == {"codesign_identity": None, "entitlements_file": None}
+
+    def test_identity_with_the_default_entitlements(self):
+        default = ROOT / "packaging" / "entitlements.plist"
+        env = {"VIGIE_CODESIGN_IDENTITY": "Developer ID Application: Org (TEAM123456)"}
+        assert support.signing_options(env, "darwin", default) == {
+            "codesign_identity": "Developer ID Application: Org (TEAM123456)",
+            "entitlements_file": str(default),
+        }
+
+    def test_other_entitlements(self, tmp_path):
+        other = tmp_path / "test.plist"
+        other.write_text("<plist/>", encoding="utf-8")
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC", "VIGIE_ENTITLEMENTS_FILE": str(other)}
+        options = support.signing_options(env, "darwin", tmp_path / "default.plist")
+        assert options["entitlements_file"] == str(other.resolve())
+
+    def test_missing_entitlements_file(self, tmp_path):
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC", "VIGIE_ENTITLEMENTS_FILE": str(tmp_path / "x")}
+        with pytest.raises(support.BuildError, match="does not exist"):
+            support.signing_options(env, "darwin", tmp_path)
+
+    def test_entitlements_without_identity(self, tmp_path):
+        with pytest.raises(support.BuildError, match="needs VIGIE_CODESIGN_IDENTITY"):
+            support.signing_options({"VIGIE_ENTITLEMENTS_FILE": "x"}, "darwin", tmp_path)
+
+    def test_windows_is_signed_after_the_build(self, tmp_path):
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC"}
+        options = support.signing_options(env, "win32", tmp_path)
+        assert options == {"codesign_identity": None, "entitlements_file": None}
+
+    def test_entitlements_grant_no_exception(self):
+        import plistlib
+
+        with (ROOT / "packaging" / "entitlements.plist").open("rb") as handle:
+            assert plistlib.load(handle) == {}
+
+    def test_the_spec_reads_these_settings(self):
+        spec = (ROOT / "packaging" / "vigie.spec").read_text(encoding="utf-8")
+        assert "support.pack_datas(pack)" in spec
+        assert "**signing," in spec
+        assert "codesign_identity=None" not in spec
+
+
+ENVIRONMENT = {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+    "version": 1,
+    "metadata": {"component": {"bom-ref": "root-component", "name": "vigie", "type": "application",
+                               "version": "0.8.1"}},
+    "components": [
+        {"bom-ref": f"{name}=={version}", "name": name, "version": version, "type": "library",
+         "purl": f"pkg:pypi/{name.lower()}@{version}"}
+        for name, version in [("Jinja2", "3.1.6"), ("MarkupSafe", "3.0.4"), ("pip", "26.2.2"),
+                              ("pyinstaller", "6.22.3"), ("altgraph", "0.17.5")]
+    ],
+    "dependencies": [
+        {"ref": "Jinja2==3.1.6", "dependsOn": ["MarkupSafe==3.0.4"]},
+        {"ref": "MarkupSafe==3.0.4"},
+        {"ref": "pip==26.2.2"},
+        {"ref": "pyinstaller==6.22.3", "dependsOn": ["altgraph==0.17.5"]},
+        {"ref": "altgraph==0.17.5"},
+        {"ref": "root-component", "dependsOn": ["Jinja2==3.1.6"]},
+    ],
+}  # fmt: skip
+
+
+class TestSbom:
+    def test_only_what_the_app_holds(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        bom = sbom.make(ENVIRONMENT, {"jinja2", "markupsafe", "pyinstaller"}, pack)
+        names = [c["name"] for c in bom["components"]]
+        assert names == ["Jinja2", "MarkupSafe", "pyinstaller", "python", "acme"]
+        python = bom["components"][3]
+        assert python["cpe"].startswith("cpe:2.3:a:python:python:")
+        assert bom["components"][4] == {
+            "type": "data",
+            "bom-ref": "bundled-pack",
+            "name": "acme",
+            "version": "1.2.0",
+            "description": "Pack bundled as vigie_pack/",
+        }
+        graph = {entry["ref"]: entry.get("dependsOn", []) for entry in bom["dependencies"]}
+        assert graph["root-component"] == [
+            "Jinja2==3.1.6", "bundled-pack", "pyinstaller==6.22.3", "python-runtime"
+        ]  # fmt: skip
+        assert graph["pyinstaller==6.22.3"] == []  # altgraph only builds the app
+        assert "pip==26.2.2" not in graph
+        assert sbom.problems(bom, ["jinja2", "python", "acme"]) == []
+        assert ENVIRONMENT["components"][3].get("properties") is None  # the input is untouched
+
+    def test_bundled_distributions_from_the_collected_files(self, tmp_path):
+        collected = tmp_path / "site" / "jinja2" / "__init__.py"
+        files = {os.path.realpath(collected): "jinja2", "/elsewhere/pip.py": "pip"}
+        assert sbom.bundled([str(collected), "/usr/lib/python3.13/os.py"], files) == {
+            "jinja2",
+            "pyinstaller",
+        }
+
+    def test_owners_of_the_installed_files(self):
+        from importlib import metadata
+
+        owners = sbom.owners(metadata.distributions())
+        assert owners[os.path.realpath(yaml.__file__)] == "pyyaml"
+
+    @pytest.mark.parametrize(
+        ("change", "problem"),
+        [
+            ({"bomFormat": "SPDX"}, "bomFormat"),
+            ({"specVersion": "1.2"}, "specVersion"),
+            ({"serialNumber": None}, "serialNumber"),
+            ({"metadata": {}}, "root component"),
+            ({"components": []}, "no components"),
+            ({"components": [{"name": "x", "bom-ref": "x"}]}, "no name, version"),
+            ({"dependencies": [{"ref": "ghost"}]}, "unknown component: ghost"),
+        ],
+    )
+    def test_problems(self, change, problem):
+        bom = {**ENVIRONMENT, **change}
+        assert any(problem in found for found in sbom.problems(bom))
+
+    def test_missing_expected_component(self):
+        assert sbom.problems(ENVIRONMENT, ["PyYAML"]) == ["missing components: pyyaml"]
+
+    def test_check_command(self, tmp_path, capsys):
+        good = tmp_path / "good.cdx.json"
+        good.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+        assert sbom.main(["check", str(good), "--expect", "jinja2"]) == 0
+        bad = tmp_path / "bad.cdx.json"
+        bad.write_text("{", encoding="utf-8")
+        assert sbom.main(["check", str(bad)]) == 1
+        assert "not JSON" in capsys.readouterr().err
+
+    def test_schema_validation(self, tmp_path):
+        pytest.importorskip("cyclonedx.validation.json")
+        bom = sbom.make(ENVIRONMENT, {"jinja2"})
+        assert sbom.schema_problems(json.dumps(bom), "1.6") == []
+        bom["components"][0]["type"] = "spaceship"
+        assert sbom.schema_problems(json.dumps(bom), "1.6")
+
+
+class TestSmokePack:
+    def test_the_bundled_pack_matches(self, tmp_path):
+        pack = make_pack(tmp_path / "artifact" / "acme")
+        program = tmp_path / "dist" / "Vigie" / "Vigie.exe"
+        bundled = make_pack(program.parent / "_internal" / "vigie_pack")
+        smoke.check_pack(program, tmp_path / "artifact")
+        (bundled / "questionnaires" / "generic.csv").write_text("changed", encoding="utf-8")
+        with pytest.raises(smoke.Failed, match=r"differs.*generic.csv"):
+            smoke.check_pack(program, pack)
+
+    def test_macos_layout(self, tmp_path):
+        pack = make_pack(tmp_path / "acme")
+        program = tmp_path / "Vigie.app" / "Contents" / "MacOS" / "Vigie"
+        make_pack(tmp_path / "Vigie.app" / "Contents" / "Resources" / "vigie_pack")
+        smoke.check_pack(program, pack)
+
+    def test_no_pack_in_the_app(self, tmp_path):
+        pack = make_pack(tmp_path / "acme")
+        with pytest.raises(smoke.Failed, match="no vigie_pack"):
+            smoke.check_pack(tmp_path / "Vigie" / "Vigie.exe", pack)
+
+
+@pytest.fixture(scope="module")
+def workflows():
+    folder = ROOT / ".github" / "workflows"
+    return {path.name: path.read_text(encoding="utf-8") for path in folder.glob("*.yml")}
+
+
+class TestWorkflows:
+    """What OpenSSF Scorecard checks (Pinned-Dependencies, Token-Permissions), kept as is."""
+
+    def test_actions_are_pinned_to_a_commit(self, workflows):
+        for name, text in workflows.items():
+            for line in re.findall(r"^\s*(?:- )?uses:\s*(\S.*)", text, flags=re.M):
+                if line.startswith("./"):
+                    continue
+                assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d[\w.]*", line), (
+                    name,
+                    line,
+                )
+
+    def test_apps_jobs_have_permissions_and_timeouts(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        assert apps["permissions"] == {"contents": "read"}
+        for job_id, job in apps["jobs"].items():
+            assert "permissions" in job, job_id
+            if "uses" not in job:
+                assert job["timeout-minutes"] <= 60, job_id
+
+    def test_reusable_interface(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        call = apps[True]["workflow_call"]  # PyYAML reads the key "on" as True
+        assert set(call["inputs"]) == {
+            "core-ref", "pack-artifact", "release", "test-signing", "windows-timestamp-url"
+        }  # fmt: skip
+        assert all(not secret["required"] for secret in call["secrets"].values())
+        assert "test-signing" in apps[True]["workflow_dispatch"]["inputs"]
+
+    def test_signing_secrets_never_reach_a_shell_command_line(self, workflows):
+        for line in workflows["apps.yml"].splitlines():
+            if "secrets." in line:
+                assert re.match(r"\s+[\w-]+: \$\{\{", line), line
+
+    def test_requirements_are_hashed(self):
+        for name in ("apps.txt", "sbom.txt"):
+            lines = (ROOT / ".github" / "requirements" / name).read_text(encoding="utf-8")
+            lines = lines.splitlines()
+            pins = [n for n, line in enumerate(lines) if re.match(r"[a-z0-9][\w.-]*==", line)]
+            assert pins, name
+            for n in pins:
+                assert lines[n + 1].strip().startswith("--hash=sha256:"), (name, lines[n])
