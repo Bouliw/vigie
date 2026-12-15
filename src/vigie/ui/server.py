@@ -60,6 +60,7 @@ from vigie.collect import detect_format
 from vigie.demo import DEMO_LOGS, DEMO_YEAR
 from vigie.icons import ICONS_DIR
 from vigie.models import LEVELS
+from vigie.packs import Pack
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
@@ -414,7 +415,9 @@ class App:
         opener: Callable[[str], Any] = webbrowser.open,
         reveal: Callable[[Path], Any] | None = None,
         updates: UpdateCheck | None = None,
+        pack: Pack | None = None,
     ) -> None:
+        self.pack = pack
         self.token = token or secrets.token_urlsafe(32)
         self.reports_dir = reports_dir or data_dir() / "reports"
         self.temp_root = Path(tempfile.mkdtemp(prefix="vigie-ui-"))
@@ -898,7 +901,7 @@ class Handler(BaseHTTPRequestHandler):
             detection=detection,
             detection_source=f"the {len(rules)} detection rules shipped with Vigie",
         )
-        return render_assessment(result).encode("utf-8")
+        return render_assessment(result, pack=self.app.pack, mode="app").encode("utf-8")
 
     def _report_file(self, report_id: str) -> Path:
         if not REPORT_ID.match(report_id) or self.app.recent.get(report_id) is None:
@@ -1015,10 +1018,11 @@ def serve(
     open_browser: bool = True,
     say: Callable[[str], None] | None = None,
     idle_timeout: float = IDLE_TIMEOUT,
+    pack: Pack | None = None,
 ) -> int:
     """Run the app until Ctrl-C or until no page has checked in for ``idle_timeout`` seconds."""
     say = say or _say
-    app = App(idle_timeout=idle_timeout)
+    app = App(idle_timeout=idle_timeout, pack=pack)
     server = bind(app, port)
     url = f"http://127.0.0.1:{app.port}/?token={app.token}"
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
-from typing import Any
+import re
+from typing import TYPE_CHECKING, Any
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
@@ -15,10 +18,25 @@ from vigie.assess.engine import (
     Assessment,
     FrameworkResult,
 )
-from vigie.assess.knowledge import KnowledgeBase, Profile, default_knowledge
-from vigie.assess.offense import is_ai_offense
-from vigie.assess.questionnaire import COLUMNS, RATINGS, Control, Questionnaire, level_names
-from vigie.assess.suggest import raw_keywords
+from vigie.assess.knowledge import Framework, KnowledgeBase, Profile, default_knowledge
+from vigie.assess.library import MappingLibrary
+from vigie.assess.offense import ai_offense, is_ai_offense
+from vigie.assess.questionnaire import (
+    COLUMNS,
+    RATINGS,
+    Control,
+    Questionnaire,
+    generic,
+    level_names,
+)
+from vigie.assess.suggest import merge_keywords, raw_keywords
+from vigie.packs import Pack, encode
+from vigie.packs.theme import default_theme
+
+if TYPE_CHECKING:
+    from vigie.assess.library import LibraryEntry
+
+MODES = ("file", "app", "web")
 
 OPEN_STATUSES = ("facilitated", "unpreventable")
 
@@ -35,11 +53,44 @@ def payload(
     baseline: Questionnaire | None = None,
     suggested: dict[str, list[dict[str, Any]]] | None = None,
     rule: str = "strongest",
+    validated: dict[str, LibraryEntry] | None = None,
+    pack: Pack | None = None,
+    library: MappingLibrary | None = None,
+    mode: str = "file",
 ) -> dict[str, Any]:
-    """Everything the interactive page needs; it computes the assessment itself."""
+    """Everything the interactive page needs; it computes the assessment itself.
+
+    ``pack`` brings the theme, the translations, the questionnaires, the presets
+    and the downloads of a team; ``library`` the mappings validated by people (the
+    pack's are added to it). ``mode`` says where the page runs: a file written by
+    ``vigie assess``, the app, or a web server (``vigie web``).
+    """
     from vigie import __version__
 
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
     knowledge = knowledge or default_knowledge()
+    offense = is_ai_offense(knowledge)
+    mitigations = dict(knowledge.mitigations)
+    variants: dict[str, Any] = {}
+    if any(framework.key == "atlas" for framework in knowledge.frameworks):
+        other = default_knowledge() if offense else ai_offense(knowledge)
+        mitigations.update(other.mitigations)
+        variants = {
+            "atlas": {
+                "default": _framework(other.framework("atlas"))
+                if offense
+                else _framework(knowledge.framework("atlas")),
+                "ai_offense": _framework(knowledge.framework("atlas"))
+                if offense
+                else _framework(other.framework("atlas")),
+            }
+        }
+    mappings = MappingLibrary()
+    if pack is not None:
+        mappings = mappings.merged(pack.library)
+    if library is not None:
+        mappings = mappings.merged(library)
     return {
         "meta": {
             "vigie_version": __version__,
@@ -55,48 +106,19 @@ def payload(
             "copyright": [framework.copyright for framework in knowledge.frameworks],
             "detection_source": detection_source,
             "rule": rule,
-            "ai_offense": is_ai_offense(knowledge),
+            "ai_offense": offense,
             "ratings": dict(questionnaire.ratings),
             "rating_patterns": [[pattern, share] for pattern, share in RATINGS],
+            "mode": mode,
+            "locale": (pack.default_locale if pack is not None else "") or "en",
         },
-        "frameworks": [
-            {
-                "key": framework.key,
-                "label": framework.label,
-                "scope": framework.scope,
-                "version": framework.version,
-                "stages": [
-                    {
-                        "id": stage.id,
-                        "shortname": stage.shortname,
-                        "name": stage.name,
-                        "url": stage.url,
-                        "summary": stage.summary,
-                    }
-                    for stage in framework.stages
-                ],
-                "techniques": [
-                    {
-                        "id": technique.id,
-                        "name": technique.name,
-                        "url": technique.url,
-                        "summary": technique.summary,
-                        "stages": list(technique.stages),
-                        "mitigations": list(technique.mitigations),
-                        "weight": technique.weight,
-                        "prevalence": technique.prevalence,
-                        "preventable": technique.preventable,
-                    }
-                    for technique in framework.techniques
-                ],
-            }
-            for framework in knowledge.frameworks
-        ],
+        "frameworks": [_framework(framework) for framework in knowledge.frameworks],
+        "variants": variants,
         "mitigations": {
             mitigation_id: {"name": m.name, "url": m.url, "framework": m.framework}
-            for mitigation_id, m in knowledge.mitigations.items()
+            for mitigation_id, m in sorted(mitigations.items())
         },
-        "controls": [_control(control, suggested) for control in questionnaire.controls],
+        "controls": [_control(control, suggested, validated) for control in questionnaire.controls],
         "observed": dict(sorted((observed or {}).items())),
         "warnings": list(questionnaire.warnings),
         "sectors": dict(knowledge.sectors),
@@ -130,12 +152,87 @@ def payload(
                 "controls": [_control(control) for control in baseline.controls],
             }
         ),
-        "keywords": raw_keywords(),
+        "keywords": merge_keywords(raw_keywords(), pack.keywords if pack else None),
+        "library": mappings.to_list(),
+        "theme": pack.theme if pack is not None else default_theme(),
+        "i18n": dict(pack.locales) if pack is not None else {},
+        "pack": pack.describe() if pack is not None else None,
+        "templates": _templates(pack),
+        "downloads": [
+            {
+                "title": item.title,
+                "name": item.name,
+                "type": item.media_type,
+                "description": item.description,
+                "data": encode(item.data),
+            }
+            for item in (pack.downloads if pack is not None else ())
+        ],
     }
 
 
+def _framework(framework: Framework) -> dict[str, Any]:
+    return {
+        "key": framework.key,
+        "label": framework.label,
+        "scope": framework.scope,
+        "version": framework.version,
+        "stages": [
+            {
+                "id": stage.id,
+                "shortname": stage.shortname,
+                "name": stage.name,
+                "url": stage.url,
+                "summary": stage.summary,
+            }
+            for stage in framework.stages
+        ],
+        "techniques": [
+            {
+                "id": technique.id,
+                "name": technique.name,
+                "url": technique.url,
+                "summary": technique.summary,
+                "stages": list(technique.stages),
+                "mitigations": list(technique.mitigations),
+                "weight": technique.weight,
+                "prevalence": technique.prevalence,
+                "preventable": technique.preventable,
+            }
+            for technique in framework.techniques
+        ],
+    }
+
+
+def _templates(pack: Pack | None) -> list[dict[str, Any]]:
+    """The questionnaires the page can start from: the generic one, then the pack's."""
+    base = generic()
+    found = [
+        {
+            "id": "generic",
+            "title": base.title,
+            "description": "",
+            "scale": base.scale,
+            "controls": [_control(control) for control in base.controls],
+        }
+    ]
+    for item in pack.questionnaires if pack is not None else ():
+        found.append(
+            {
+                "id": item.id,
+                "title": item.title,
+                "description": item.description,
+                "scale": item.questionnaire.scale,
+                "controls": [_control(control) for control in item.questionnaire.controls],
+            }
+        )
+    return found
+
+
 def _control(
-    control: Control, suggested: dict[str, list[dict[str, Any]]] | None = None
+    control: Control,
+    suggested: dict[str, list[dict[str, Any]]] | None = None,
+    validated: dict[str, LibraryEntry] | None = None,
 ) -> dict[str, Any]:
     data = {
         "id": control.id,
@@ -149,10 +246,23 @@ def _control(
     }
     if suggested and control.id in suggested:
         data["suggested"] = suggested[control.id]
+    if validated and control.id in validated:
+        entry = validated[control.id]
+        data["validated"] = {
+            "by": entry.validated_by,
+            "on": entry.validated_on,
+            "source": entry.source,
+        }
     return data
 
 
-def render_html(assessment: Assessment, knowledge: KnowledgeBase | None = None) -> str:
+def render_html(
+    assessment: Assessment,
+    knowledge: KnowledgeBase | None = None,
+    pack: Pack | None = None,
+    library: MappingLibrary | None = None,
+    mode: str = "file",
+) -> str:
     env = Environment(
         loader=PackageLoader("vigie.report", "templates"),
         autoescape=True,
@@ -172,9 +282,40 @@ def render_html(assessment: Assessment, knowledge: KnowledgeBase | None = None) 
         baseline=assessment.baseline.questionnaire if assessment.baseline else None,
         suggested=assessment.suggested,
         rule=assessment.rule,
+        validated=assessment.validated,
+        pack=pack,
+        library=library,
+        mode=mode,
     )
     template = env.get_template("assessment.html.j2")
-    return template.render(meta=data["meta"], payload=data, observed=bool(assessment.observed))
+    html = template.render(
+        meta=data["meta"], payload=data, observed=bool(assessment.observed), csp_script=CSP_MARK
+    )
+    return with_script_hashes(html)
+
+
+CSP_MARK = "vigie-script-hashes"
+_SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
+
+
+def script_hashes(html: str) -> list[str]:
+    """The CSP sources of the scripts that run in ``html`` (not the JSON data block)."""
+    return [
+        "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode() + "'"
+        for body in _SCRIPT.findall(html)
+    ]
+
+
+def with_script_hashes(html: str) -> str:
+    """Replace the mark of the CSP with the hash of each script: no other script can run.
+
+    The page holds data from files (control titles, a pack's translations): even if
+    some of it were ever written as markup by mistake, a script it carried would not
+    run, since only the scripts of the page itself are allowed.
+    """
+    if CSP_MARK not in html:
+        return html
+    return html.replace(CSP_MARK, " ".join(script_hashes(html)), 1)
 
 
 def render_json(assessment: Assessment) -> str:

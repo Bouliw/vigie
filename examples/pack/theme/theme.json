@@ -1,0 +1,19 @@
+{
+  "name": "Example",
+  "colors": {
+    "primary": "#13212e",
+    "accent": "#0f766e",
+    "facilitated": "#b42318",
+    "unpreventable": "#c4320a",
+    "partial": "#fdb022",
+    "hindered": "#12b76a",
+    "unassessed": "#98a2b3",
+    "partial_text": "#13212e",
+    "hindered_text": "#13212e",
+    "unassessed_text": "#13212e"
+  },
+  "fonts": {"heading": "Arial", "body": "Arial"},
+  "min_font_pt": 8,
+  "logo": {"file": "theme/logo.png", "box": [852, 18, 72, 18]},
+  "footer": "Example team · For the client only"
+}

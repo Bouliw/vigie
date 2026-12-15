@@ -4,6 +4,34 @@
 
   var DATA = JSON.parse(document.getElementById("vigie-data").textContent);
   var META = DATA.meta;
+
+  // ------------------------------------------------------------------ language
+  // English is the source text. A pack can bring translations (DATA.i18n: language ->
+  // English text -> translation); what has no translation stays in English.
+  var I18N = DATA.i18n || {};
+  function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+  function knownLang(l) { return l === "en" || hasOwn(I18N, l); }
+  var LANG = (function () {
+    var wanted = null;
+    try { wanted = localStorage.getItem("vigie-lang"); } catch (e) { /* storage unavailable */ }
+    if (wanted && knownLang(wanted)) { return wanted; }
+    return knownLang(META.locale) ? META.locale : "en";
+  })();
+  function fill(text, params) {
+    return String(text).replace(/\{(\w+)\}/g, function (m, k) { return hasOwn(params, k) ? String(params[k]) : m; });
+  }
+  // T("Text with {name}", {name: value}): the text in the language of the page.
+  function T(text, params) {
+    var table = LANG === "en" ? null : I18N[LANG];
+    return fill(hasOwn(table, text) ? table[text] : text, params);
+  }
+  // A count and its noun: TN(n, "{n} control", "{n} controls"). In French, 0 and 1 are singular.
+  function TN(n, one, many, params) {
+    var single = LANG.slice(0, 2) === "fr" ? n < 2 : n === 1;
+    return T(single ? one : many, Object.assign({ n: n }, params || {}));
+  }
+  function label(status) { return T(LABELS[status]); }
+  window.VigieT = T;
   var SCALE = META.scale;
   var FACILITATED_BELOW = META.facilitated_below;
   var HINDERED_FROM = META.hindered_from;
@@ -36,6 +64,7 @@
     techLimit: 120,
     profile: DATA.profile ? { sector: DATA.profile.sector, groups: DATA.profile.groups.slice() } : null,
     rule: META.rule === "weakest" ? "weakest" : "strongest",
+    offense: !!META.ai_offense,
     baseline: DATA.baseline ? { title: DATA.baseline.title, controls: DATA.baseline.controls } : null
   };
   var FW = {};
@@ -344,10 +373,19 @@
     found.sort(function (a, b) { return b.score - a.score || (a.mitigation < b.mitigation ? -1 : a.mitigation > b.mitigation ? 1 : 0); });
     return found.slice(0, 3);
   }
+  // Mappings a person has validated (a pack's library), by the normalized wording of a control.
+  var LIBRARY = {};
+  (DATA.library || []).forEach(function (e) { LIBRARY[normalizeText(e.control)] = e; });
   function mapControls(controls) {
     var n = 0;
     controls.forEach(function (c) {
       if (c.mitigations.length || c.techniques.length) { return; }
+      var known = LIBRARY[normalizeText(c.title)];
+      if (known) {
+        c.mitigations = known.mitigations.slice(); c.techniques = known.techniques.slice();
+        c.validated = { by: known.validated_by, on: known.validated_on, source: known.source };
+        n += 1; return;
+      }
       var found = suggest(c.title + " " + (c.description || ""));
       if (found.length) { c.suggested = found; c.mitigations = found.map(function (s) { return s.mitigation; }); n += 1; }
     });
@@ -356,7 +394,7 @@
 
   // Exposed for the tests, which run this file in Node and compare with Python.
   if (typeof window.__vigieAssessTest === "function") {
-    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA });
+    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA, T: T, TN: TN, mapControls: mapControls, lang: LANG });
     return;
   }
 
@@ -375,15 +413,34 @@
     var svg = document.createElementNS(ns, "svg"); svg.setAttribute("class", cls || "icon"); svg.setAttribute("aria-hidden", "true");
     var use = document.createElementNS(ns, "use"); use.setAttribute("href", "#" + id); svg.appendChild(use); return svg;
   }
-  function plural(n, word, many) { return n + " " + (n === 1 ? word : (many || word + "s")); }
-  function fmtLevel(v) { return v === null || v === undefined ? "–" : (Math.round(v * 100) / 100).toString(); }
+  // Text with a little markup, built as nodes (never as HTML): **bold**, *emphasis*,
+  // `code`, and [text](n) for the n-th link of `links` (a translation cannot add a link).
+  function rich(text, links) {
+    var frag = document.createDocumentFragment(), re = /\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`|\[([^\]]+)\]\((\d+)\)/g, last = 0, m;
+    text = String(text);
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) { frag.appendChild(document.createTextNode(text.slice(last, m.index))); }
+      if (m[1] !== undefined) { frag.appendChild(el("b", "", m[1])); }
+      else if (m[2] !== undefined) { frag.appendChild(el("em", "", m[2])); }
+      else if (m[3] !== undefined) { frag.appendChild(el("code", "", m[3])); }
+      else {
+        var href = links && links[Number(m[5]) - 1];
+        frag.appendChild(href ? link(href, m[4]) : document.createTextNode(m[4]));
+      }
+      last = re.lastIndex;
+    }
+    if (last < text.length) { frag.appendChild(document.createTextNode(text.slice(last))); }
+    return frag;
+  }
+  function fmtNum(v) { var t = String(v); return LANG.slice(0, 2) === "fr" ? t.replace(".", ",") : t; }
+  function fmtLevel(v) { return v === null || v === undefined ? "–" : fmtNum(Math.round(v * 100) / 100); }
   function pill(status, text) {
-    var p = el("span", "pill f-" + status); add(p, el("i"), text || LABELS[status]); return p;
+    var p = el("span", "pill f-" + status); add(p, el("i"), text || label(status)); return p;
   }
   function levelName(v) {
-    if (v === null || v === undefined) { return "Not assessed"; }
+    if (v === null || v === undefined) { return T("Not assessed"); }
     var names = META.levels;
-    return Number.isInteger(v) && names[v] ? v + " · " + names[v] : String(v);
+    return Number.isInteger(v) && names[v] ? v + " · " + T(names[v]) : fmtNum(v);
   }
   function safeUrl(u) { return /^https:\/\//.test(u || "") ? u : null; }
   function link(url, text, cls) {
@@ -448,10 +505,15 @@
   // ------------------------------------------------------------- profile, baseline
 
   function profileLabel(profile) {
-    if (!profile) { return "Every ATT&CK technique"; }
-    if (!profile.groups.length) { return "Groups that target " + (DATA.sectors[profile.sector] || profile.sector); }
+    if (!profile) { return T("Every ATT&CK technique"); }
+    if (!profile.groups.length) { return T("Groups that target {sector}", { sector: T(DATA.sectors[profile.sector] || profile.sector) }); }
     var names = profile.groups.map(function (id) { return DATA.groups[id] ? DATA.groups[id].name : id; }).sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : 1; });
-    return names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : "");
+    return names.slice(0, 3).join(", ") + (names.length > 3 ? T(" and {n} more", { n: names.length - 3 }) : "");
+  }
+  // The profile inside a sentence: "the groups that target healthcare", or the group names.
+  function profilePhrase(profile) {
+    if (profile && !profile.groups.length) { return T("the groups that target {sector}", { sector: T(DATA.sectors[profile.sector] || profile.sector) }); }
+    return profileLabel(profile);
   }
   function profileGroupCount(profile) {
     if (!profile) { return 0; }
@@ -460,14 +522,14 @@
   }
 
   function renderContext() {
-    $("rule-label").textContent = state.rule === "weakest" ? "Weakest link" : "Strongest counter-measure";
+    $("rule-label").textContent = state.rule === "weakest" ? T("Weakest link") : T("Strongest counter-measure");
     $("rule-btn").classList.toggle("on", state.rule === "weakest");
     $("rule-btn").setAttribute("aria-pressed", state.rule === "weakest" ? "true" : "false");
-    $("offense-label").hidden = !META.ai_offense;
+    renderOffense();
     $("profile-label").textContent = profileLabel(state.profile);
     $("profile-clear").hidden = !state.profile;
     $("profile-btn").classList.toggle("on", !!state.profile);
-    $("baseline-label").textContent = state.baseline ? (state.baseline.title || "previous assessment") : "a previous assessment…";
+    $("baseline-label").textContent = state.baseline ? (state.baseline.title || T("previous assessment")) : T("a previous assessment…");
     $("baseline-clear").hidden = !state.baseline;
     $("baseline-pick").classList.toggle("on", !!state.baseline);
   }
@@ -481,27 +543,27 @@
 
   function openProfile() {
     var body = el("div", "profile");
-    body.appendChild(el("p", "", "Keep the ATT&CK techniques of the groups you fear: those whose ATT&CK description names your sector, or groups you pick. The chain, the counts and the priorities then follow them. ATLAS has no groups and stays whole."));
+    body.appendChild(el("p", "", T("Keep the ATT&CK techniques of the groups you fear: those whose ATT&CK description names your sector, or groups you pick. The chain, the counts and the priorities then follow them. ATLAS has no groups and stays whole.")));
     var sectors = el("div", "sector-list");
     var all = el("button", "sector" + (!state.profile ? " on" : "")); all.type = "button";
-    add(all, el("span", "", "Every ATT&CK technique"), el("small", "", "no profile"));
+    add(all, el("span", "", T("Every ATT&CK technique")), el("small", "", T("no profile")));
     all.addEventListener("click", function () { setProfile(null); closeDrawer(); });
     sectors.appendChild(all);
-    Object.keys(DATA.sectors).sort(function (a, b) { return DATA.sectors[a] < DATA.sectors[b] ? -1 : 1; }).forEach(function (key) {
+    Object.keys(DATA.sectors).sort(function (a, b) { return T(DATA.sectors[a]).localeCompare(T(DATA.sectors[b])); }).forEach(function (key) {
       var n = profileGroupCount({ sector: key, groups: [] });
       var b = el("button", "sector" + (state.profile && !state.profile.groups.length && state.profile.sector === key ? " on" : "")); b.type = "button";
-      add(b, el("span", "", DATA.sectors[key]), el("small", "", plural(n, "group")));
+      add(b, el("span", "", T(DATA.sectors[key])), el("small", "", TN(n, "{n} group", "{n} groups")));
       b.addEventListener("click", function () { setProfile({ sector: key, groups: [] }); closeDrawer(); });
       sectors.appendChild(b);
     });
-    body.appendChild(el("h3", "", "By sector"));
+    body.appendChild(el("h3", "", T("By sector")));
     body.appendChild(sectors);
-    body.appendChild(el("h3", "", "Or by group"));
-    var search = el("input"); search.type = "search"; search.placeholder = "APT29, FIN7, G0016…"; search.setAttribute("aria-label", "Search groups");
+    body.appendChild(el("h3", "", T("Or by group")));
+    var search = el("input"); search.type = "search"; search.placeholder = "APT29, FIN7, G0016…"; search.setAttribute("aria-label", T("Search groups"));
     var list = el("div", "group-list");
     var picked = state.profile && state.profile.groups.length ? state.profile.groups.slice() : [];
-    var apply = el("button", "btn btn-primary", "Use the groups picked"); apply.type = "button";
-    function fill() {
+    var apply = el("button", "btn btn-primary", T("Use the groups picked")); apply.type = "button";
+    function fillGroups() {
       var q = search.value.trim().toLowerCase(); list.textContent = "";
       Object.keys(DATA.groups).map(function (id) { return [id, DATA.groups[id]]; })
         .filter(function (x) { return !q || (x[0] + " " + x[1].name + " " + x[1].aliases.join(" ")).toLowerCase().indexOf(q) >= 0; })
@@ -511,22 +573,22 @@
           var box = el("input"); box.type = "checkbox"; box.checked = picked.indexOf(x[0]) >= 0;
           box.addEventListener("change", function () {
             if (box.checked) { picked.push(x[0]); } else { picked = picked.filter(function (id) { return id !== x[0]; }); }
-            apply.disabled = !picked.length; apply.textContent = picked.length ? "Use the " + plural(picked.length, "group") + " picked" : "Use the groups picked";
+            apply.disabled = !picked.length; apply.textContent = picked.length ? TN(picked.length, "Use the {n} group picked", "Use the {n} groups picked") : T("Use the groups picked");
           });
           var text = el("span", "g-text");
           add(text, el("b", "", x[1].name), " ", el("code", "", x[0]));
           if (x[1].aliases.length) { text.appendChild(el("small", "", x[1].aliases.slice(0, 4).join(", "))); }
-          add(row, box, text, el("span", "muted", plural(x[1].techniques.length, "technique")));
+          add(row, box, text, el("span", "muted", TN(x[1].techniques.length, "{n} technique", "{n} techniques")));
           list.appendChild(row);
         });
     }
-    search.addEventListener("input", fill);
+    search.addEventListener("input", fillGroups);
     apply.disabled = !picked.length;
     apply.addEventListener("click", function () { setProfile({ sector: "", groups: picked.slice() }); closeDrawer(); });
     add(body, search, list, apply);
-    body.appendChild(el("p", "muted small", "Sectors are read from MITRE's own description of each group: a group appears under every sector it is said to target."));
-    fill();
-    openDrawer("Threat profile", "Which attackers?", body);
+    body.appendChild(el("p", "muted small", T("Sectors are read from MITRE's own description of each group: a group appears under every sector it is said to target.")));
+    fillGroups();
+    openDrawer(T("Threat profile"), T("Which attackers?"), body);
   }
 
   function renderSince() {
@@ -534,26 +596,26 @@
     if (!state.base) { box.hidden = true; return; }
     box.hidden = false;
     var head = el("div", "since-head");
-    add(head, el("h2", "", "Since " + (state.baseline.title || "the previous assessment")));
+    add(head, el("h2", "", T("Since {title}", { title: state.baseline.title || T("the previous assessment") })));
     box.appendChild(head);
     var grid = el("div", "since-grid");
     state.result.frameworks.forEach(function (r) {
       var b = state.base.frameworks.filter(function (x) { return x.fw.key === r.fw.key; })[0];
       var ch = compareFw(b, r);
       var card = el("div", "since-card");
-      add(card, el("p", "k", r.fw.label));
+      add(card, el("p", "k", T(r.fw.label)));
       var big = el("p", "v");
       add(big, ch.before === null ? "–" : String(ch.before), el("span", "arrow", " → "), ch.after === null ? "–" : String(ch.after));
       if (ch.change !== null && ch.change !== 0) { big.appendChild(el("span", "delta " + (ch.change < 0 ? "good" : "bad"), (ch.change > 0 ? "+" : "−") + Math.abs(ch.change))); }
-      add(card, big, el("p", "muted", "exposure index"));
+      add(card, big, el("p", "muted", T("exposure index")));
       var facB = ch.countsBefore.facilitated, facA = ch.countsAfter.facilitated;
       var lines = el("ul", "since-lines");
-      add(lines, el("li", "", "Facilitated: " + facB + " → " + facA));
-      if (ch.improved.length) { add(lines, el("li", "good", plural(ch.improved.length, "technique") + " harder to use")); }
-      if (ch.worsened.length) { add(lines, el("li", "bad", plural(ch.worsened.length, "technique") + " easier to use")); }
+      add(lines, el("li", "", T("Facilitated: {before} → {after}", { before: facB, after: facA })));
+      if (ch.improved.length) { add(lines, el("li", "good", TN(ch.improved.length, "{n} technique harder to use", "{n} techniques harder to use"))); }
+      if (ch.worsened.length) { add(lines, el("li", "bad", TN(ch.worsened.length, "{n} technique easier to use", "{n} techniques easier to use"))); }
       if (ch.blockedBefore !== ch.blockedAfter) {
         var name = function (s) { var x = r.fw.stages.filter(function (y) { return y.shortname === s; })[0]; return x ? x.name : s; };
-        add(lines, el("li", ch.blockedAfter ? "good" : "bad", ch.blockedAfter ? "The easiest path is now blocked at " + name(ch.blockedAfter) : "The easiest path is no longer blocked"));
+        add(lines, el("li", ch.blockedAfter ? "good" : "bad", ch.blockedAfter ? T("The easiest path is now blocked at {stage}", { stage: name(ch.blockedAfter) }) : T("The easiest path is no longer blocked")));
       }
       card.appendChild(lines);
       grid.appendChild(card);
@@ -562,15 +624,15 @@
     state.baseline.controls.forEach(function (x) { before[x.id] = x.maturity; });
     var changed = state.controls.filter(function (x) { return x.id in before && before[x.id] !== x.maturity && !(before[x.id] == null && x.maturity == null); });
     var card = el("div", "since-card controls");
-    add(card, el("p", "k", plural(changed.length, "control") + " changed"));
+    add(card, el("p", "k", TN(changed.length, "{n} control changed", "{n} controls changed")));
     var ul = el("ul", "since-lines");
     changed.slice(0, 6).forEach(function (x) {
       var li = el("li", (x.maturity || 0) >= (before[x.id] || 0) ? "good" : "bad");
       add(li, el("b", "", x.id), " " + x.title + ": " + fmtLevel(before[x.id]) + " → " + fmtLevel(x.maturity));
       ul.appendChild(li);
     });
-    if (changed.length > 6) { ul.appendChild(el("li", "muted", "and " + (changed.length - 6) + " more")); }
-    if (!changed.length) { ul.appendChild(el("li", "muted", "Same answers as the baseline.")); }
+    if (changed.length > 6) { ul.appendChild(el("li", "muted", T("and {n} more", { n: changed.length - 6 }))); }
+    if (!changed.length) { ul.appendChild(el("li", "muted", T("Same answers as the baseline."))); }
     card.appendChild(ul);
     grid.appendChild(card);
     box.appendChild(grid);
@@ -584,8 +646,8 @@
       state.baseline = { title: file.name.replace(/\.[^.]+$/, ""), controls: parsed.controls };
       renderResults();
       $("since").scrollIntoView({ behavior: "smooth", block: "start" });
-      toast("Compared with " + state.baseline.title + ".", { label: "Undo", run: function () { state.baseline = previous; renderResults(); } });
-    }).catch(function (err) { toast("Could not read " + file.name + ": " + err.message); });
+      toast(T("Compared with {title}.", { title: state.baseline.title }), { label: T("Undo"), run: function () { state.baseline = previous; renderResults(); } });
+    }).catch(function (err) { toast(T("Could not read {file}: {error}", { file: file.name, error: err.message })); });
   }
 
   // ------------------------------------------------------------------ blind spots
@@ -598,9 +660,9 @@
     var spots = r.evaluated.filter(function (e) { return (e.status === "facilitated" || e.status === "unpreventable") && !e.detected; });
     var fac = spots.filter(function (e) { return e.status === "facilitated"; }).length;
     var verdict = $("blind-verdict"); verdict.textContent = "";
-    if (!answeredCount()) { verdict.textContent = "Rate a few controls: the techniques left open and undetected show here."; return; }
-    if (!spots.length) { verdict.textContent = "Every technique left open in " + r.fw.label + " is detected by " + META.detection_source + "."; return; }
-    add(verdict, el("b", "", plural(spots.length, "technique")), " of " + r.fw.label + " left open and not detected: " + fac + " facilitated, " + (spots.length - fac) + " with no preventive control.");
+    if (!answeredCount()) { verdict.textContent = T("Rate a few controls: the techniques left open and undetected show here."); return; }
+    if (!spots.length) { verdict.textContent = T("Every technique left open in {framework} is detected by {source}.", { framework: T(r.fw.label), source: T(META.detection_source) }); return; }
+    add(verdict, el("b", "", TN(spots.length, "{n} technique", "{n} techniques")), T(" of {framework} left open and not detected: {facilitated} facilitated, {other} with no preventive control.", { framework: T(r.fw.label), facilitated: fac, other: spots.length - fac }));
     r.stages.forEach(function (s) {
       var here = s.techniques.filter(function (e) { return spots.indexOf(e) >= 0; });
       if (!here.length) { return; }
@@ -611,9 +673,9 @@
       var chips = el("div", "chips");
       here.slice().sort(function (a, b) { return (a.status === "facilitated" ? 0 : 1) - (b.status === "facilitated" ? 0 : 1) || b.t.weight - a.t.weight; })
         .slice(0, 5).forEach(function (e) {
-          var chip = el("button", "chip f-" + e.status); chip.type = "button"; chip.title = LABELS[e.status];
+          var chip = el("button", "chip f-" + e.status); chip.type = "button"; chip.title = label(e.status);
           add(chip, el("i"), el("b", "", e.t.id), e.t.name);
-          chip.addEventListener("click", function () { var lv = levels(state.controls); openDrawer(r.fw.label + " · " + e.t.id, e.t.name, techniqueBlock(e, lv)); });
+          chip.addEventListener("click", function () { var lv = levels(state.controls); openDrawer(T(r.fw.label) + " · " + e.t.id, e.t.name, techniqueBlock(e, lv)); });
           chips.appendChild(chip);
         });
       if (here.length > 5) { chips.appendChild(el("span", "chip", "+" + (here.length - 5))); }
@@ -628,8 +690,8 @@
 
   function renderHero() {
     var total = state.controls.length, answered = answeredCount();
-    $("q-title").textContent = state.title || "Maturity assessment";
-    $("q-progress").textContent = answered + " of " + plural(total, "control") + " answered";
+    $("q-title").textContent = state.title ? T(state.title) : T("Maturity assessment");
+    $("q-progress").textContent = TN(total, "{answered} of {n} control answered", "{answered} of {n} controls answered", { answered: answered });
     $("answered-bar").style.width = (total ? 100 * answered / total : 0) + "%";
     var h = $("headline"), lede = $("lede");
     h.textContent = ""; lede.textContent = "";
@@ -637,34 +699,36 @@
     var fac = all.reduce(function (s, r) { return s + r.counts.facilitated; }, 0);
     var assessed = all.reduce(function (s, r) { return s + r.assessed; }, 0);
     if (!answered) {
-      h.textContent = "Rate your controls to see where an attack would get through";
-      lede.textContent = "Each control maps to the MITRE ATT&CK and ATLAS techniques it counters. As you rate them, the page shows which techniques your maturity leaves facilitated and the easiest way through an attack, stage by stage.";
+      h.textContent = T("Rate your controls to see where an attack would get through");
+      lede.textContent = T("Each control maps to the MITRE ATT&CK and ATLAS techniques it counters. As you rate them, the page shows which techniques your maturity leaves facilitated and the easiest way through an attack, stage by stage.");
       return;
     }
     if (fac) {
-      add(h, el("em", "", plural(fac, "technique")), " facilitated by the current maturity");
+      h.appendChild(rich(TN(fac, "*{n} technique* facilitated by the current maturity", "*{n} techniques* facilitated by the current maturity")));
     } else {
-      h.textContent = "No assessed technique is facilitated";
+      h.textContent = T("No assessed technique is facilitated");
     }
     var r = current();
     var parts = [];
-    var scope = all.length > 1 ? "Across " + all.map(function (x) { return x.fw.label; }).join(" and ") + ", " : "";
     if (state.profile) {
-      parts.push("Against " + profileLabel(state.profile).replace(/^Groups/, "the groups") + " (" + plural(profileGroupCount(state.profile), "ATT&CK group") + "). ");
+      parts.push(TN(profileGroupCount(state.profile), "Against {profile} ({n} ATT&CK group).", "Against {profile} ({n} ATT&CK groups).", { profile: profilePhrase(state.profile) }));
     }
-    parts.push(scope + fac + " of the " + plural(assessed, "preventable technique") + " assessed " + (fac === 1 ? "is" : "are") + " facilitated.");
+    var both = all.map(function (x) { return T(x.fw.label); }).join(T(" and "));
+    parts.push(all.length > 1
+      ? TN(fac, "Across {frameworks}, {n} of the {assessed} preventable techniques assessed is facilitated.", "Across {frameworks}, {n} of the {assessed} preventable techniques assessed are facilitated.", { frameworks: both, assessed: assessed })
+      : TN(fac, "{n} of the {assessed} preventable techniques assessed is facilitated.", "{n} of the {assessed} preventable techniques assessed are facilitated.", { assessed: assessed }));
     if (r.assessed) {
       if (r.blockedAt) {
-        parts.push(" In " + r.fw.label + ", the easiest path is blocked at " + r.fw.stages.filter(function (s) { return s.shortname === r.blockedAt; })[0].name + ".");
+        parts.push(T("In {framework}, the easiest path is blocked at {stage}.", { framework: T(r.fw.label), stage: r.fw.stages.filter(function (s) { return s.shortname === r.blockedAt; })[0].name }));
       } else {
-        parts.push(" In " + r.fw.label + ", the easiest path goes through all " + r.stages.length + " stages of an attack.");
+        parts.push(T("In {framework}, the easiest path goes through all {n} stages of an attack.", { framework: T(r.fw.label), n: r.stages.length }));
       }
     }
     var top = state.result.priorities[0];
     if (top) {
-      parts.push(" Raising " + top.control.title + " to level " + top.target + " would relieve " + plural(top.relieved.length, "technique") + ".");
+      parts.push(TN(top.relieved.length, "Raising {control} to level {level} would relieve {n} technique.", "Raising {control} to level {level} would relieve {n} techniques.", { control: top.control.title, level: top.target }));
     }
-    lede.textContent = parts.join("");
+    lede.textContent = parts.join(" ");
   }
 
   function gaugeColor(v) {
@@ -681,8 +745,8 @@
         var b = el("button", "gauge"); b.type = "button"; b.setAttribute("data-fw", r.fw.key);
         b.innerHTML = '<svg viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="50" fill="none" stroke-width="11"/>' +
           '<circle class="arc" cx="60" cy="60" r="50" fill="none" stroke-width="11" transform="rotate(-90 60 60)" stroke-dasharray="314.16" stroke-dashoffset="314.16"/>' +
-          '<text class="num" x="60" y="64" text-anchor="middle" data-v="">–</text><text class="of" x="60" y="82" text-anchor="middle">out of 100</text></svg>';
-        add(b, el("b", "", "Exposure · " + (r.fw.key === "attack" ? "ATT&CK" : "ATLAS")), el("span", "", r.fw.scope));
+          '<text class="num" x="60" y="64" text-anchor="middle" data-v="">–</text><text class="of" x="60" y="82" text-anchor="middle"></text></svg>';
+        add(b, el("b", "gauge-k"), el("span", "gauge-scope"));
         b.addEventListener("click", function () { selectFramework(r.fw.key); });
         box.appendChild(b);
       });
@@ -690,7 +754,11 @@
     state.result.frameworks.forEach(function (r) {
       var b = box.querySelector('[data-fw="' + r.fw.key + '"]');
       b.setAttribute("aria-pressed", r.fw.key === state.fw ? "true" : "false");
-      b.setAttribute("aria-label", "Exposure index " + (r.fw.key === "attack" ? "ATT&CK" : "ATLAS") + ": " + (r.index === null ? "not assessed" : r.index + " out of 100"));
+      var kb = r.fw.key === "attack" ? "ATT&CK" : "ATLAS";
+      b.querySelector(".of").textContent = T("out of 100");
+      b.querySelector(".gauge-k").textContent = T("Exposure · {framework}", { framework: kb });
+      b.querySelector(".gauge-scope").textContent = T(r.fw.scope);
+      b.setAttribute("aria-label", r.index === null ? T("Exposure index {framework}: not assessed", { framework: kb }) : T("Exposure index {framework}: {index} out of 100", { framework: kb, index: r.index }));
       var arc = b.querySelector(".arc");
       arc.style.stroke = gaugeColor(r.index);
       arc.setAttribute("stroke-dashoffset", String(314.16 * (1 - (r.index || 0) / 100)));
@@ -700,12 +768,14 @@
 
   function renderKpis() {
     var box = $("kpis"), r = current();
-    var who = state.profile && r.fw.key === "attack" ? " used by " + profileLabel(state.profile).replace(/^Groups/, "the groups") : "";
-    $("kpi-caption").textContent = "Techniques of " + r.fw.label + " " + r.fw.version + " (" + r.fw.scope + ")" + who + ", by status: click one to list them";
+    var params = { framework: T(r.fw.label), version: r.fw.version, scope: T(r.fw.scope), profile: state.profile ? profilePhrase(state.profile) : "" };
+    $("kpi-caption").textContent = state.profile && r.fw.key === "attack"
+      ? T("Techniques of {framework} {version} ({scope}) used by {profile}, by status: click one to list them", params)
+      : T("Techniques of {framework} {version} ({scope}), by status: click one to list them", params);
     if (!box.childNodes.length) {
       STATUSES.forEach(function (s) {
         var k = el("button", "kpi f-" + s); k.type = "button"; k.setAttribute("data-status", s);
-        add(k, el("span", "n"), el("span", "l", LABELS[s]), el("span", "d", HINTS[s]));
+        add(k, el("span", "n"), el("span", "l"), el("span", "d"));
         k.addEventListener("click", function () {
           $("t-status").value = s; renderTechniques();
           $("techniques").scrollIntoView({ behavior: "smooth" });
@@ -714,8 +784,9 @@
       });
     }
     STATUSES.forEach(function (s) {
-      var n = box.querySelector('[data-status="' + s + '"] .n');
-      animateNumber(n, r.counts[s]);
+      var k = box.querySelector('[data-status="' + s + '"]');
+      k.querySelector(".l").textContent = label(s); k.querySelector(".d").textContent = T(HINTS[s]);
+      animateNumber(k.querySelector(".n"), r.counts[s]);
     });
   }
 
@@ -724,7 +795,7 @@
     DATA.frameworks.forEach(function (fw) {
       var b = el("button"); b.type = "button"; b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", fw.key === state.fw ? "true" : "false");
-      add(b, fw.scope + " ", el("small", "", "· " + (fw.key === "attack" ? "ATT&CK " : "ATLAS ") + fw.version));
+      add(b, T(fw.scope) + " ", el("small", "", "· " + (fw.key === "attack" ? "ATT&CK " : "ATLAS ") + fw.version));
       b.addEventListener("click", function () { selectFramework(fw.key); });
       tabs.appendChild(b);
     });
@@ -738,9 +809,9 @@
   }
 
   function renderLegend() {
-    var ul = $("legend");
+    var ul = $("legend"); ul.textContent = "";
     STATUSES.forEach(function (s) {
-      var li = el("li", "f-" + s); add(li, el("i"), LABELS[s]); ul.appendChild(li);
+      var li = el("li", "f-" + s); add(li, el("i"), label(s)); ul.appendChild(li);
     });
   }
 
@@ -748,13 +819,13 @@
     var r = current(), list = $("chain-list"), verdict = $("path-verdict");
     list.textContent = ""; verdict.textContent = "";
     if (!r.assessed && !answeredCount()) {
-      verdict.textContent = "Rate a few controls below: the chain fills in as you go.";
+      verdict.textContent = T("Rate a few controls below: the chain fills in as you go.");
     } else if (r.blockedAt) {
       var name = r.fw.stages.filter(function (s) { return s.shortname === r.blockedAt; })[0].name;
-      add(verdict, "The easiest path is ", el("span", "blocked", "blocked at " + name), ": even its easiest technique is hindered by a mature control.");
+      add(verdict, T("The easiest path is "), el("span", "blocked", T("blocked at {stage}", { stage: name })), T(": even its easiest technique is hindered by a mature control."));
     } else {
       var open = r.path.filter(function (s) { return s.status === "facilitated"; }).length;
-      add(verdict, el("span", "open", "Nothing blocks the easiest path"), ": " + open + " of its " + r.path.length + " stages go through a facilitated technique.");
+      add(verdict, el("span", "open", T("Nothing blocks the easiest path")), T(": {n} of its {total} stages go through a facilitated technique.", { n: open, total: r.path.length }));
     }
     var beyond = false;
     r.stages.forEach(function (s, i) {
@@ -765,28 +836,28 @@
       b.type = "button";
       li.style.animationDelay = (i * 25) + "ms";
       var top = el("div", "top");
-      add(top, el("span", "idx", (i < 9 ? "0" : "") + (i + 1)), el("span", "st", SHORT[s.status]));
+      add(top, el("span", "idx", (i < 9 ? "0" : "") + (i + 1)), el("span", "st", T(SHORT[s.status])));
       add(b, top, el("span", "stage", s.stage.name));
       var step = el("span", "step");
       if (s.step) { add(step, s.step.t.name + " ", el("code", "", s.step.t.id)); }
-      else { step.textContent = "No technique"; }
+      else { step.textContent = T("No technique"); }
       add(b, step);
       var bar = el("span", "bar");
       var assessed = s.counts.facilitated + s.counts.partial + s.counts.hindered;
       var i2 = el("i"); i2.style.width = (s.share === null ? 0 : Math.round(s.share * 100)) + "%"; bar.appendChild(i2);
       b.appendChild(bar);
       var meta = el("span", "meta");
-      add(meta, el("span", "", assessed ? s.counts.facilitated + " of " + assessed + " facilitated" : plural(s.techniques.length, "technique")));
+      add(meta, el("span", "", assessed ? T("{n} of {total} facilitated", { n: s.counts.facilitated, total: assessed }) : TN(s.techniques.length, "{n} technique", "{n} techniques")));
       if (s.observed) {
-        var seen = el("span", "seen"); add(seen, svgUse("i-eye"), String(s.observed)); seen.title = plural(s.observed, "alert") + " in the logs";
+        var seen = el("span", "seen"); add(seen, svgUse("i-eye"), String(s.observed)); seen.title = TN(s.observed, "{n} alert in the logs", "{n} alerts in the logs");
         meta.appendChild(seen);
       }
       b.appendChild(meta);
       if (s.stage.shortname === r.blockedAt) {
-        var rib = el("span", "ribbon"); add(rib, svgUse("i-shield"), "Blocked here"); b.appendChild(rib);
+        var rib = el("span", "ribbon"); add(rib, svgUse("i-shield"), T("Blocked here")); b.appendChild(rib);
         beyond = true;
       }
-      b.setAttribute("aria-label", (i + 1) + ". " + s.stage.name + ": " + LABELS[s.status] + (s.step ? ", easiest technique " + s.step.t.name : ""));
+      b.setAttribute("aria-label", (i + 1) + ". " + s.stage.name + ": " + label(s.status) + (s.step ? T(", easiest technique {technique}", { technique: s.step.t.name }) : ""));
       b.addEventListener("click", function () { openStage(s); });
       li.appendChild(b);
       list.appendChild(li);
@@ -813,7 +884,7 @@
     var c = link(m.url, "", "chip" + (id in lv.mitigation ? "" : " gap"));
     add(c, el("b", "", id), m.name);
     if (id in lv.mitigation) { add(c, el("span", "lv", " · " + fmtLevel(lv.mitigation[id]))); }
-    else { c.title = "No control of the questionnaire implements it"; }
+    else { c.title = T("No control of the questionnaire implements it"); }
     return c;
   }
 
@@ -823,9 +894,9 @@
     add(head, el("span", "nm", e.t.name), link(e.t.url, e.t.id));
     add(box, head);
     var line = el("div", "chips");
-    add(line, pill(e.status), el("span", "chip", "Best level " + fmtLevel(e.level)), el("span", "chip", e.t.prevalence));
-    if (e.observed) { var o = el("span", "chip gap"); add(o, svgUse("i-eye"), plural(e.observed, "alert") + " in the logs"); line.appendChild(o); }
-    if (DATA.detection) { line.appendChild(el("span", "chip" + (e.detected ? "" : " gap"), e.detected ? "Detected by " + plural(e.detected, "rule") : "No detection rule")); }
+    add(line, pill(e.status), el("span", "chip", T("Best level {level}", { level: fmtLevel(e.level) })), el("span", "chip", T(e.t.prevalence)));
+    if (e.observed) { var o = el("span", "chip gap"); add(o, svgUse("i-eye"), TN(e.observed, "{n} alert in the logs", "{n} alerts in the logs")); line.appendChild(o); }
+    if (DATA.detection) { line.appendChild(el("span", "chip" + (e.detected ? "" : " gap"), e.detected ? TN(e.detected, "Detected by {n} rule", "Detected by {n} rules") : T("No detection rule"))); }
     box.appendChild(line);
     if (e.t.summary) { box.appendChild(el("p", "why", e.t.summary)); }
     if (e.t.mitigations.length) {
@@ -833,7 +904,7 @@
       e.t.mitigations.forEach(function (m) { ms.appendChild(mitigationChip(m, lv)); });
       box.appendChild(ms);
     } else {
-      box.appendChild(el("p", "why", "MITRE lists no preventive mitigation for this technique: detection and response are the defenses."));
+      box.appendChild(el("p", "why", T("MITRE lists no preventive mitigation for this technique: detection and response are the defenses.")));
     }
     return box;
   }
@@ -859,15 +930,15 @@
     var stack = el("div", "stack");
     STATUSES.forEach(function (st) {
       if (!s.counts[st]) { return; }
-      var i = el("i", "f-" + st); i.style.width = (100 * s.counts[st] / s.techniques.length) + "%"; i.title = s.counts[st] + " " + LABELS[st];
+      var i = el("i", "f-" + st); i.style.width = (100 * s.counts[st] / s.techniques.length) + "%"; i.title = s.counts[st] + " " + label(st);
       stack.appendChild(i);
     });
     body.appendChild(stack);
     var counts = el("div", "chips");
-    STATUSES.forEach(function (st) { if (s.counts[st]) { counts.appendChild(pill(st, s.counts[st] + " " + LABELS[st].toLowerCase())); } });
+    STATUSES.forEach(function (st) { if (s.counts[st]) { counts.appendChild(pill(st, s.counts[st] + " " + label(st).toLowerCase())); } });
     body.appendChild(counts);
     s.techniques.forEach(function (e) { body.appendChild(techniqueBlock(e, lv)); });
-    openDrawer(r.fw.label + " · " + s.stage.id, s.stage.name, body);
+    openDrawer(T(r.fw.label) + " · " + s.stage.id, s.stage.name, body);
   }
 
   // ---------------------------------------------------------------- questionnaire
@@ -875,7 +946,7 @@
   function domainsOf() {
     var order = [], groups = {};
     state.controls.forEach(function (c) {
-      var d = c.domain || "Controls";
+      var d = c.domain || T("Controls");
       if (!(d in groups)) { groups[d] = []; order.push(d); }
       groups[d].push(c);
     });
@@ -903,9 +974,9 @@
   function levelPicker(c) {
     var wrap;
     if (SCALE <= 10) {
-      wrap = el("div", "lvl"); wrap.setAttribute("role", "radiogroup"); wrap.setAttribute("aria-label", "Maturity of " + c.title);
+      wrap = el("div", "lvl"); wrap.setAttribute("role", "radiogroup"); wrap.setAttribute("aria-label", T("Maturity of {control}", { control: c.title }));
       var name = "m-" + c.id;
-      var opts = [{ v: null, t: "–", cls: "na", tip: "Not assessed" }];
+      var opts = [{ v: null, t: "–", cls: "na", tip: T("Not assessed") }];
       for (var v = 0; v <= SCALE; v++) { opts.push({ v: v, t: String(v), tip: levelName(v) }); }
       opts.forEach(function (o) {
         var lab = el("label", o.cls || ""); lab.title = o.tip;
@@ -921,9 +992,9 @@
     } else {
       wrap = el("div", "range");
       var range = el("input"); range.type = "range"; range.min = 0; range.max = SCALE; range.step = 1; range.value = c.maturity === null ? 0 : c.maturity;
-      range.setAttribute("aria-label", "Maturity of " + c.title);
+      range.setAttribute("aria-label", T("Maturity of {control}", { control: c.title }));
       var num = el("input"); num.type = "number"; num.min = 0; num.max = SCALE; num.value = c.maturity === null ? "" : c.maturity; num.placeholder = "–";
-      num.setAttribute("aria-label", "Maturity of " + c.title + ", number");
+      num.setAttribute("aria-label", T("Maturity of {control}, number", { control: c.title }));
       range.addEventListener("input", function () { setMaturity(c, Number(range.value), true); });
       num.addEventListener("change", function () { var v = num.value === "" ? null : Math.max(0, Math.min(SCALE, Number(num.value))); setMaturity(c, v); });
       add(wrap, range, num);
@@ -936,12 +1007,12 @@
     var d = domainsOf();
     var select = $("q-domain"); select.length = 1;
     d.order.forEach(function (name, index) {
-      var opt = el("option", "", name); opt.value = name; select.appendChild(opt);
+      var opt = el("option", "", T(name)); opt.value = name; select.appendChild(opt);
       var det = el("details", "domain"); det.setAttribute("data-domain", name);
       det.open = index < 2 || d.order.length <= 3;
       var sum = el("summary");
       var mini = el("span", "mini"); mini.appendChild(el("i"));
-      add(sum, el("span", "", name), el("span", "count"), mini, svgUse("i-chev", "icon chev"));
+      add(sum, el("span", "", T(name)), el("span", "count"), mini, svgUse("i-chev", "icon chev"));
       det.appendChild(sum);
       d.groups[name].forEach(function (c) {
         var row = el("div", "control"); row.setAttribute("data-id", c.id);
@@ -975,11 +1046,16 @@
       var info = DATA.mitigations[m];
       if (m === c.id && info && info.name === c.title) { return; }
       var s = proposed[m];
-      var chip = link(info ? info.url : "", "", "chip" + (s ? " proposed" : ""));
-      add(chip, el("b", "", m), info ? info.name : "unknown to MITRE data");
+      var chip = link(info ? info.url : "", "", "chip" + (s ? " proposed" : c.validated ? " validated" : ""));
+      add(chip, el("b", "", m), info ? info.name : T("unknown to MITRE data"));
+      if (!s && c.validated) {
+        chip.title = c.validated.by
+          ? T("Validated by {who} on {date} ({source})", { who: c.validated.by, date: c.validated.on || "?", source: c.validated.source || "" })
+          : T("From the mapping library");
+      }
       if (s) {
-        chip.title = "Proposed by Vigie (" + s.confidence + "), from: " + s.terms.join(", ");
-        var x = el("button", "chip-x"); x.type = "button"; x.setAttribute("aria-label", "Remove " + m); x.appendChild(svgUse("i-x", "icon"));
+        chip.title = T("Proposed by Vigie ({confidence}), from: {terms}", { confidence: T(s.confidence), terms: s.terms.join(", ") });
+        var x = el("button", "chip-x"); x.type = "button"; x.setAttribute("aria-label", T("Remove {id}", { id: m })); x.appendChild(svgUse("i-x", "icon"));
         x.addEventListener("click", function (e) {
           e.preventDefault(); e.stopPropagation();
           c.mitigations = c.mitigations.filter(function (y) { return y !== m; });
@@ -991,11 +1067,11 @@
       chips.appendChild(chip);
     });
     c.techniques.forEach(function (t) { var chip = el("span", "chip"); add(chip, el("b", "", t)); chips.appendChild(chip); });
-    if (!c.mitigations.length && !c.techniques.length) { chips.appendChild(el("span", "chip gap", "No MITRE id: it does not count")); }
-    var edit = el("button", "chip-edit", "Edit ids"); edit.type = "button";
+    if (!c.mitigations.length && !c.techniques.length) { chips.appendChild(el("span", "chip gap", T("No MITRE id: it does not count"))); }
+    var edit = el("button", "chip-edit", T("Edit ids")); edit.type = "button";
     edit.addEventListener("click", function () {
       var input = el("input", "ids-input"); input.type = "text"; input.value = c.mitigations.concat(c.techniques).join(" ");
-      input.setAttribute("aria-label", "MITRE ids of " + c.title); input.placeholder = "M1032 AML.M0020 T1078";
+      input.setAttribute("aria-label", T("MITRE ids of {control}", { control: c.title })); input.placeholder = "M1032 AML.M0020 T1078";
       var done = function () {
         c.mitigations = idsIn(MITIGATION_ID, input.value); c.techniques = idsIn(TECHNIQUE_ID, input.value);
         c.suggested = (c.suggested || []).filter(function (s) { return c.mitigations.indexOf(s.mitigation) >= 0; });
@@ -1015,17 +1091,17 @@
     var note = $("mapping-note"); note.textContent = "";
     if (!n && !none) { note.hidden = true; return; }
     note.hidden = false;
-    if (n) { add(note, el("b", "", plural(n, "control") + " mapped from their wording."), " The dashed ids were proposed by Vigie from the words of each control: check them, remove the wrong ones (×) or edit the ids. "); }
-    if (none) { add(note, none === 1 ? "1 control names no MITRE id and does not count yet." : none + " controls name no MITRE id and do not count yet."); }
+    if (n) { add(note, el("b", "", TN(n, "{n} control mapped from its wording.", "{n} controls mapped from their wording.")), T(" The dashed ids were proposed by Vigie from the words of each control: check them, remove the wrong ones (×) or edit the ids. ")); }
+    if (none) { add(note, TN(none, "{n} control names no MITRE id and does not count yet.", "{n} controls name no MITRE id and do not count yet.")); }
   }
 
   function updateDomainCounts() {
     document.querySelectorAll(".domain").forEach(function (det) {
       var name = det.getAttribute("data-domain");
-      var cs = state.controls.filter(function (c) { return (c.domain || "Controls") === name; });
+      var cs = state.controls.filter(function (c) { return (c.domain || T("Controls")) === name; });
       var done = cs.filter(function (c) { return c.maturity !== null && c.maturity !== undefined; });
       var avg = done.length ? done.reduce(function (s, c) { return s + c.maturity; }, 0) / done.length : null;
-      det.querySelector(".count").textContent = done.length + "/" + cs.length + " answered" + (avg === null ? "" : " · average " + (Math.round(avg * 10) / 10));
+      det.querySelector(".count").textContent = avg === null ? T("{done}/{total} answered", { done: done.length, total: cs.length }) : T("{done}/{total} answered · average {average}", { done: done.length, total: cs.length, average: fmtNum(Math.round(avg * 10) / 10) });
       det.querySelector(".mini i").style.width = (cs.length ? 100 * done.length / cs.length : 0) + "%";
     });
   }
@@ -1043,8 +1119,8 @@
     document.querySelectorAll(".control").forEach(function (row) {
       var p = per[row.getAttribute("data-id")] || { total: 0, fac: 0 };
       var box = row.querySelector(".impact"); box.textContent = "";
-      add(box, "Counters " + plural(p.total, "technique"));
-      if (p.fac) { add(box, " · ", el("b", "", p.fac + " facilitated now")); }
+      add(box, TN(p.total, "Counters {n} technique", "Counters {n} techniques"));
+      if (p.fac) { add(box, " · ", el("b", "", T("{n} facilitated now", { n: p.fac }))); }
     });
   }
 
@@ -1071,11 +1147,11 @@
 
   function renderPriorities() {
     var list = $("priority-list"), empty = $("p-empty"), r = state.result;
-    $("target-level").textContent = levelName(targetLevel());
+    $("p-desc").textContent = T("The assessed controls whose raise to level {level} would stop the most techniques from being facilitated. Techniques on the easiest path count double, those seen in the logs triple.", { level: levelName(targetLevel()) });
     list.textContent = "";
     if (!r.priorities.length) {
       empty.hidden = false;
-      empty.textContent = answeredCount() ? "No assessed control below level " + targetLevel() + " leaves a technique facilitated." : "Priorities appear once controls are rated.";
+      empty.textContent = answeredCount() ? T("No assessed control below level {level} leaves a technique facilitated.", { level: targetLevel() }) : T("Priorities appear once controls are rated.");
       return;
     }
     empty.hidden = true;
@@ -1084,22 +1160,22 @@
       var body = el("div");
       var h3 = el("h3"); add(h3, el("span", "cid", p.control.id), p.control.title);
       var facts = el("div", "facts");
-      var a = el("span"); add(a, "Stops ", el("b", "", plural(p.relieved.length, "technique")), " from being facilitated"); facts.appendChild(a);
-      if (p.onPath) { var b = el("span"); add(b, el("b", "", String(p.onPath)), " on the easiest path"); facts.appendChild(b); }
-      if (p.observed) { var c = el("span"); add(c, el("b", "", String(p.observed)), " seen in the logs"); facts.appendChild(c); }
+      var a = el("span"); add(a, T("Stops "), el("b", "", TN(p.relieved.length, "{n} technique", "{n} techniques")), T(" from being facilitated")); facts.appendChild(a);
+      if (p.onPath) { var b = el("span"); add(b, el("b", "", String(p.onPath)), T(" on the easiest path")); facts.appendChild(b); }
+      if (p.observed) { var c = el("span"); add(c, el("b", "", String(p.observed)), T(" seen in the logs")); facts.appendChild(c); }
       if (p.control.domain) { facts.appendChild(el("span", "muted", p.control.domain)); }
       add(body, h3, facts);
       var right = el("div");
       var lift = el("span", "lift"); add(lift, el("span", "from", fmtLevel(p.control.maturity)), " → ", el("span", "to", String(p.target)));
-      var apply = el("button", "btn btn-sm", "Apply"); apply.type = "button"; apply.title = "Set this control to level " + p.target + " to see the effect";
+      var apply = el("button", "btn btn-sm", T("Apply")); apply.type = "button"; apply.title = T("Set this control to level {level} to see the effect", { level: p.target });
       apply.style.marginLeft = "12px";
       apply.addEventListener("click", function () {
         var before = p.control.maturity;
         setMaturity(p.control, p.target);
-        toast(p.control.title + " set to level " + p.target + ".", { label: "Undo", run: function () { setMaturity(p.control, before); } });
+        toast(T("{control} set to level {level}.", { control: p.control.title, level: p.target }), { label: T("Undo"), run: function () { setMaturity(p.control, before); } });
       });
       add(right, lift, apply);
-      var det = el("details"); add(det, el("summary", "", "Which techniques"));
+      var det = el("details"); add(det, el("summary", "", T("Which techniques")));
       var chips = el("div", "chips");
       p.relieved.forEach(function (id) {
         var e = r.byId[id]; var ch = link(e.t.url, "", "chip"); add(ch, el("b", "", id), e.t.name); chips.appendChild(ch);
@@ -1122,7 +1198,7 @@
     rows.forEach(function (e) {
       var tr = el("tr");
       var td = el("td"); add(td, el("div", "nm", e.t.name), link(e.t.url, e.t.id, "id"));
-      var ctrls = el("td"); ctrls.textContent = e.controls.length ? e.controls.map(function (id) { var c = byControlId(id); return id + " (" + fmtLevel(c.maturity) + ")"; }).join(", ") : "No control maps to it";
+      var ctrls = el("td"); ctrls.textContent = e.controls.length ? e.controls.map(function (id) { var c = byControlId(id); return id + " (" + fmtLevel(c.maturity) + ")"; }).join(", ") : T("No control maps to it");
       var st = el("td"); st.appendChild(pill(e.status));
       add(tr, td, el("td", "", String(e.observed)), st, ctrls);
       tbody.appendChild(tr);
@@ -1154,24 +1230,25 @@
       var mits = el("td"); var chips = el("div", "chips"); chips.style.marginTop = "0";
       e.t.mitigations.slice(0, 6).forEach(function (m) { chips.appendChild(mitigationChip(m, lv)); });
       if (e.t.mitigations.length > 6) { chips.appendChild(el("span", "chip", "+" + (e.t.mitigations.length - 6))); }
-      if (!e.t.mitigations.length) { chips.appendChild(el("span", "muted", "None preventive")); }
+      if (!e.t.mitigations.length) { chips.appendChild(el("span", "muted", T("None preventive"))); }
       mits.appendChild(chips);
-      add(tr, a, stages, stat, el("td", "", fmtLevel(e.level)), mits, el("td", "muted", e.t.prevalence));
-      if (DATA.detection) { tr.appendChild(el("td", e.detected ? "" : "undetected", e.detected ? plural(e.detected, "rule") : "None")); }
+      add(tr, a, stages, stat, el("td", "", fmtLevel(e.level)), mits, el("td", "muted", T(e.t.prevalence)));
+      if (DATA.detection) { tr.appendChild(el("td", e.detected ? "" : "undetected", e.detected ? TN(e.detected, "{n} rule", "{n} rules") : T("None"))); }
       tbody.appendChild(tr);
     });
     var more = $("t-more"); more.textContent = "";
     if (rows.length > state.techLimit) {
-      add(more, "Showing " + state.techLimit + " of " + rows.length + ". ");
-      var b = el("button", "btn btn-sm", "Show all"); b.type = "button";
+      add(more, T("Showing {n} of {total}. ", { n: state.techLimit, total: rows.length }));
+      var b = el("button", "btn btn-sm", T("Show all")); b.type = "button";
       b.addEventListener("click", function () { state.techLimit = 100000; renderTechniques(); });
       more.appendChild(b);
-    } else { more.textContent = plural(rows.length, "technique"); }
+    } else { more.textContent = TN(rows.length, "{n} technique", "{n} techniques"); }
   }
 
   function fillStatusFilter() {
-    var sel = $("t-status");
-    STATUSES.forEach(function (s) { var o = el("option", "", LABELS[s]); o.value = s; sel.appendChild(o); });
+    var sel = $("t-status"), keep = sel.value; sel.length = 1;
+    STATUSES.forEach(function (s) { var o = el("option", "", label(s)); o.value = s; sel.appendChild(o); });
+    sel.value = keep;
   }
 
   // ------------------------------------------------------------------ import
@@ -1269,7 +1346,7 @@
     var best = findHeader(rows);
     var c = best.cols;
     var extra = moreDescriptions(rows[best.index] || [], c);
-    if (!("id" in c) && !("title" in c)) { throw new Error("no column names a control (expected a column such as \"control\" or \"id\")"); }
+    if (!("id" in c) && !("title" in c)) { throw new Error(T("no column names a control (expected a column such as \"control\" or \"id\")")); }
     var controls = [], warnings = [], ids = {}, ratings = {};
     rows.slice(best.index + 1).forEach(function (row, k) {
       if (!row.some(Boolean)) { return; }
@@ -1281,16 +1358,16 @@
       if (m === undefined) {
         var share = ratingOf(raw);
         if (share !== null) { m = round(share * SCALE, 2); if (!(raw in ratings)) { ratings[raw] = m; } notes = notes || raw; }
-        else { warnings.push("row " + (best.index + k + 2) + ": maturity \"" + raw + "\" is neither a number nor a known rating"); m = null; }
+        else { warnings.push(T("row {row}: maturity \"{value}\" is neither a number nor a known rating", { row: best.index + k + 2, value: raw })); m = null; }
       }
-      if (m !== null && (m < 0 || m > SCALE)) { throw new Error("maturity " + m + " is outside 0-" + SCALE + "; for another scale, run vigie assess --scale"); }
+      if (m !== null && (m < 0 || m > SCALE)) { throw new Error(T("maturity {value} is outside 0-{scale}; for another scale, run vigie assess --scale", { value: m, scale: SCALE })); }
       controls.push({
         id: id, title: get("title") || description || id, domain: get("domain"), description: description,
         mitigations: idsIn(MITIGATION_ID, get("mitigations")), techniques: idsIn(TECHNIQUE_ID, get("techniques")),
         maturity: m, notes: notes
       });
     });
-    if (!controls.length) { throw new Error("no control found"); }
+    if (!controls.length) { throw new Error(T("no control found")); }
     return { controls: controls, warnings: warnings, ratings: ratings, hasMapping: ("mitigations" in c) || ("techniques" in c) };
   }
 
@@ -1317,7 +1394,7 @@
 
   function jsonRows(data) {
     var items = Array.isArray(data) ? data : (data && data.controls);
-    if (!Array.isArray(items)) { throw new Error("expected a list of controls, or an object with a \"controls\" list"); }
+    if (!Array.isArray(items)) { throw new Error(T("expected a list of controls, or an object with a \"controls\" list")); }
     var keys = [];
     items.forEach(function (it) { Object.keys(it).forEach(function (k) { if (keys.indexOf(k) < 0) { keys.push(k); } }); });
     return [keys].concat(items.map(function (it) {
@@ -1330,7 +1407,7 @@
     for (var i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
       if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    if (eocd < 0) { return Promise.reject(new Error("not an Excel .xlsx file")); }
+    if (eocd < 0) { return Promise.reject(new Error(T("not an Excel .xlsx file"))); }
     var count = view.getUint16(eocd + 10, true), p = view.getUint32(eocd + 16, true), files = {};
     var dec = new TextDecoder();
     for (var n = 0; n < count && view.getUint32(p, true) === 0x02014b50; n++) {
@@ -1346,7 +1423,7 @@
       var start = f.local + 30 + view.getUint16(f.local + 26, true) + view.getUint16(f.local + 28, true);
       var data = bytes.subarray(start, start + f.size);
       if (f.method === 0) { return Promise.resolve(dec.decode(data)); }
-      if (f.method !== 8 || typeof DecompressionStream === "undefined") { return Promise.reject(new Error("this browser cannot read .xlsx files: save the sheet as CSV")); }
+      if (f.method !== 8 || typeof DecompressionStream === "undefined") { return Promise.reject(new Error(T("this browser cannot read .xlsx files: save the sheet as CSV"))); }
       var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
       return new Response(stream).arrayBuffer().then(function (b) { return dec.decode(b); });
     }
@@ -1361,7 +1438,7 @@
           if (ref) {
             col = 0; for (var j = 0; j < ref.length && j < 4; j++) { col = col * 26 + (ref.toUpperCase().charCodeAt(j) - 64); } col -= 1;
             // A forged reference such as ZZZZZZZZ1 would make rows millions of cells wide.
-            if (ref.length > 3 || col < 0 || col >= 16384) { throw new Error("a cell of the workbook lies beyond the last column of Excel (XFD)"); }
+            if (ref.length > 3 || col < 0 || col >= 16384) { throw new Error(T("a cell of the workbook lies beyond the last column of Excel (XFD)")); }
           }
           var type = cell.getAttribute("t") || "", v = cell.getElementsByTagName("v")[0], value = "";
           if (type === "s" && v) { value = shared[parseInt(v.textContent, 10)] || ""; }
@@ -1391,7 +1468,7 @@
           shared.push(Array.prototype.map.call(si.getElementsByTagName("t"), function (t) { return t.textContent; }).join(""));
         });
       }
-      if (!paths.length) { throw new Error("the workbook has no readable sheet"); }
+      if (!paths.length) { throw new Error(T("the workbook has no readable sheet")); }
       return Promise.all(paths.map(read));
     }).then(function (texts) {
       return bestSheet(texts.map(rowsOf));
@@ -1400,7 +1477,7 @@
 
   function readRows(file) {
     var name = file.name.toLowerCase();
-    if (file.size > 20 * 1024 * 1024) { return Promise.reject(new Error("the file is larger than 20 MB")); }
+    if (file.size > 20 * 1024 * 1024) { return Promise.reject(new Error(T("the file is larger than 20 MB"))); }
     if (/\.xls[xm]$/.test(name)) { return file.arrayBuffer().then(readXlsx); }
     if (/\.json$/.test(name)) { return file.text().then(function (t) { return jsonRows(JSON.parse(t)); }); }
     return file.text().then(parseCsv);
@@ -1415,22 +1492,24 @@
       var message;
       if (matching.length && matching.length >= parsed.controls.length / 2) {
         matching.forEach(function (c) { known[c.id].maturity = c.maturity; if (c.notes) { known[c.id].notes = c.notes; } });
-        message = "Answers loaded for " + plural(matching.length, "control") + ".";
+        message = TN(matching.length, "Answers loaded for {n} control.", "Answers loaded for {n} controls.");
       } else {
         var mapped = mapControls(parsed.controls);
         if (mapped) { parsed.warnings = parsed.warnings.filter(function (w) { return !/maps to no MITRE/.test(w); }); }
         state.controls = parsed.controls;
         state.title = file.name.replace(/\.[^.]+$/, "");
-        message = "Questionnaire loaded: " + plural(parsed.controls.length, "control") + (mapped ? ", " + mapped + " mapped to MITRE from their wording: check the dashed ids" : "") + ".";
+        message = mapped
+          ? TN(parsed.controls.length, "Questionnaire loaded: {n} control, {mapped} mapped to MITRE from their wording: check the dashed ids.", "Questionnaire loaded: {n} controls, {mapped} mapped to MITRE from their wording: check the dashed ids.", { mapped: mapped })
+          : TN(parsed.controls.length, "Questionnaire loaded: {n} control.", "Questionnaire loaded: {n} controls.");
       }
       var words = Object.keys(parsed.ratings);
-      if (words.length) { message += " Ratings read as levels: " + words.map(function (w) { return w + " = " + parsed.ratings[w]; }).join(", ") + "."; }
-      if (parsed.warnings.length) { message += " " + plural(parsed.warnings.length, "warning") + ": " + parsed.warnings[0]; }
+      if (words.length) { message += " " + T("Ratings read as levels: {ratings}.", { ratings: words.map(function (w) { return w + " = " + fmtNum(parsed.ratings[w]); }).join(", ") }); }
+      if (parsed.warnings.length) { message += " " + TN(parsed.warnings.length, "{n} warning: {first}", "{n} warnings: {first}", { first: parsed.warnings[0] }); }
       state.dirty = true;
       renderQuestionnaire();
       renderResults();
-      toast(message, { label: "Undo", run: function () { state.controls = previous; state.title = previousTitle; renderQuestionnaire(); renderResults(); } });
-    }).catch(function (err) { toast("Could not read " + file.name + ": " + err.message); });
+      toast(message, { label: T("Undo"), run: function () { state.controls = previous; state.title = previousTitle; renderQuestionnaire(); renderResults(); } });
+    }).catch(function (err) { toast(T("Could not read {file}: {error}", { file: file.name, error: err.message })); });
   }
 
   // ------------------------------------------------------------------ export
@@ -1455,7 +1534,7 @@
     return {
       title: state.title, scale: SCALE, generated_by: "Vigie " + META.vigie_version, exported_at: new Date().toISOString(),
       profile: state.profile ? { label: profileLabel(state.profile), sector: state.profile.sector, groups: state.profile.groups } : null,
-      rule: state.rule, ai_offense: !!META.ai_offense,
+      rule: state.rule, ai_offense: state.offense,
       controls: state.controls,
       frameworks: r.frameworks.map(function (f) {
         return {
@@ -1472,32 +1551,38 @@
     };
   }
   function exportMarkdown() {
-    var r = state.result, lines = ["# " + (state.title || "Maturity assessment"), ""];
-    lines.push(answeredCount() + " of " + state.controls.length + " controls answered, on a 0-" + SCALE + " scale. Vigie " + META.vigie_version + ".", "");
-    if (state.rule === "weakest") { lines.push("Rule: the weakest link. A technique is as hard as the weakest of its assessed mitigations, not the strongest.", ""); }
-    if (META.ai_offense) { lines.push("Threat profile for MITRE ATLAS: attacks augmented by AI. Only the techniques where the adversary uses AI are kept, each countered through the ATT&CK techniques it speeds up; threat intelligence does not count as a counter-measure.", ""); }
-    if (state.profile) { lines.push("Threat profile: the MITRE ATT&CK techniques of " + profileLabel(state.profile).replace(/^Groups/, "the groups") + " (" + plural(profileGroupCount(state.profile), "group") + ").", ""); }
+    var r = state.result, lines = ["# " + (state.title || T("Maturity assessment")), ""];
+    lines.push(T("{answered} of {total} controls answered, on a 0-{scale} scale. Vigie {version}.", { answered: answeredCount(), total: state.controls.length, scale: SCALE, version: META.vigie_version }), "");
+    if (state.rule === "weakest") { lines.push(T("Rule: the weakest link. A technique is as hard as the weakest of its assessed mitigations, not the strongest."), ""); }
+    if (state.offense) { lines.push(T("Threat profile for MITRE ATLAS: attacks augmented by AI. Only the techniques where the adversary uses AI are kept, each countered through the ATT&CK techniques it speeds up; threat intelligence does not count as a counter-measure."), ""); }
+    if (state.profile) { lines.push(TN(profileGroupCount(state.profile), "Threat profile: the MITRE ATT&CK techniques of {profile} ({n} group).", "Threat profile: the MITRE ATT&CK techniques of {profile} ({n} groups).", { profile: profilePhrase(state.profile) }), ""); }
     if (state.base) {
-      lines.push("## Since " + (state.baseline.title || "the previous assessment"), "");
+      lines.push("## " + T("Since {title}", { title: state.baseline.title || T("the previous assessment") }), "");
       r.frameworks.forEach(function (f) {
         var ch = compareFw(state.base.frameworks.filter(function (x) { return x.fw.key === f.fw.key; })[0], f);
-        lines.push("- " + f.fw.label + ": exposure index " + (ch.change === null ? "not comparable" : ch.before + " → " + ch.after + " (" + (ch.change >= 0 ? "+" : "") + ch.change + ")") + "; facilitated techniques " + ch.countsBefore.facilitated + " → " + ch.countsAfter.facilitated + "; " + ch.improved.length + " improved, " + ch.worsened.length + " worsened.");
+        lines.push("- " + T("{framework}: exposure index {index}; facilitated techniques {before} → {after}; {improved} improved, {worsened} worsened.", {
+          framework: T(f.fw.label),
+          index: ch.change === null ? T("not comparable") : ch.before + " → " + ch.after + " (" + (ch.change >= 0 ? "+" : "") + ch.change + ")",
+          before: ch.countsBefore.facilitated, after: ch.countsAfter.facilitated, improved: ch.improved.length, worsened: ch.worsened.length
+        }));
       });
       lines.push("");
     }
     r.frameworks.forEach(function (f) {
-      lines.push("## " + f.fw.label + " " + f.fw.version + " (" + f.fw.scope + ")", "");
-      lines.push("Exposure index: " + (f.index === null ? "not assessed" : f.index + "/100") + ". " +
-        STATUSES.map(function (s) { return LABELS[s] + ": " + f.counts[s]; }).join(", ") + ".", "");
-      lines.push(f.blockedAt ? "The easiest path is blocked at " + f.stages.filter(function (s) { return s.stage.shortname === f.blockedAt; })[0].stage.name + "." : "Nothing blocks the easiest path.", "");
-      lines.push("| Stage | Easiest technique | Status |", "|---|---|---|");
-      f.path.forEach(function (s) { lines.push("| " + s.stage.name + " | " + (s.step ? s.step.t.id + " " + s.step.t.name : "-") + " | " + LABELS[s.status] + " |"); });
+      lines.push("## " + T(f.fw.label) + " " + f.fw.version + " (" + T(f.fw.scope) + ")", "");
+      lines.push((f.index === null ? T("Exposure index: not assessed.") : T("Exposure index: {index}/100.", { index: f.index })) + " " +
+        STATUSES.map(function (s) { return label(s) + ": " + f.counts[s]; }).join(", ") + ".", "");
+      lines.push(f.blockedAt ? T("The easiest path is blocked at {stage}.", { stage: f.stages.filter(function (s) { return s.stage.shortname === f.blockedAt; })[0].stage.name }) : T("Nothing blocks the easiest path."), "");
+      lines.push("| " + T("Stage") + " | " + T("Easiest technique") + " | " + T("Status") + " |", "|---|---|---|");
+      f.path.forEach(function (s) { lines.push("| " + s.stage.name + " | " + (s.step ? s.step.t.id + " " + s.step.t.name : "-") + " | " + label(s.status) + " |"); });
       lines.push("");
     });
     if (r.priorities.length) {
-      lines.push("## What to raise first", "");
+      lines.push("## " + T("What to raise first"), "");
       r.priorities.forEach(function (p, i) {
-        lines.push((i + 1) + ". **" + p.control.id + " " + p.control.title + "**: " + fmtLevel(p.control.maturity) + " → " + p.target + ", stops " + plural(p.relieved.length, "technique") + " from being facilitated" + (p.onPath ? ", " + p.onPath + " on the easiest path" : "") + (p.observed ? ", " + p.observed + " seen in the logs" : "") + ".");
+        var extra = (p.onPath ? T(", {n} on the easiest path", { n: p.onPath }) : "") + (p.observed ? T(", {n} seen in the logs", { n: p.observed }) : "");
+        lines.push((i + 1) + ". **" + p.control.id + " " + p.control.title + "**: " + fmtLevel(p.control.maturity) + " → " + p.target + ", " +
+          TN(p.relieved.length, "stops {n} technique from being facilitated", "stops {n} techniques from being facilitated") + extra + ".");
       });
       lines.push("");
     }
@@ -1512,22 +1597,243 @@
   }
   function fileStem() { return (state.title || "assessment").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "assessment"; }
 
+  // ------------------------------------------------------------------ language, packs, templates
+
+  // The static text of the page, recorded once in English: plain text and a few
+  // attributes are looked up as they are; paragraphs with markup carry a key
+  // (data-i18n) and spans whose values change (data-v).
+  var STATIC = null;
+  function recordStatic() {
+    STATIC = { text: [], attrs: [], rich: [] };
+    Array.prototype.forEach.call(document.querySelectorAll("[data-i18n]"), function (node) {
+      STATIC.rich.push({
+        node: node, key: node.getAttribute("data-i18n"),
+        original: Array.prototype.map.call(node.childNodes, function (n) { return n.cloneNode(true); }),
+        links: Array.prototype.map.call(node.querySelectorAll("a[href]"), function (a) { return a.getAttribute("href"); })
+      });
+    });
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var parent = n.parentNode;
+        if (!parent || !parent.closest || parent.closest("script,style,svg,[data-i18n],[data-no-i18n],#vigie-data")) { return NodeFilter.FILTER_REJECT; }
+        return n.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      STATIC.text.push({ node: node, en: node.nodeValue });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll("[title],[aria-label],[placeholder]"), function (node) {
+      if (node.closest("[data-no-i18n]")) { return; }
+      ["title", "aria-label", "placeholder"].forEach(function (attr) {
+        if (node.hasAttribute(attr) && node.getAttribute(attr).trim()) { STATIC.attrs.push({ node: node, attr: attr, en: node.getAttribute(attr) }); }
+      });
+    });
+  }
+  function richValues() {
+    return {
+      scale: SCALE, facilitated: Math.round(META.facilitated_below * 100), hindered: Math.round(META.hindered_from * 100),
+      detection: T(META.detection_source || "the detection rules"), rules: T(META.detection_source || "Vigie's Sigma rules"),
+      version: META.vigie_version, date: META.generated_at
+    };
+  }
+  function applyStatic() {
+    if (!STATIC) { recordStatic(); }
+    STATIC.text.forEach(function (x) {
+      var core = x.en.replace(/\s+/g, " ").trim();
+      var lead = x.en.match(/^\s*/)[0], trail = x.en.match(/\s*$/)[0];
+      x.node.nodeValue = LANG === "en" ? x.en : lead + T(core) + trail;
+    });
+    STATIC.attrs.forEach(function (x) { x.node.setAttribute(x.attr, LANG === "en" ? x.en : T(x.en.replace(/\s+/g, " ").trim())); });
+    var table = LANG === "en" ? null : I18N[LANG];
+    STATIC.rich.forEach(function (x) {
+      x.node.textContent = "";
+      if (hasOwn(table, x.key)) { x.node.appendChild(rich(fill(table[x.key], richValues()), x.links)); }
+      else { x.original.forEach(function (n) { x.node.appendChild(n.cloneNode(true)); }); }
+    });
+    document.documentElement.lang = LANG;
+  }
+  function renderStatic() {
+    applyStatic();
+    var v = $("versions");
+    v.textContent = DATA.frameworks.map(function (f) { return T(f.label) + " " + f.version; }).join(", ") + ". " +
+      T("Scale 0-{scale}: {levels}.", { scale: SCALE, levels: META.levels.slice(0, Math.min(META.levels.length, 11)).map(function (n, i) { return i + " " + T(n); }).join(", ") });
+    if (DATA.warnings && DATA.warnings.length) {
+      var w = $("warnings"); w.hidden = false;
+      w.textContent = TN(DATA.warnings.length, "{n} warning while reading the questionnaire: {list}", "{n} warnings while reading the questionnaire: {list}", { list: DATA.warnings.slice(0, 3).join("; ") + (DATA.warnings.length > 3 ? "…" : "") });
+    }
+    var langs = ["en"].concat(Object.keys(I18N).sort());
+    var lb = $("lang-btn");
+    lb.hidden = langs.length < 2;
+    var next = langs[(langs.indexOf(LANG) + 1) % langs.length];
+    lb.textContent = next.toUpperCase();
+    lb.title = T("Show the page in {language}", { language: next.toUpperCase() });
+    lb.setAttribute("aria-label", lb.title);
+    lb.setAttribute("data-lang", next);
+    renderPackBar();
+  }
+  function setLang(lang) {
+    if (!knownLang(lang) || lang === LANG) { return; }
+    LANG = lang;
+    try { localStorage.setItem("vigie-lang", lang); } catch (e) { /* storage unavailable */ }
+    renderLegend(); fillStatusFilter(); renderTabs(); fillStageFilter(); renderStatic();
+    renderQuestionnaire(); renderResults();
+  }
+
+  // ATLAS with or without the profile of attacks augmented by AI (vigie assess --ai-offense).
+  function renderOffense() {
+    var b = $("offense-btn"), variants = DATA.variants && DATA.variants.atlas;
+    b.hidden = !variants;
+    b.setAttribute("aria-pressed", String(state.offense));
+    $("offense-label").textContent = state.offense ? T("ATLAS: attacks augmented by AI") : T("ATLAS: every technique");
+    var method = document.querySelector('[data-i18n="method.offense"]');
+    if (method) { method.hidden = !state.offense; }
+  }
+  function setOffense(on) {
+    var variants = DATA.variants && DATA.variants.atlas;
+    if (!variants || on === state.offense) { return; }
+    var fw = variants[on ? "ai_offense" : "default"];
+    DATA.frameworks = DATA.frameworks.map(function (f) { return f.key === "atlas" ? fw : f; });
+    FW.atlas = fw; state.offense = on;
+    renderTabs(); fillStageFilter(); renderResults();
+  }
+
+  // A pack's settings, questionnaires and files.
+  function renderPackBar() {
+    var pack = DATA.pack, box = $("pack-bar");
+    box.hidden = !pack && (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
+    if (box.hidden) { return; }
+    $("pack-name").textContent = pack ? pack.name + (pack.version ? " " + pack.version : "") : "";
+    $("presets-btn").hidden = !(pack && pack.presets.length);
+    $("templates-btn").hidden = (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
+  }
+  function openPresets() {
+    var body = el("div");
+    body.appendChild(el("p", "", T("A preset sets the rule, the threat profile and the knowledge base for a kind of assessment, and can start from one of the questionnaires of the pack.")));
+    var list = el("div", "sector-list");
+    DATA.pack.presets.forEach(function (preset) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", T(preset.title)));
+      if (preset.description) { add(text, el("small", "", T(preset.description))); }
+      var facts = [preset.rule === "weakest" ? T("Weakest link") : T("Strongest counter-measure")];
+      if (preset.sector) { facts.push(T("Groups that target {sector}", { sector: T(DATA.sectors[preset.sector] || preset.sector) })); }
+      if (preset.groups.length) { facts.push(TN(preset.groups.length, "{n} group", "{n} groups")); }
+      if (preset.ai_offense) { facts.push(T("ATLAS: attacks augmented by AI")); }
+      add(b, text, el("small", "muted", facts.join(" · ")));
+      b.addEventListener("click", function () { closeDrawer(); applyPreset(preset); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    openDrawer(T("Presets"), DATA.pack.name, body);
+  }
+  function groupIds(names) {
+    var ids = [];
+    names.forEach(function (name) {
+      var wanted = String(name).toLowerCase();
+      Object.keys(DATA.groups).forEach(function (id) {
+        var g = DATA.groups[id];
+        if (id.toLowerCase() === wanted || g.name.toLowerCase() === wanted || g.aliases.some(function (a) { return a.toLowerCase() === wanted; })) { ids.push(id); }
+      });
+    });
+    return ids.filter(function (id, i) { return ids.indexOf(id) === i; });
+  }
+  function applyPreset(preset) {
+    var before = { rule: state.rule, profile: state.profile, offense: state.offense, controls: state.controls, title: state.title };
+    if (preset.questionnaire && !loadTemplate(preset.questionnaire, true)) { return; }
+    state.rule = preset.rule;
+    var groups = groupIds(preset.groups);
+    state.profile = preset.sector && DATA.sectors[preset.sector] ? { sector: preset.sector, groups: [] } : groups.length ? { sector: null, groups: groups } : null;
+    setOffense(preset.ai_offense);
+    renderResults();
+    toast(T("Preset applied: {preset}.", { preset: T(preset.title) }), { label: T("Undo"), run: function () {
+      state.rule = before.rule; state.profile = before.profile; state.controls = before.controls; state.title = before.title;
+      setOffense(before.offense); renderQuestionnaire(); renderResults();
+    } });
+  }
+  function loadTemplate(id, quiet) {
+    var tpl = (DATA.templates || []).filter(function (t) { return t.id === id; })[0];
+    if (!tpl) { return false; }
+    if (state.dirty && answeredCount() && !window.confirm(T("Start from {title}? The answers on the page will be replaced (export them first to keep them).", { title: T(tpl.title) }))) { return false; }
+    var previous = state.controls, previousTitle = state.title;
+    state.controls = tpl.controls.map(function (c) { return Object.assign({}, c, { mitigations: c.mitigations.slice(), techniques: c.techniques.slice() }); });
+    mapControls(state.controls);
+    state.title = tpl.title; state.dirty = false;
+    renderQuestionnaire(); renderResults();
+    if (!quiet) {
+      toast(TN(tpl.controls.length, "{title}: {n} control to rate.", "{title}: {n} controls to rate.", { title: T(tpl.title) }), { label: T("Undo"), run: function () { state.controls = previous; state.title = previousTitle; renderQuestionnaire(); renderResults(); } });
+    }
+    return true;
+  }
+  function openTemplates() {
+    var body = el("div");
+    body.appendChild(el("h3", "", T("Start from a questionnaire")));
+    var list = el("div", "sector-list");
+    (DATA.templates || []).forEach(function (tpl) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", T(tpl.title)));
+      if (tpl.description) { add(text, el("small", "", T(tpl.description))); }
+      add(b, text, el("small", "muted", TN(tpl.controls.length, "{n} control", "{n} controls")));
+      b.addEventListener("click", function () { closeDrawer(); loadTemplate(tpl.id); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    if ((DATA.downloads || []).length) {
+      body.appendChild(el("h3", "", T("Files to download")));
+      var files = el("div", "sector-list");
+      DATA.downloads.forEach(function (d) {
+        var b = el("button", "sector preset"); b.type = "button";
+        var text = el("span"); add(text, el("b", "", T(d.title)));
+        if (d.description) { add(text, el("small", "", T(d.description))); }
+        add(b, text, el("small", "muted", d.name));
+        b.addEventListener("click", function () { download(d.name, d.type, base64Bytes(d.data)); });
+        files.appendChild(b);
+      });
+      body.appendChild(files);
+    }
+    openDrawer(T("Questionnaires"), DATA.pack ? DATA.pack.name : T("Templates"), body);
+  }
+  function base64Bytes(text) {
+    var bin = atob(text), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
+
+  // The mappings of this questionnaire as rows of a library (vigie/assess/library.py), to review
+  // and add to a pack: validated ones keep who validated them, the others are left to sign.
+  function exportLibrary() {
+    var rows = [["control", "mitigations", "techniques", "validated_by", "validated_on", "source", "notes"]];
+    state.controls.forEach(function (c) {
+      if (!c.mitigations.length && !c.techniques.length) { return; }
+      var v = c.validated || {};
+      var note = c.suggested ? "proposed from wording: " + c.suggested.map(function (x) { return x.mitigation + " (" + x.terms.join(", ") + ")"; }).join("; ") : c.validated ? "" : "named in the questionnaire";
+      rows.push([c.title, c.mitigations.join(" "), c.techniques.join(" "), v.by || "", v.on || "", v.source || state.title || "", note]);
+    });
+    var csv = rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+    download(fileStem() + "-mappings.csv", "text/csv;charset=utf-8", "﻿" + csv);
+  }
+
+  // The colors and logo of the pack's theme on the page (light mode).
+  function applyTheme() {
+    var theme = DATA.theme;
+    if (!theme || !DATA.pack) { return; }
+    var root = document.documentElement;
+    if (/^#[0-9a-f]{6}$/i.test(theme.colors.accent)) { root.style.setProperty("--theme-accent", theme.colors.accent); root.classList.add("themed"); }
+    if (theme.logo && theme.logo.png) {
+      var img = $("pack-logo"); img.src = "data:image/png;base64," + theme.logo.png; img.alt = theme.name; img.hidden = false;
+    }
+  }
+
   // ------------------------------------------------------------------ wiring
 
   function init() {
+    recordStatic();
+    applyTheme();
     renderLegend();
     fillStatusFilter();
     renderTabs();
     fillStageFilter();
     renderQuestionnaire();
     renderResults();
-    var v = $("versions");
-    v.textContent = DATA.frameworks.map(function (f) { return f.label + " " + f.version; }).join(", ") + ". Scale 0-" + SCALE + ": " +
-      META.levels.slice(0, Math.min(META.levels.length, 11)).map(function (n, i) { return i + " " + n; }).join(", ") + ".";
-    if (DATA.warnings && DATA.warnings.length) {
-      var w = $("warnings"); w.hidden = false;
-      w.textContent = plural(DATA.warnings.length, "warning") + " while reading the questionnaire: " + DATA.warnings.slice(0, 3).join("; ") + (DATA.warnings.length > 3 ? "…" : "");
-    }
+    renderStatic();
 
     $("q-search").addEventListener("input", filterControls);
     $("q-domain").addEventListener("change", filterControls);
@@ -1538,28 +1844,35 @@
       state.controls.forEach(function (c) { if (c.maturity === null || c.maturity === undefined) { changed.push(c); c.maturity = level; } });
       $("q-bulk").value = "";
       renderQuestionnaire(); renderResults(); state.dirty = true;
-      toast(plural(changed.length, "unanswered control") + " set to " + levelName(level) + ".", { label: "Undo", run: function () { changed.forEach(function (c) { c.maturity = null; }); renderQuestionnaire(); renderResults(); } });
+      toast(TN(changed.length, "{n} unanswered control set to {level}.", "{n} unanswered controls set to {level}.", { level: levelName(level) }), { label: T("Undo"), run: function () { changed.forEach(function (c) { c.maturity = null; }); renderQuestionnaire(); renderResults(); } });
     });
     ["t-search", "t-status", "t-stage"].forEach(function (id) {
       $(id).addEventListener(id === "t-search" ? "input" : "change", function () { state.techLimit = 120; renderTechniques(); });
     });
     $("import").addEventListener("change", function (e) { var f = e.target.files[0]; if (f) { importFile(f); } e.target.value = ""; });
     $("profile-btn").addEventListener("click", openProfile);
+    $("offense-btn").addEventListener("click", function () {
+      var previous = state.offense; setOffense(!previous);
+      toast(state.offense ? T("ATLAS: only the techniques where the adversary uses AI.") : T("ATLAS: every technique."), { label: T("Undo"), run: function () { setOffense(previous); } });
+    });
+    $("lang-btn").addEventListener("click", function () { setLang($("lang-btn").getAttribute("data-lang")); });
+    $("presets-btn").addEventListener("click", openPresets);
+    $("templates-btn").addEventListener("click", openTemplates);
     $("rule-btn").addEventListener("click", function () {
       var previous = state.rule;
       state.rule = previous === "weakest" ? "strongest" : "weakest";
       renderResults();
-      toast(state.rule === "weakest" ? "Weakest link: a technique is as hard as its weakest assessed mitigation." : "A technique is as hard as its strongest assessed mitigation.",
-        { label: "Undo", run: function () { state.rule = previous; renderResults(); } });
+      toast(state.rule === "weakest" ? T("Weakest link: a technique is as hard as its weakest assessed mitigation.") : T("A technique is as hard as its strongest assessed mitigation."),
+        { label: T("Undo"), run: function () { state.rule = previous; renderResults(); } });
     });
     $("profile-clear").addEventListener("click", function () {
       var previous = setProfile(null);
-      toast("Threat profile removed.", { label: "Undo", run: function () { setProfile(previous); } });
+      toast(T("Threat profile removed."), { label: T("Undo"), run: function () { setProfile(previous); } });
     });
     $("baseline-file").addEventListener("change", function (e) { var f = e.target.files[0]; if (f) { loadBaseline(f); } e.target.value = ""; });
     $("baseline-clear").addEventListener("click", function () {
       var previous = state.baseline; state.baseline = null; renderResults();
-      toast("Comparison removed.", { label: "Undo", run: function () { state.baseline = previous; renderResults(); } });
+      toast(T("Comparison removed."), { label: T("Undo"), run: function () { state.baseline = previous; renderResults(); } });
     });
     var menuBtn = $("export-btn"), menu = $("export-menu");
     menuBtn.addEventListener("click", function () { var open = menu.hidden; menu.hidden = !open; menuBtn.setAttribute("aria-expanded", String(open)); });
@@ -1570,6 +1883,7 @@
       if (kind === "csv") { exportCsv(); }
       else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
       else if (kind === "summary") { printSummary(); }
+      else if (kind === "library") { exportLibrary(); }
       else { exportMarkdown(); }
     });
     $("print").addEventListener("click", function () { window.print(); });

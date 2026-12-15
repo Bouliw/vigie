@@ -385,6 +385,61 @@ The page and `--format md,json` compute the same results, checked by the tests.
 techniques, not a probability of attack, and a real attack does not go
 through every stage: read it with the people who know the systems.
 
+### Reuse the mappings people checked
+
+Mapping a questionnaire from its wording (`--map`) is a reading aid that
+someone checks. Once checked, keep it: the page exports the mappings of a
+questionnaire as a library (Export, *Mappings to MITRE, for a library*), a CSV
+with one row per control wording, its MITRE ids, who validated it and when.
+Give it back with `--mappings` (repeatable): a control whose title is in the
+library takes the validated mapping, shown solid with who validated it, and only
+the others are mapped from their words.
+
+```bash
+vigie assess audit.xlsx --map --mappings checked-mappings.csv
+```
+
+### A team's own settings: packs
+
+A team that uses Vigie in its engagements can keep its settings in a pack,
+without changing Vigie: the colors, fonts, logo and PowerPoint template of the
+client report, translations of the page, its interview questionnaires, its
+library of validated mappings, presets (a rule, a threat profile, the ATLAS
+view and a questionnaire, for a kind of assessment) and files to hand out. A
+pack is a folder or a .zip of data only (JSON, CSV, Excel, PNG, PowerPoint):
+Vigie checks every file and never runs anything from it. [`examples/pack`](examples/pack)
+is a complete one to copy; [`docs/packs.md`](docs/packs.md) describes every
+file.
+
+```bash
+vigie pack check ./my-pack                        # what it holds, what is wrong
+vigie assess --pack ./my-pack --preset ransomware-review
+vigie ui --pack ./my-pack                         # or set VIGIE_PACK once
+vigie pack messages fr.json --from my-pack/locales/fr.json   # the text left to translate
+```
+
+With a pack, the page shows its logo and accent color, a switch between
+English and the pack's languages, its presets, and its questionnaires and files
+to download.
+
+### The web version
+
+`vigie web build` writes the assessment page as a static site, to host for a
+team behind its own sign-in:
+
+```bash
+vigie web build -o site --pack ./my-pack
+docker build -f web/Dockerfile --build-arg PACK=./my-pack -t vigie-web .   # nginx, port 8080
+```
+
+The site is one HTML file, the same for everyone: the page computes everything
+in the browser, so a questionnaire typed or imported in it never reaches the
+server. Its Content Security Policy (`default-src 'none'`, `connect-src 'none'`,
+and the hash of each of its own scripts) forbids it to load or send anything and
+to run any other script; `_headers` and `security-headers.conf` give the same
+policy and the usual headers for the server. Every page Vigie writes now carries
+the hashes of its scripts in its policy, the reports of `vigie assess` included.
+
 ## Installation
 
 Without a terminal, see [Install without a terminal](#install-without-a-terminal).

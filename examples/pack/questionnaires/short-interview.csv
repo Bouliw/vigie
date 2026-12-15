@@ -1,0 +1,13 @@
+id,domain,control,description,maturity
+INT.01,Identity,Multi-factor authentication for remote access,Every remote access and every administrator account asks for a second factor.,
+INT.02,Identity,Privileged accounts are separate and reviewed,Administrators use dedicated accounts; the list is reviewed every quarter.,
+INT.03,Identity,Leavers lose their access the day they leave,,
+INT.04,Systems,Security updates within a month,Critical updates within a week.,
+INT.05,Systems,Hardened configuration baselines,,
+INT.06,Systems,Only approved software can run,Application allow-listing on servers and workstations.,
+INT.07,Network,Network segmentation of critical systems,,
+INT.08,Network,Filtering of outbound traffic,,
+INT.09,Resilience,Offline backups tested twice a year,,
+INT.10,Resilience,Incident response plan rehearsed every year,,
+INT.11,People,Phishing awareness and exercises,,
+INT.12,AI,Review of the inputs given to AI assistants,Prompts and documents sent to AI assistants are filtered for instructions and secrets.,

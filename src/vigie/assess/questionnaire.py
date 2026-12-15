@@ -247,25 +247,29 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         raise QuestionnaireError(f"{path}: no such file")
     if path.stat().st_size > MAX_FILE_BYTES:
         raise QuestionnaireError(f"{path.name}: the file is larger than 20 MB")
-    suffix = path.suffix.lower()
-    if suffix in (".xlsx", ".xlsm"):
-        rows = best_sheet(read_xlsx_sheets(path.read_bytes()))
-        questionnaire = from_rows(rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok)
-    elif suffix == ".json":
-        questionnaire = parse_json(
-            path.read_text(encoding="utf-8-sig"), scale, path.name, unmapped_ok=unmapped_ok
-        )
-    elif suffix in (".csv", ".tsv", ".txt"):
-        questionnaire = parse_csv(
-            _decode(path.read_bytes()), scale=scale, source=path.name, unmapped_ok=unmapped_ok
-        )
-    else:
-        raise QuestionnaireError(
-            f"{path.name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
-        )
+    questionnaire = load_data(path.name, path.read_bytes(), scale, unmapped_ok)
     if not questionnaire.title:
         questionnaire.title = path.stem
     return questionnaire
+
+
+def load_data(
+    name: str, data: bytes, scale: int | None = None, unmapped_ok: bool = False
+) -> Questionnaire:
+    """Read a questionnaire from the bytes of a file called ``name`` (CSV, Excel or JSON)."""
+    if len(data) > MAX_FILE_BYTES:
+        raise QuestionnaireError(f"{name}: the file is larger than 20 MB")
+    suffix = Path(name).suffix.lower()
+    if suffix in (".xlsx", ".xlsm"):
+        rows = best_sheet(read_xlsx_sheets(data))
+        return from_rows(rows, scale=scale, source=name, unmapped_ok=unmapped_ok)
+    if suffix == ".json":
+        return parse_json(data.decode("utf-8-sig"), scale, name, unmapped_ok=unmapped_ok)
+    if suffix in (".csv", ".tsv", ".txt"):
+        return parse_csv(_decode(data), scale=scale, source=name, unmapped_ok=unmapped_ok)
+    raise QuestionnaireError(
+        f"{name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
+    )
 
 
 def parse_csv(
