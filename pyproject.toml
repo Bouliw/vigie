@@ -1,13 +1,24 @@
 [build-system]
-requires = ["setuptools>=84.2.1"]
+# Bounded: a new major setuptools can drop what this file relies on. Raise the bound on
+# purpose, together with the setuptools pins of .github/requirements (tests check both).
+requires = ["setuptools>=84.2.1,<85"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "vigie"
-version = "0.8.1"
+dynamic = ["version"]  # vigie.__version__, the one place it is written
 description = "Blue team log analyzer: read Windows EVTX, Linux auth.log, the macOS unified log and AI agent logs, apply Sigma rules, map alerts to MITRE ATT&CK, ATLAS and the OWASP Top 10 for LLM and agentic applications, and report, after the fact or live; assess a maturity questionnaire against the same techniques."
 readme = "README.md"
-license = { text = "MIT; rules adapted from SigmaHQ: DRL-1.1; ATT&CK data: MITRE ATT&CK Terms of Use; ATLAS data: Apache-2.0; OWASP Top 10 names: CC-BY-SA-4.0" }
+# Vigie's code: MIT; rules adapted from SigmaHQ: DRL-1.1; ATLAS data: Apache-2.0; OWASP Top 10
+# names: CC-BY-SA-4.0; ATT&CK data: the MITRE ATT&CK Terms of Use. See THIRD_PARTY_NOTICES.md.
+license = "MIT AND DRL-1.1 AND Apache-2.0 AND CC-BY-SA-4.0 AND LicenseRef-MITRE-ATTACK-Terms-of-Use"
+license-files = [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "src/vigie/rules/LICENSE.DRL-1.1.md",
+    "src/vigie/attack/data/LICENSE-ATTACK.txt",
+    "src/vigie/atlas/data/LICENSE-ATLAS.txt",
+]
 authors = [{ name = "Bouliw" }]
 requires-python = ">=3.10"
 dependencies = [
@@ -21,6 +32,11 @@ classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Security",
 ]
 
@@ -32,6 +48,9 @@ dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
 # Only for the anthropic provider of `vigie atlas explain --ask`.
 # 0.120.0 is the first release with the "default" server-side fallback.
 agent = ["anthropic>=2.14.0"]
+
+[tool.setuptools.dynamic]
+version = { attr = "vigie.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
