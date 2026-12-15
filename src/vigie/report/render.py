@@ -21,6 +21,7 @@ browser (:mod:`vigie.i18n`); the Markdown and JSON outputs stay in English.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import re
@@ -363,10 +364,13 @@ def to_dict(report: Report) -> dict[str, Any]:
     return data
 
 
+@functools.lru_cache(maxsize=4096)
 def rule_path(path: str) -> str:
     """Where a rule comes from, without the absolute path of the install or home folder.
 
     Shipped rules become ``vigie/rules/<folder>/<file>``, other rules their file name.
+    Cached: thousands of alerts share a few dozen rules, and resolving a path costs
+    several system calls.
     """
     if not path:
         return ""
