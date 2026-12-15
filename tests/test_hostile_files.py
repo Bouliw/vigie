@@ -670,3 +670,28 @@ def test_questionnaire_cells_cannot_break_out_of_the_assessment_page(tmp_path):
     embedded = page.split('<script type="application/json" id="vigie-data">', 1)[1]
     payload = json.loads(embedded.split("</script>", 1)[0])
     assert title in json.dumps(payload, ensure_ascii=False)
+
+
+def test_long_system_prompts_of_many_sessions_stay_within_a_budget(monkeypatch):
+    # Each session's system prompt is kept to spot responses that echo it: without a
+    # budget, a log of many sessions with long prompts filled the memory (about 25 bytes
+    # per character indexed, each prompt indexed whole).
+    monkeypatch.setattr(agentlog, "PROMPT_BUDGET", 512 * 1024)
+    reader = agentlog.Reader()
+    prompt = " ".join(f"rule{n} keep the customer data private" for n in range(5_000))
+    warnings: list[str] = []
+
+    def read_sessions():
+        for n in range(60):
+            record = {**AGENT_RECORD, "session_id": f"s-{n}", "type": "system", "content": prompt}
+            reader.read_line(json.dumps(record), origin=f"a:{n}", warnings=warnings)
+
+    _, peak = peak_of(read_sessions)
+    kept = sum(len(p.text) for p in reader._prompts.values())
+    assert kept <= 512 * 1024 and len(reader._prompts) < 60
+    assert all(len(p.text) <= agentlog.ECHO_PROMPT_LIMIT for p in reader._prompts.values())
+    assert peak < 64 * MB and not warnings
+    # Echo detection still works on the sessions kept.
+    echo = {**AGENT_RECORD, "session_id": "s-59", "type": "response", "content": prompt[:5000]}
+    events = reader.read_line(json.dumps(echo), origin="a:echo", warnings=warnings)
+    assert events[0].get("system_prompt_echo") == "true"
