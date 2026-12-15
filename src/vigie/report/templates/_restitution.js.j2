@@ -1,0 +1,1793 @@
+{% raw %}
+// The client report: a document model of the assessment, written out as a PowerPoint deck
+// (Office Open XML) and as a PDF, both from scratch and in the page: nothing leaves the
+// machine. Loaded before the main page script, it defines window.VigieRestitution and
+// nothing else global.
+(function () {
+  "use strict";
+
+  // ------------------------------------------------------------------ translation
+
+  function plainT(s, p) {
+    return String(s).replace(/\{(\w+)\}/g, function (m, k) { return p && k in p ? String(p[k]) : m; });
+  }
+  var currentT = null;
+  function T(s, p) { return (currentT || window.VigieT || plainT)(s, p); }
+
+  // ------------------------------------------------------------------ theme
+
+  var W = 960, H = 540, EMU = 12700;
+  var STATUSES = ["facilitated", "unpreventable", "partial", "hindered", "unassessed"];
+  var DEFAULT_THEME = {
+    name: "Vigie",
+    colors: {
+      primary: "#13212e", accent: "#1d4f91", ink: "#13212e", muted: "#5a6b7c", paper: "#ffffff", line: "#d9e0e7",
+      facilitated: "#9f1239", unpreventable: "#c2410c", partial: "#a15c00", hindered: "#0d7a55", unassessed: "#5b6b7b"
+    },
+    fonts: { heading: "Arial", body: "Arial" },
+    logo: null,
+    footer: "",
+    min_font_pt: 7,
+    pptx: { template: null, layout: null, title_box: [36, 24, 888, 48], content_box: [36, 84, 888, 420] }
+  };
+  var COLOR = /^#[0-9a-fA-F]{6}$/, FONT = /^[A-Za-z0-9 \-]{1,64}$/;
+  // Base64 lengths: a pack's template and logo are data, and capped like any other file.
+  var MAX_TEMPLATE = 40 * 1024 * 1024, MAX_LOGO = 4 * 1024 * 1024;
+
+  function boxOf(v, fallback) {
+    var ok = Array.isArray(v) && v.length === 4 && v.every(function (n) { return typeof n === "number" && isFinite(n); }) &&
+      v[0] >= 0 && v[1] >= 0 && v[2] > 0 && v[3] > 0 && v[0] + v[2] <= W + 0.01 && v[1] + v[3] <= H + 0.01;
+    return ok ? v.slice() : fallback.slice();
+  }
+
+  // The theme of a pack, checked field by field; anything missing or malformed takes the default.
+  function themeOf(raw) {
+    raw = raw && typeof raw === "object" ? raw : {};
+    var d = DEFAULT_THEME, rc = raw.colors || {}, rf = raw.fonts || {}, rp = raw.pptx || {}, colors = {};
+    Object.keys(d.colors).forEach(function (k) { colors[k] = COLOR.test(rc[k] || "") ? rc[k].toLowerCase() : d.colors[k]; });
+    STATUSES.forEach(function (s) { var k = s + "_text"; colors[k] = COLOR.test(rc[k] || "") ? rc[k].toLowerCase() : "#ffffff"; });
+    var logo = null;
+    if (raw.logo && typeof raw.logo.png === "string" && raw.logo.png.length <= MAX_LOGO) {
+      logo = { png: raw.logo.png.replace(/\s+/g, ""), box: boxOf(raw.logo.box, [804, 24, 120, 40]) };
+    }
+    var min = Number(raw.min_font_pt);
+    return {
+      name: typeof raw.name === "string" ? raw.name : d.name,
+      colors: colors,
+      fonts: {
+        heading: FONT.test(rf.heading || "") ? rf.heading : d.fonts.heading,
+        body: FONT.test(rf.body || "") ? rf.body : d.fonts.body
+      },
+      logo: logo,
+      footer: typeof raw.footer === "string" ? raw.footer.slice(0, 200) : "",
+      // Nothing under 7 pt, and nothing so large that a slide can no longer hold its content.
+      min_font_pt: isFinite(min) && raw.min_font_pt !== null ? Math.min(12, Math.max(7, min)) : 7,
+      pptx: {
+        template: typeof rp.template === "string" && rp.template.length > 0 && rp.template.length <= MAX_TEMPLATE ? rp.template : null,
+        layout: typeof rp.layout === "string" ? rp.layout : null,
+        title_box: boxOf(rp.title_box, d.pptx.title_box),
+        content_box: boxOf(rp.content_box, d.pptx.content_box)
+      }
+    };
+  }
+
+  // ------------------------------------------------------------------ text metrics
+
+  // Advance widths of Helvetica and Helvetica-Bold (Arial has the same), in thousandths of the
+  // font size, for the WinAnsi codes 32 to 255, from Adobe's Core 14 AFM files. The layout is
+  // measured with them, so the model is the same in every browser and in Node.
+  var HELVETICA = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278,
+    584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944,
+    667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
+    278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 350, 556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    350, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556,
+    584, 333, 737, 333, 400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722,
+    667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556,
+    556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500
+  ];
+  var HELVETICA_BOLD = [
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333,
+    584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944,
+    667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556,
+    333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 350, 556, 350, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+    350, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 350, 500, 667, 278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556,
+    584, 333, 737, 333, 400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611, 722, 722, 722, 722, 722, 722, 1000, 722,
+    667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556,
+    556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278, 611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556
+  ];
+  // WinAnsi (Windows-1252) codes 0x80-0x9F, and close ASCII for what WinAnsi lacks.
+  var WIN = {
+    0x20ac: 0x80, 0x201a: 0x82, 0x0192: 0x83, 0x201e: 0x84, 0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87, 0x02c6: 0x88,
+    0x2030: 0x89, 0x0160: 0x8a, 0x2039: 0x8b, 0x0152: 0x8c, 0x017d: 0x8e, 0x2018: 0x91, 0x2019: 0x92, 0x201c: 0x93,
+    0x201d: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97, 0x02dc: 0x98, 0x2122: 0x99, 0x0161: 0x9a, 0x203a: 0x9b,
+    0x0153: 0x9c, 0x017e: 0x9e, 0x0178: 0x9f
+  };
+  var NEAR = {
+    0x2190: "<-", 0x2192: "->", 0x2194: "<->", 0x21d2: "=>", 0x2264: "<=", 0x2265: ">=", 0x2260: "!=", 0x2212: "-",
+    0x2010: "-", 0x2011: "-", 0x2012: "-", 0x2015: "-", 0x2032: "'", 0x2033: "\"", 0x2044: "/", 0x2215: "/",
+    0x2219: "\u00b7", 0x2116: "No", 0x0141: "L", 0x0142: "l", 0x0131: "i", 0x0110: "D", 0x0111: "d", 0x0126: "H",
+    0x0127: "h", 0x0166: "T", 0x0167: "t", 0x202f: " ", 0x205f: " ", 0x3000: " ", 0x200b: "", 0x200c: "",
+    0x200d: "", 0x2060: "", 0xfeff: ""
+  };
+
+  function pushCodes(ch, out, deep) {
+    var c = ch.codePointAt(0);
+    if (c === 9 || c === 10 || c === 13) { out.push(32); return; }
+    if (c < 32 || c === 127 || (c >= 0x80 && c < 0xa0)) { return; }
+    if (c < 256) { out.push(c); return; }
+    if (WIN[c]) { out.push(WIN[c]); return; }
+    if (c in NEAR) { for (var i = 0; i < NEAR[c].length; i++) { out.push(NEAR[c].charCodeAt(i)); } return; }
+    if (c >= 0x2000 && c <= 0x200a) { out.push(32); return; }
+    if (!deep) {
+      var plain = ch.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+      if (!plain) { return; }
+      if (plain !== ch) { Array.from(plain).forEach(function (p) { pushCodes(p, out, true); }); return; }
+    }
+    out.push(63);
+  }
+
+  // A text as WinAnsi codes: what the PDF writes, and what the layout measures.
+  function winAnsi(text) {
+    var out = [];
+    Array.from(String(text)).forEach(function (ch) { pushCodes(ch, out, false); });
+    return out;
+  }
+
+  var widthCache = {}, widthCount = 0;
+  function widthOf(text, size, bold) {
+    var key = (bold ? "b" : "r") + text;
+    var units = widthCache[key];
+    if (units === undefined) {
+      var table = bold ? HELVETICA_BOLD : HELVETICA, codes = winAnsi(text);
+      units = 0;
+      for (var i = 0; i < codes.length; i++) { units += table[codes[i] - 32]; }
+      if (widthCount > 20000) { widthCache = {}; widthCount = 0; }
+      widthCache[key] = units; widthCount += 1;
+    }
+    return units * size / 1000;
+  }
+
+  // Drop what XML 1.0 cannot carry (control characters, lone surrogates) and fold whitespace.
+  function cleanText(text) {
+    var s = String(text === null || text === undefined ? "" : text), out = "";
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        var n = s.charCodeAt(i + 1);
+        if (n >= 0xdc00 && n <= 0xdfff) { out += s[i] + s[i + 1]; i += 1; }
+        continue;
+      }
+      if ((c >= 0xdc00 && c <= 0xdfff) || c === 0xfffe || c === 0xffff) { continue; }
+      if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || (c >= 0x7f && c <= 0x9f)) { continue; }
+      out += s[i];
+    }
+    return out.replace(/\s+/g, " ");
+  }
+
+  function r2(v) { var x = Math.round(v * 100) / 100; return x === 0 ? 0 : x; }
+  function run(t, size, color, bold, font) { return { t: String(t), size: size, bold: !!bold, color: color, font: font || "b" }; }
+  function sameStyle(a, b) { return a.size === b.size && a.bold === b.bold && a.color === b.color && a.font === b.font; }
+  function lineWidth(line) { return line.reduce(function (w, s) { return w + widthOf(s.t, s.size, s.bold); }, 0); }
+
+  // The words of a list of runs; a word glued to the previous one (no space between) stays glued.
+  function tokensOf(runs) {
+    var tokens = [], glue = false;
+    runs.forEach(function (r) {
+      cleanText(r.t).split(" ").forEach(function (p, i) {
+        if (i > 0) { glue = false; }
+        if (!p) { return; }
+        tokens.push({ t: p, s: r, glue: glue && tokens.length > 0 });
+        glue = true;
+      });
+    });
+    return tokens;
+  }
+
+  function isVowel(x) { return "aeiouy\u00e0\u00e2\u00e9\u00e8\u00ea\u00eb\u00ee\u00ef\u00f4\u00f9\u00fb".indexOf(x) >= 0; }
+  function isLetter(x) { return x.toUpperCase() !== x.toLowerCase(); }
+
+  // A word wider than the box: broken after "/", "-" or ".", else hyphenated.
+  function breakWord(word, width, s) {
+    var pieces = [], rest = word;
+    while (rest && widthOf(rest, s.size, s.bold) > width) {
+      var chars = Array.from(rest), cut = 0, piece = "", i;
+      for (i = chars.length - 2; i >= 1; i--) {
+        if ("/-.".indexOf(chars[i]) >= 0 && widthOf(chars.slice(0, i + 1).join(""), s.size, s.bold) <= width) { cut = i + 1; break; }
+      }
+      if (!cut) {
+        // Hyphenate where a syllable likely ends (VC|CV or V|CV), never inside ch, ck, ph, sh, th or qu.
+        for (i = chars.length - 3; i >= 2; i--) {
+          var a = chars[i - 1].toLowerCase(), b = chars[i].toLowerCase(), c2 = chars[i + 1].toLowerCase();
+          if (!isLetter(a) || !isLetter(b) || !isVowel(c2) || isVowel(b) || b === "h" || a + b === "ck" || a + b === "qu") { continue; }
+          if (!isVowel(a) && (i < 3 || !isVowel(chars[i - 2].toLowerCase()))) { continue; }
+          if (widthOf(chars.slice(0, i).join("") + "-", s.size, s.bold) <= width) { cut = i; piece = chars.slice(0, i).join("") + "-"; break; }
+        }
+      }
+      if (cut && !piece) { piece = chars.slice(0, cut).join(""); }
+      else if (!cut) {
+        for (i = chars.length - 2; i >= 2; i--) {
+          if (widthOf(chars.slice(0, i).join("") + "-", s.size, s.bold) <= width) { break; }
+        }
+        if (i >= 2) { cut = i; piece = chars.slice(0, i).join("") + "-"; }
+        else {
+          for (i = chars.length - 1; i > 1; i--) { if (widthOf(chars.slice(0, i).join(""), s.size, s.bold) <= width) { break; } }
+          cut = i; piece = chars.slice(0, i).join("");
+        }
+      }
+      pieces.push(piece);
+      rest = chars.slice(cut).join("");
+    }
+    if (rest) { pieces.push(rest); }
+    return pieces;
+  }
+
+  function ellipsize(line, width) {
+    var segs = line.map(function (s) { return Object.assign({}, s); });
+    var tail = segs[segs.length - 1];
+    var style = { size: tail.size, bold: tail.bold, color: tail.color, font: tail.font };
+    var dots = widthOf("\u2026", style.size, style.bold);
+    tail.t = tail.t.replace(/-$/, "");
+    while (segs.length && lineWidth(segs) + dots > width) {
+      var last = segs[segs.length - 1], chars = Array.from(last.t);
+      chars.pop();
+      last.t = chars.join("");
+      if (!last.t) { segs.pop(); }
+    }
+    while (segs.length) {
+      var end = segs[segs.length - 1];
+      end.t = end.t.replace(/[\s,;:.\-\u00b7\u2013\u2014(]+$/, "");
+      if (end.t) { break; }
+      segs.pop();
+    }
+    if (dots <= width) {
+      var e = segs[segs.length - 1];
+      if (e && sameStyle(e, style)) { e.t += "\u2026"; } else { segs.push(Object.assign({ t: "\u2026" }, style)); }
+    }
+    return segs;
+  }
+
+  // Runs wrapped to a width: lines of segments; past maxLines, the last line ends with an ellipsis.
+  function wrapRuns(runs, width, maxLines) {
+    var lines = [], cur = [], curW = 0;
+    function put(text, s) {
+      var last = cur[cur.length - 1];
+      if (last && sameStyle(last, s)) { last.t += text; } else { cur.push({ t: text, size: s.size, bold: s.bold, color: s.color, font: s.font }); }
+      curW += widthOf(text, s.size, s.bold);
+    }
+    function flush() { if (cur.length) { lines.push(cur); } cur = []; curW = 0; }
+    tokensOf(runs).forEach(function (tok) {
+      var s = tok.s, w = widthOf(tok.t, s.size, s.bold);
+      var gap = cur.length && !tok.glue ? widthOf(" ", s.size, s.bold) : 0;
+      if (curW + gap + w <= width) { put((gap ? " " : "") + tok.t, s); return; }
+      flush();
+      if (w <= width) { put(tok.t, s); return; }
+      breakWord(tok.t, width, s).forEach(function (piece, i) { if (i) { flush(); } put(piece, s); });
+    });
+    flush();
+    var truncated = !!maxLines && lines.length > maxLines;
+    if (truncated) { lines = lines.slice(0, maxLines); lines[maxLines - 1] = ellipsize(lines[maxLines - 1], width); }
+    return { lines: lines, truncated: truncated };
+  }
+
+  // The narrowest width that holds the runs on n lines without breaking a word.
+  function minWidth(runs, n) {
+    var tokens = tokensOf(runs), lo = 0;
+    tokens.forEach(function (tok) { lo = Math.max(lo, widthOf(tok.t, tok.s.size, tok.s.bold)); });
+    var hi = lineWidth(wrapRuns(runs, 1e9, 0).lines[0] || []);
+    if (n <= 1 || wrapRuns(runs, lo, 0).lines.length <= n) { return n <= 1 ? hi : lo; }
+    for (var k = 0; k < 16; k++) {
+      var mid = (lo + hi) / 2;
+      if (wrapRuns(runs, mid, 0).lines.length <= n) { hi = mid; } else { lo = mid; }
+    }
+    return hi;
+  }
+
+  // A text fits a box a little narrower than the box: PowerPoint rounds its own measures.
+  function slack(w) { return 0.5 + w * 0.01; }
+  function fitW(textWidth) { return r2((textWidth + 1) / 0.99 + 0.5); }
+  var LH = 1.2, DESCENT = 0.212;
+
+  // A paragraph: runs wrapped to a width, with its line height in points.
+  function P(runs, width, o) {
+    o = o || {};
+    var r = wrapRuns(runs, Math.max(1, width - slack(width)), o.lines || 0);
+    var size = runs.reduce(function (m, x) { return Math.max(m, x.size); }, 0);
+    return { align: o.align || "l", lh: r2(size * (o.lh || LH)), space: o.space || 0, lines: r.lines, truncated: r.truncated };
+  }
+  function parasHeight(paras) {
+    return r2(paras.reduce(function (h, p, i) { return h + (i ? p.space : 0) + p.lines.length * p.lh; }, 0));
+  }
+  function fitText(text, width, size, bold) {
+    var line = P([run(text, size, "#000000", bold)], width + slack(width), { lines: 1 }).lines[0] || [];
+    return line.map(function (s) { return s.t; }).join("");
+  }
+
+  // ------------------------------------------------------------------ slides and elements
+
+  function newSlide(kind, title) { return { title: title, kind: kind, elements: [] }; }
+  function put(slide, el, o) {
+    if (o && o.pdfOnly) { el.pdfOnly = true; }
+    if (o && o.role) { el.role = o.role; }
+    slide.elements.push(el);
+    return el;
+  }
+  function addRect(slide, x, y, w, h, o) {
+    return put(slide, { type: "rect", x: r2(x), y: r2(y), w: r2(w), h: r2(h), fill: o.fill || null, stroke: o.stroke || null, sw: o.sw || 0, radius: o.radius || 0 }, o);
+  }
+  function addLine(slide, x1, y1, x2, y2, o) {
+    return put(slide, { type: "line", x1: r2(x1), y1: r2(y1), x2: r2(x2), y2: r2(y2), color: o.color, sw: o.sw || 0.75 }, o);
+  }
+  function addChevron(slide, x, y, w, h, depth, notch, o) {
+    return put(slide, { type: "chevron", x: r2(x), y: r2(y), w: r2(w), h: r2(h), depth: depth, notch: !!notch, fill: o.fill || null, stroke: o.stroke || null, sw: o.sw || 0 }, o);
+  }
+  function addText(slide, x, y, w, paras, o) {
+    o = o || {};
+    var h = parasHeight(paras);
+    put(slide, {
+      type: "text", x: r2(x), y: r2(y), w: r2(w), h: r2(o.h !== undefined ? Math.max(o.h, h) : h), anchor: o.anchor || "t",
+      paras: paras.map(function (p) { return { align: p.align, lh: p.lh, space: p.space, lines: p.lines }; })
+    }, o);
+    return h;
+  }
+  function addImage(slide, x, y, w, h, o) { return put(slide, { type: "image", x: r2(x), y: r2(y), w: r2(w), h: r2(h), ref: o.ref }, o); }
+
+  // ------------------------------------------------------------------ the report's content
+
+  function fmtLevel(v) { return v === null || v === undefined ? "\u2013" : String(Math.round(v * 100) / 100); }
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+  function profileText(profile, DATA) {
+    if (!profile || (!profile.sector && !(profile.groups || []).length)) { return T("every ATT&CK technique"); }
+    if (!profile.groups || !profile.groups.length) {
+      return T("the groups that target {sector}", { sector: (DATA.sectors || {})[profile.sector] || profile.sector });
+    }
+    var names = profile.groups.map(function (id) { return DATA.groups && DATA.groups[id] ? DATA.groups[id].name : id; })
+      .sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0; });
+    return names.length > 3 ? T("{names} and {count} more", { names: names.slice(0, 3).join(", "), count: names.length - 3 }) : names.join(", ");
+  }
+
+  function makeEnv(ctx) {
+    var DATA = ctx.DATA || {}, META = DATA.meta || {}, state = ctx.state || {}, o = ctx.options || {};
+    var theme = themeOf(ctx.theme || DATA.theme);
+    var result = ctx.result || { frameworks: [], priorities: [], byId: {} };
+    var F = theme.min_font_pt, C = theme.colors;
+    var S = {
+      tiny: F, small: Math.max(F, 7.5), body: Math.max(F, 8.5), label: Math.max(F, 9), sub: Math.max(F, 9.5),
+      title: Math.max(F, 20), big: Math.max(F, 28)
+    };
+    var controls = state.controls || DATA.controls || [];
+    var byControl = {};
+    controls.forEach(function (c) { byControl[c.id] = c; });
+    var scale = META.scale || 5, hinderedFrom = META.hindered_from || 0.8, facBelow = META.facilitated_below || 0.4;
+    var target = Math.ceil(hinderedFrom * scale - 1e-9);
+    var onPath = {};
+    result.frameworks.forEach(function (f) { f.path.forEach(function (s) { if (s.step) { onPath[s.step.t.id] = true; } }); });
+    var answered = controls.filter(function (c) { return c.maturity !== null && c.maturity !== undefined; }).length;
+    var qTitle = state.title || META.title || T("Maturity assessment");
+    var frameworks = result.frameworks.map(function (f) { return f.fw.label + " " + f.fw.version; }).join(", ");
+    var env = {
+      theme: theme, C: C, S: S, DATA: DATA, META: META, state: state, result: result, options: o,
+      template: !!theme.pptx.template, byControl: byControl, scale: scale, target: target, onPath: onPath,
+      answered: answered, facBelow: facBelow, hinderedFrom: hinderedFrom,
+      labels: {
+        facilitated: T("Facilitated"), unpreventable: T("No preventive control"), partial: T("Partly hindered"),
+        hindered: T("Hindered"), unassessed: T("Not assessed")
+      },
+      levelName: function (v) {
+        var names = META.levels || [];
+        return typeof v === "number" && Math.floor(v) === v && names[v] ? names[v] : "";
+      },
+      rule: state.rule === "weakest" ? T("the weakest link") : T("the strongest counter-measure"),
+      profile: profileText(state.profile, DATA),
+      qTitle: qTitle,
+      frameworks: frameworks,
+      version: META.vigie_version || ""
+    };
+    env.source = T("Source: {questionnaire}, {answered} of {total} controls answered \u00b7 {frameworks} \u00b7 Vigie {version}", {
+      questionnaire: qTitle, answered: answered, total: controls.length, frameworks: frameworks, version: env.version
+    });
+    env.caveat = T("\u201cFacilitated\u201d is a heuristic built on MITRE's mapping of mitigations to techniques, not a probability of attack.");
+    var parts = [];
+    if (o.client) { parts.push(o.client); }
+    parts.push(qTitle);
+    if (o.date) { parts.push(o.date); }
+    parts.push(T("Threat profile: {profile}", { profile: env.profile }));
+    if (META.ai_offense) { parts.push(T("ATLAS: attacks augmented by AI")); }
+    parts.push(T("Rule: {rule}", { rule: env.rule }));
+    env.subtitle = parts.join(" \u00b7 ");
+    var fac = result.frameworks.reduce(function (s, f) { return s + f.counts.facilitated; }, 0);
+    env.mainTitle = !answered ? T("Maturity assessment") : !fac ? T("No assessed technique is facilitated")
+      : fac === 1 ? T("1 technique facilitated by the current maturity") : T("{count} techniques facilitated by the current maturity", { count: fac });
+    env.frame = frameOf(env);
+    return env;
+  }
+
+  // Where things go. Without a template the deck draws its own frame: the title box, the
+  // content box and a footer under it. With one, the template's master supplies the frame and
+  // everything of the report, its notes included, stays inside the content box; the PDF, which
+  // cannot use the master, draws a frame from the theme (logo, title, footer).
+  function frameOf(env) {
+    var tb = env.theme.pptx.title_box, cb = env.theme.pptx.content_box, lh = r2(env.S.tiny * LH);
+    if (!env.template) {
+      var footTop = r2(H - 12 - 2 * lh), bottom = Math.min(cb[1] + cb[3], footTop - 12);
+      return { title: tb, content: { x: cb[0], y: cb[1], w: cb[2], h: r2(bottom - cb[1]) }, foot: { x: cb[0], y: footTop, w: cb[2] } };
+    }
+    var notesTop = r2(cb[1] + cb[3] - 2 * lh);
+    var pdfFoot = H - 10 - lh >= cb[1] + cb[3] + 2 ? { x: cb[0], y: r2(H - 10 - lh), w: cb[2] } : null;
+    return { title: tb, content: { x: cb[0], y: cb[1], w: cb[2], h: r2(notesTop - 8 - cb[1]) }, notes: { x: cb[0], y: notesTop, w: cb[2] }, pdfFoot: pdfFoot };
+  }
+
+  // The title (stepped down to fit one line, else two, else cut) and the subtitle, under the
+  // title when the title box holds both, else at the top of the content. Returns the height
+  // the subtitle takes from the content.
+  function header(env, slide, title, subtitle) {
+    var C = env.C, S = env.S, tb = env.frame.title, tx = tb[0], tw = tb[2], th = tb[3], lb = env.theme.logo && env.theme.logo.box;
+    // The title keeps clear of a logo set in its box.
+    if (lb && lb[1] < tb[1] + th && lb[1] + lb[3] > tb[1] && lb[0] < tx + tw && lb[0] + lb[2] > tx) {
+      if (lb[0] + lb[2] / 2 >= tx + tw / 2) { tw = Math.max(tw * 0.4, lb[0] - 12 - tx); }
+      else { var nx = Math.min(lb[0] + lb[2] + 12, tx + tw * 0.6); tw = tx + tw - nx; tx = nx; }
+    }
+    var para = null;
+    for (var size = S.title; size >= Math.max(S.tiny, 14) - 1e-9; size -= 1) {
+      para = P([run(title, size, C.primary, true, "h")], tw, { lines: 1, lh: 1.15 });
+      if (!para.truncated) { break; }
+    }
+    if (para.truncated) {
+      var two = P([run(title, Math.max(S.tiny, 16), C.primary, true, "h")], tw, { lines: 2, lh: 1.15 });
+      if (parasHeight([two]) <= th) { para = two; }
+    }
+    var titleH = parasHeight([para]), sub = null, inBox = false;
+    if (subtitle) {
+      [2, 1].some(function (n) {
+        sub = P([run(subtitle, S.sub, C.muted)], tw, { lines: n });
+        inBox = !env.template && titleH + 3 + parasHeight([sub]) <= th;
+        return inBox;
+      });
+      if (!inBox) { sub = P([run(subtitle, S.sub, C.muted)], env.frame.content.w, { lines: 2 }); }
+    }
+    addText(slide, tx, tb[1], tw, [para], { role: "title", h: env.template ? th : titleH, anchor: env.template ? "m" : "t" });
+    if (!sub) { return 0; }
+    if (inBox) { addText(slide, tx, tb[1] + titleH + 3, tw, [sub]); return 0; }
+    var c = env.frame.content;
+    return addText(slide, c.x, c.y, c.w, [sub]) + 8;
+  }
+
+  function sectionHead(env, slide, x, y, w, label, note, legend) {
+    var S = env.S, C = env.C, lh = r2(S.label * LH);
+    var lw = legend ? legendWidth(env, legend) : 0, room = w - (lw ? lw + 16 : 0);
+    var runs = [run(label, S.label, C.accent, true)];
+    if (note) { runs.push(run("  " + note, S.tiny, C.muted)); }
+    var p = P(runs, room, { lines: 1 });
+    addText(slide, x, y, room, [p]);
+    var from = x + lineWidth(p.lines[0] || []) + 8, mid = y + lh - DESCENT * S.label - 0.3 * S.label;
+    if (x + room - from > 12) { addLine(slide, from, mid, x + room, mid, { color: C.line, sw: 0.75 }); }
+    if (lw) { drawLegend(env, slide, x + w - lw, y, lh, legend); }
+    return lh;
+  }
+
+  function legendItems(env, beyond) {
+    var C = env.C, items = STATUSES.map(function (s) { return { fill: C[s], stroke: null, label: env.labels[s] }; });
+    if (beyond) { items.push({ fill: C.paper, stroke: C.line, label: T("Beyond the block") }); }
+    return items;
+  }
+  function legendWidth(env, items) {
+    var S = env.S;
+    return items.reduce(function (w, it, i) { return w + (i ? 10 : 0) + S.tiny + 4 + fitW(widthOf(it.label, S.tiny, false)); }, 0);
+  }
+  function drawLegend(env, slide, x, y, lh, items) {
+    var S = env.S, sw = S.tiny, ty = y + (lh - S.tiny * LH) / 2;
+    items.forEach(function (it) {
+      addRect(slide, x, ty + (S.tiny * LH - sw) / 2, sw, sw, { fill: it.fill, stroke: it.stroke, sw: it.stroke ? 0.75 : 0, radius: 1.5 });
+      var tw = fitW(widthOf(it.label, S.tiny, false));
+      addText(slide, x + sw + 4, ty, tw, [P([run(it.label, S.tiny, env.C.muted)], tw, { lines: 1 })]);
+      x += sw + 4 + tw + 10;
+    });
+  }
+
+  // Column widths for needs that sum to avail: the narrow columns rise to a common width when
+  // there is room, the wide ones are capped at a common width when there is not.
+  function spread(needs, avail) {
+    var n = needs.length, total = needs.reduce(function (a, b) { return a + b; }, 0), rest = avail, k = n, i, level;
+    if (total <= avail) {
+      var desc = needs.slice().sort(function (a, b) { return b - a; });
+      for (i = 0; i < n; i++) {
+        level = rest / k;
+        if (desc[i] <= level) { return needs.map(function (x) { return Math.max(x, level); }); }
+        rest -= desc[i]; k -= 1;
+      }
+      return needs.slice();
+    }
+    var asc = needs.slice().sort(function (a, b) { return a - b; });
+    for (i = 0; i < n; i++) {
+      level = rest / k;
+      if (asc[i] >= level) { return needs.map(function (x) { return Math.min(x, level); }); }
+      rest -= asc[i]; k -= 1;
+    }
+    return needs.map(function () { return avail / n; });
+  }
+
+  function stageName(f, shortname) {
+    var s = f.fw.stages.filter(function (x) { return x.shortname === shortname; })[0];
+    return s ? s.name : shortname;
+  }
+  function verdictOf(env, f) {
+    if (!f.assessed) { return T("none of its techniques is assessed yet"); }
+    if (f.blockedAt) { return T("the easiest path is blocked at {stage}", { stage: stageName(f, f.blockedAt) }); }
+    var open = f.path.filter(function (s) { return s.status === "facilitated"; }).length;
+    return T("nothing blocks the easiest path: {open} of its {count} stages go through a facilitated technique", { open: open, count: f.path.length });
+  }
+  function countsText(env, f) {
+    var c = f.counts, total = STATUSES.reduce(function (s, k) { return s + c[k]; }, 0);
+    var text = T("{total} techniques: {facilitated} facilitated, {unpreventable} with no preventive control, {partial} partly hindered, {hindered} hindered", {
+      total: total, facilitated: c.facilitated, unpreventable: c.unpreventable, partial: c.partial, hindered: c.hindered
+    });
+    return text + (c.unassessed ? T(", {count} not assessed", { count: c.unassessed }) : "") + ".";
+  }
+  function gaugeColor(env, v) {
+    var C = env.C;
+    return v === null || v === undefined ? C.unassessed : v >= 60 ? C.facilitated : v >= 30 ? C.partial : C.hindered;
+  }
+
+  // One knowledge base on the main slide: a chevron per stage, the easiest technique under it.
+  // Stage names take two lines, three when the font is too large for two; with no slide, the
+  // number of lines this row needs.
+  function chainRow(env, slide, f, x, y, w, v, nameLines) {
+    var C = env.C, S = env.S, stages = f.stages, n = stages.length, y0 = y;
+    if (!n) { return 0; }
+    var d = 5, gap = 2, stopGap = 8, blocked = -1;
+    stages.forEach(function (s, i) { if (s.stage.shortname === f.blockedAt) { blocked = i; } });
+    var nameSize = S.tiny, chevH = r2((nameLines || 2) * nameSize * 1.15 + 8);
+    // An id that does not fit on one line breaks after its last dot (AML. / T0051).
+    function idNeed(s, i, split) {
+      if (!s.step) { return 0; }
+      var id = s.step.t.id, dot = id.lastIndexOf(".") + 1;
+      var widest = split && dot > 0 ? Math.max(widthOf(id.slice(0, dot), S.small, true), widthOf(id.slice(dot), S.small, true)) : widthOf(id, S.small, true);
+      return fitW(widest) + 8 - (i === 0 || i === n - 1 ? d / 2 : 0);
+    }
+    var nameNeeds = stages.map(function (s, i) { return Math.max(fitW(minWidth([run(s.stage.name, nameSize, C.ink, true)], 2)) + (i ? d + 2 : 4), 4 * nameSize); });
+    var extra = blocked >= 0 && blocked < n - 1 ? stopGap - gap : 0, avail = w - d - gap * (n - 1) - extra;
+    var needs = stages.map(function (s, i) { return Math.max(nameNeeds[i], idNeed(s, i, false)); });
+    if (needs.reduce(function (a, b) { return a + b; }, 0) > avail) {
+      needs = stages.map(function (s, i) { return Math.max(nameNeeds[i], idNeed(s, i, true)); });
+    }
+    var widths = spread(needs, avail);
+    var names = stages.map(function (s, i) {
+      var tl = (i ? d + 1 : 3), tr = widths[i] - 1, beyond = blocked >= 0 && i > blocked;
+      return P([run(s.stage.name, nameSize, beyond ? C.muted : C[s.status + "_text"], true)], tr - tl, { align: "c", lines: nameLines || 3, lh: 1.15 });
+    });
+    if (!slide) { return Math.max(2, Math.max.apply(null, names.map(function (p) { return p.lines.length; }))); }
+    var head = P([run(f.fw.label + " " + f.fw.version + " \u00b7 " + f.fw.scope, S.small, C.ink, true),
+      run("   " + verdictOf(env, f), S.small, C.muted)], w, { lines: 1 });
+    y += addText(slide, x, y, w, [head]) + 3;
+    var xs = [], cx = x;
+    widths.forEach(function (cw, i) { xs.push(cx); cx += cw + gap + (i === blocked ? extra : 0); });
+    var cards = stages.map(function (s, i) {
+      var left = i ? xs[i] + d / 2 : xs[i], right = i < n - 1 ? xs[i] + widths[i] + d / 2 : xs[i] + widths[i] + d;
+      var beyond = blocked >= 0 && i > blocked, inner = right - left - 8, paras = [];
+      if (s.step) {
+        paras.push(P([run(s.step.t.id, S.small, beyond ? C.muted : C[s.status], true)], inner, { align: "c", lines: 2 }));
+        if (v.names) {
+          paras.push(P([run(s.step.t.name, S.tiny, beyond ? C.muted : C.ink)], inner, { align: "c", lines: v.names, lh: 1.15, space: 1 }));
+        }
+      } else {
+        paras.push(P([run(T("No technique"), S.tiny, C.muted)], inner, { align: "c", lines: 2 }));
+      }
+      return { left: left, right: right, paras: paras, beyond: beyond };
+    });
+    var cardH = r2(Math.max.apply(null, cards.map(function (c) { return parasHeight(c.paras); })) + 8);
+    stages.forEach(function (s, i) {
+      var c = cards[i];
+      addChevron(slide, xs[i], y, widths[i] + d, chevH, d, i > 0, { fill: c.beyond ? C.paper : C[s.status], stroke: c.beyond ? C.line : null, sw: c.beyond ? 0.75 : 0 });
+      var tl = xs[i] + (i ? d + 1 : 3), tr = xs[i] + widths[i] - 1;
+      addText(slide, tl, y, tr - tl, [names[i]], { h: chevH, anchor: "m" });
+      var cy = y + chevH + 3;
+      addRect(slide, c.left, cy, c.right - c.left, cardH, { fill: C.paper, stroke: C.line, sw: 0.75 });
+      addText(slide, c.left + 4, cy + 4, c.right - c.left - 8, c.paras);
+    });
+    if (extra) {
+      var bx = xs[blocked] + widths[blocked] + (stopGap + d) / 2;
+      addLine(slide, bx, y - 2, bx, y + chevH + 3 + cardH + 2, { color: C.primary, sw: 1.5 });
+    }
+    return r2(y + chevH + 3 + cardH - y0);
+  }
+
+  function exposureColumn(env, slide, x, y, w, v) {
+    var C = env.C, S = env.S;
+    y += sectionHead(env, slide, x, y, w, T("Exposure index"), null, null) + 6;
+    env.result.frameworks.forEach(function (f, i) {
+      if (i) { y += 10; }
+      var color = gaugeColor(env, f.index);
+      y += addText(slide, x, y, w, [P([run(f.fw.label, S.small, C.ink, true), run(" \u00b7 " + f.fw.scope, S.small, C.muted)], w, { lines: 1 })]);
+      y += addText(slide, x, y, w, [P([run(f.index === null ? "\u2013" : String(f.index), S.big, color, true, "h"),
+        run(" / 100", S.label, C.muted)], w, { lines: 1, lh: 1.1 })]) + 2;
+      addRect(slide, x, y, w, 5, { fill: C.line, radius: 2.5 });
+      if (f.index) { addRect(slide, x, y, Math.max(5, w * f.index / 100), 5, { fill: color, radius: 2.5 }); }
+      y += 10;
+      if (v.counts) { y += addText(slide, x, y, w, [P([run(countsText(env, f), S.tiny, C.muted)], w, { lines: v.counts })]); }
+    });
+    return y;
+  }
+
+  function factRuns(env, p, size) {
+    var C = env.C, out = [];
+    function sep() { if (out.length) { out.push(run(" \u00b7 ", size, C.muted)); } }
+    if (p.onPath) { sep(); out.push(run(T("{count} on the easiest path", { count: p.onPath }), size, C.accent, true)); }
+    if (p.observed) { sep(); out.push(run(T("{count} seen in the logs", { count: p.observed }), size, C.facilitated, true)); }
+    if (p.control.domain) { sep(); out.push(run(p.control.domain, size, C.muted)); }
+    return out;
+  }
+
+  function noPriorities(env) {
+    return env.answered ? T("No assessed control below level {level} leaves a technique facilitated.", { level: env.target })
+      : T("Priorities appear once controls are rated.");
+  }
+
+  function levelColumn(env) {
+    var S = env.S, names = (env.META.levels || []).slice(0, 11);
+    var widest = names.reduce(function (m, nm) { return Math.max(m, widthOf(nm, S.tiny, false)); }, 0);
+    return Math.ceil(Math.max(44, fitW(widest) + 4, fitW(widthOf(T("Target"), S.tiny, false)) + 4));
+  }
+
+  function prioritiesTable(env, slide, x, y, w, v, maxY, more) {
+    var C = env.C, S = env.S, list = env.result.priorities.slice(0, v.prios), level = env.target, name = env.levelName(level);
+    y += sectionHead(env, slide, x, y, w, T("What to raise first"),
+      name ? T("raise to level {level} ({name})", { level: level, name: name }) : T("raise to level {level}", { level: level }), null) + 6;
+    if (!list.length) { return y + addText(slide, x, y, w, [P([run(noPriorities(env), S.body, C.muted)], w, { lines: 3 })]); }
+    var lc = levelColumn(env), rc = Math.max(58, Math.ceil(fitW(widthOf(T("techniques"), S.tiny, false)) + 4));
+    var cols = { ctl: x + 18, now: x + w - rc - 2 * lc, target: x + w - rc - lc, rel: x + w - rc };
+    var ctlW = cols.now - cols.ctl - 10;
+    var heads = [[cols.ctl, ctlW, T("Control"), "l"], [cols.now, lc, T("Now"), "c"], [cols.target, lc, T("Target"), "c"], [cols.rel, rc, T("Relieves"), "c"]];
+    heads.forEach(function (h) { addText(slide, h[0], y, h[1], [P([run(h[2], S.tiny, C.muted)], h[1], { align: h[3], lines: 1 })]); });
+    y += r2(S.tiny * LH) + 3;
+    addLine(slide, x, y, x + w, y, { color: C.line, sw: 0.75 });
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i], pad = 4.5 + (more || 0);
+      var ctl = [P([run(p.control.id, S.body, C.ink, true), run("  " + p.control.title, S.body, C.ink)], ctlW, { lines: v.titles })];
+      if (v.facts) { var facts = factRuns(env, p, S.tiny); if (facts.length) { ctl.push(P(facts, ctlW, { lines: 1, space: 1.5 })); } }
+      var now = [P([run(fmtLevel(p.control.maturity), S.body, C.ink, true)], lc, { align: "c", lines: 1 })];
+      var tgt = [P([run(fmtLevel(p.target), S.body, C.accent, true)], lc, { align: "c", lines: 1 })];
+      var rel = [P([run(String(p.relieved.length), S.body, C.ink, true)], rc, { align: "c", lines: 1 })];
+      if (v.levels) {
+        now.push(P([run(env.levelName(p.control.maturity), S.tiny, C.muted)], lc, { align: "c", lines: 1 }));
+        tgt.push(P([run(env.levelName(p.target), S.tiny, C.muted)], lc, { align: "c", lines: 1 }));
+        rel.push(P([run(p.relieved.length === 1 ? T("technique") : T("techniques"), S.tiny, C.muted)], rc, { align: "c", lines: 1 }));
+      }
+      var rh = r2(Math.max(parasHeight(ctl), parasHeight(now), parasHeight(tgt), parasHeight(rel)) + 2 * pad);
+      if (v.clip && y + rh > maxY) { break; }
+      addText(slide, x, y + pad, 18, [P([run(String(i + 1), S.label, C.accent, true)], 18, { lines: 1 })]);
+      addText(slide, cols.ctl, y + pad, ctlW, ctl);
+      addText(slide, cols.now, y + pad, lc, now);
+      addText(slide, cols.target, y + pad, lc, tgt);
+      addText(slide, cols.rel, y + pad, rc, rel);
+      y += rh;
+      addLine(slide, x, y, x + w, y, { color: C.line, sw: 0.5 });
+    }
+    return y;
+  }
+
+  // From the fullest main slide to the sparest: the first that fits is used.
+  var MAIN_VARIANTS = [
+    { names: 2, titles: 2, facts: true, counts: 3, levels: true, prios: 5 },
+    { names: 1, titles: 2, facts: true, counts: 3, levels: true, prios: 5 },
+    { names: 0, titles: 2, facts: true, counts: 3, levels: true, prios: 5 },
+    { names: 0, titles: 1, facts: true, counts: 3, levels: true, prios: 5 },
+    { names: 0, titles: 1, facts: true, counts: 1, levels: true, prios: 5 },
+    { names: 0, titles: 1, facts: true, counts: 1, levels: false, prios: 5 },
+    { names: 0, titles: 1, facts: false, counts: 1, levels: false, prios: 5 },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 5 },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 4 },
+    { names: 0, titles: 1, facts: false, counts: 0, levels: false, prios: 3, clip: true }
+  ];
+
+  function mainBody(env, slide, b, v, spare) {
+    var y = b.y, frameworks = env.result.frameworks;
+    spare = spare || { rows: 0, section: 0, pad: 0 };
+    var lines = frameworks.reduce(function (m, f) { return Math.max(m, chainRow(env, null, f, b.x, 0, b.w, v)); }, 2);
+    var beyond = frameworks.some(function (f) { return f.blockedAt && f.stages[f.stages.length - 1].stage.shortname !== f.blockedAt; });
+    y += sectionHead(env, slide, b.x, y, b.w, T("The easiest way through"), null, legendItems(env, beyond)) + 6;
+    frameworks.forEach(function (f, i) {
+      if (i) { y += 9 + spare.rows; }
+      y += chainRow(env, slide, f, b.x, y, b.w, v, lines);
+    });
+    y += 16 + spare.section;
+    var lw = Math.round(b.w * 0.27), gap = 28;
+    var y1 = exposureColumn(env, slide, b.x, y, lw, v);
+    var y2 = prioritiesTable(env, slide, b.x + lw + gap, y, b.w - lw - gap, v, b.y + b.h, spare.pad);
+    return Math.max(y1, y2);
+  }
+
+  function mainSlide(env) {
+    var slide = newSlide("main", env.mainTitle), c = env.frame.content;
+    var top = header(env, slide, env.mainTitle, env.subtitle);
+    var b = { x: c.x, y: c.y + top, w: c.w, h: c.h - top };
+    for (var i = 0; i < MAIN_VARIANTS.length; i++) {
+      var v = MAIN_VARIANTS[i], trial = newSlide("main", env.mainTitle);
+      var bottom = mainBody(env, trial, b, v);
+      if (bottom <= b.y + b.h + 0.01 || i === MAIN_VARIANTS.length - 1) {
+        // The room left goes between the sections and into the rows, not under the table.
+        var room = b.y + b.h - bottom;
+        if (room > 6) {
+          var rows = Math.min(v.prios, env.result.priorities.length) || 1;
+          var spare = { rows: Math.min(room * 0.12, 6), section: Math.min(room * 0.3, 14) };
+          spare.pad = Math.min((room - spare.rows - spare.section) * 0.7 / (2 * rows), 4);
+          var roomy = newSlide("main", env.mainTitle);
+          if (mainBody(env, roomy, b, v, spare) <= b.y + b.h + 0.01) { trial = roomy; }
+        }
+        slide.elements = slide.elements.concat(trial.elements);
+        break;
+      }
+    }
+    return slide;
+  }
+
+  // Blocks laid out down the content box: the first variant that holds them all on one slide,
+  // else the most compact one over as many slides as needed. head() starts every slide.
+  function paginate(env, kind, title, subtitle, items, block, variants, gap, head) {
+    function open(t) {
+      var slide = newSlide(kind, t), top = header(env, slide, t, subtitle), c = env.frame.content;
+      var y = c.y + top;
+      if (head) { y += head(slide, c.x, y, c.w); }
+      return { slide: slide, y: y, bottom: c.y + c.h, x: c.x, w: c.w };
+    }
+    var page = open(title), blocks = null;
+    for (var i = 0; i < variants.length; i++) {
+      blocks = items.map(function (it, k) { return block(it, k, page.w, variants[i]); });
+      var total = blocks.reduce(function (h, bl, k) { return h + bl.h + (k ? gap : 0); }, 0);
+      if (page.y + total <= page.bottom + 0.01) { break; }
+    }
+    var slides = [], first = true, total0 = blocks.reduce(function (h, bl, k) { return h + bl.h + (k ? gap : 0); }, 0);
+    var room = page.bottom - page.y - total0;
+    if (room > 0 && blocks.length) {
+      var each = Math.min(room / blocks.length, blocks[0].roomy || 0);
+      blocks.forEach(function (bl) { bl.extra = each; bl.h += each; });
+    }
+    blocks.forEach(function (bl) {
+      if (!first && page.y + gap + bl.h > page.bottom + 0.01) {
+        slides.push(page.slide);
+        page = open(T("{title} (continued)", { title: title }));
+        first = true;
+      }
+      if (!first) { page.y += gap; }
+      bl.draw(page.slide, page.x, page.y, bl.extra || 0);
+      page.y += bl.h;
+      first = false;
+    });
+    slides.push(page.slide);
+    return slides;
+  }
+
+  function prioritySlides(env) {
+    var C = env.C, S = env.S, list = env.result.priorities.slice(0, 5);
+    var title = T("Priorities in detail");
+    var sub = T("Annex") + " \u00b7 " + T("The controls whose raise to level {level} relieves the most facilitated techniques. Techniques on the easiest path count double, those seen in the logs triple.", { level: env.target });
+    if (!list.length) {
+      var empty = newSlide("priorities", title), c = env.frame.content, top = header(env, empty, title, sub);
+      addText(empty, c.x, c.y + top, c.w, [P([run(noPriorities(env), S.body, C.muted)], c.w, { lines: 3 })]);
+      return [empty];
+    }
+    var cols = S.tiny <= 8 ? 3 : 2;
+    var variants = [{ titles: 2, rows: 1e9 }, { titles: 2, rows: 8 }, { titles: 2, rows: 6 }, { titles: 1, rows: 4 }, { titles: 1, rows: 3, compact: true }];
+    function block(p, k, w, v) {
+      var lw = Math.min(290, Math.round(w * 0.33)), gap = 20, rw = w - lw - gap, pad = 6, tx = 26, tw = lw - tx;
+      var left = [P([run(p.control.id, S.body, C.ink, true), run("  " + p.control.title, S.body, C.ink)], tw, { lines: v.titles })];
+      if (p.control.domain && !v.compact) { left.push(P([run(p.control.domain, S.tiny, C.muted)], tw, { lines: 1, space: 1 })); }
+      var now = env.levelName(p.control.maturity), to = env.levelName(p.target);
+      left.push(P([run(T("Level now: {level}", { level: fmtLevel(p.control.maturity) + (now ? " (" + now + ")" : "") }) + " \u00b7 " +
+        T("target: {level}", { level: fmtLevel(p.target) + (to ? " (" + to + ")" : "") }), S.tiny, C.ink)], tw, { lines: 2, space: 2 }));
+      var facts = [run(p.relieved.length === 1 ? T("Relieves 1 technique") : T("Relieves {count} techniques", { count: p.relieved.length }), S.tiny, C.ink, true)];
+      if (p.onPath) { facts.push(run(" \u00b7 " + T("{count} on the easiest path", { count: p.onPath }), S.tiny, C.accent, true)); }
+      if (p.observed) { facts.push(run(" \u00b7 " + T("{count} seen in the logs", { count: p.observed }), S.tiny, C.facilitated, true)); }
+      left.push(P(facts, tw, { lines: 2, space: 1 }));
+      var ids = p.relieved.slice().sort(function (a, b) {
+        var ka = (env.onPath[a] ? 0 : 2) + ((env.result.byId[a] || {}).observed ? 0 : 1), kb = (env.onPath[b] ? 0 : 2) + ((env.result.byId[b] || {}).observed ? 0 : 1);
+        return ka - kb || (a < b ? -1 : a > b ? 1 : 0);
+      });
+      var colW = (rw - (cols - 1) * 12) / cols, lh = r2(S.tiny * LH);
+      var rows = Math.min(Math.ceil(ids.length / cols), v.rows), shown = ids.length;
+      if (rows * cols < ids.length) { shown = rows * cols - 1; }
+      var leftH = parasHeight(left), h = r2(Math.max(leftH, rows * lh, S.label * LH) + 2 * pad);
+      return {
+        h: h,
+        roomy: 16,
+        draw: function (slide, x, y, extra) {
+          var bottom = y + h + extra;
+          y += extra / 2;
+          addText(slide, x, y + pad, tx, [P([run(String(k + 1), Math.max(S.title * 0.8, S.label), C.accent, true, "h")], tx, { lines: 1, lh: 1 })]);
+          addText(slide, x + tx, y + pad, tw, left);
+          ids.slice(0, shown).forEach(function (id, j) {
+            var e = env.result.byId[id], col = Math.floor(j / rows), row = j % rows;
+            var cx = x + lw + gap + col * (colW + 12), cy = y + pad + row * lh;
+            var suffix = env.onPath[id] ? [run("  " + T("easiest path"), S.tiny, C.accent, true)] : [];
+            if (e && e.observed) { suffix.push(run("  " + T("seen in the logs"), S.tiny, C.facilitated, true)); }
+            var room = colW - slack(colW) - widthOf(id + "  ", S.tiny, true) - lineWidth(suffix);
+            var nameText = e ? fitText(e.t.name, Math.max(0, room), S.tiny, false) : "";
+            addText(slide, cx, cy, colW, [P([run(id, S.tiny, C.facilitated, true), run("  " + nameText, S.tiny, C.ink)].concat(suffix), colW, { lines: 1 })]);
+          });
+          if (shown < ids.length) {
+            var j = shown, col = Math.floor(j / rows), row = j % rows;
+            addText(slide, x + lw + gap + col * (colW + 12), y + pad + row * lh, colW,
+              [P([run(T("and {count} more", { count: ids.length - shown }), S.tiny, C.muted)], colW, { lines: 1 })]);
+          }
+          addLine(slide, x, bottom, x + w, bottom, { color: C.line, sw: 0.5 });
+        }
+      };
+    }
+    return paginate(env, "priorities", title, sub, list, block, variants, 0, null);
+  }
+
+  function chainSlides(env, f) {
+    var C = env.C, S = env.S, L = env.labels, n = f.stages.length;
+    var name = f.fw.label + " " + f.fw.version;
+    var title = T("The easiest way through: {framework}", { framework: name });
+    var sub = T("Annex") + " \u00b7 " + f.fw.scope + ": " + verdictOf(env, f) + ". " +
+      T("Exposure index: {index}.", { index: f.index === null ? T("not assessed") : f.index + "/100" });
+    var blocked = -1;
+    f.stages.forEach(function (s, i) { if (s.stage.shortname === f.blockedAt) { blocked = i; } });
+    function columns(w) {
+      var num = 18, stage = Math.round(w * 0.15), tech = Math.round(w * 0.27), status = Math.max(96, Math.ceil(fitW(widthOf(L.unpreventable, S.tiny, true)) + 14));
+      return { num: 0, stage: num, tech: num + stage + 10, status: num + stage + tech + 20, ctl: num + stage + tech + status + 30, end: w, stageW: stage, techW: tech, statusW: status, ctlW: w - (num + stage + tech + status + 30) };
+    }
+    function head(slide, x, y, w) {
+      var c = columns(w), lh = r2(S.tiny * LH);
+      [[c.stage, c.stageW, T("Stage")], [c.tech, c.techW, T("Easiest technique")], [c.status, c.statusW, T("Status")], [c.ctl, c.ctlW, T("Controls involved (level)")]].forEach(function (h) {
+        addText(slide, x + h[0], y, h[1], [P([run(h[2], S.tiny, C.muted)], h[1], { lines: 1 })]);
+      });
+      addLine(slide, x, y + lh + 3, x + w, y + lh + 3, { color: C.line, sw: 0.75 });
+      return lh + 3;
+    }
+    function controlsPara(e, width, lines, ink) {
+      if (!e) { return P([run(T("No technique at this stage"), S.small, C.muted)], width, { lines: lines }); }
+      var ids = e.controls.slice();
+      if (!ids.length) {
+        return P([run(e.status === "unpreventable" ? T("MITRE lists no preventive mitigation: detection is the defense.") : T("No control of the questionnaire maps to it."), S.small, C.muted)], width, { lines: lines });
+      }
+      ids.sort(function (a, b) {
+        var ma = env.byControl[a] ? env.byControl[a].maturity : null, mb = env.byControl[b] ? env.byControl[b].maturity : null;
+        ma = ma === null || ma === undefined ? 1e9 : ma; mb = mb === null || mb === undefined ? 1e9 : mb;
+        return ma - mb || (a < b ? -1 : a > b ? 1 : 0);
+      });
+      function runsFor(k) {
+        var out = [];
+        ids.slice(0, k).forEach(function (id, j) {
+          var c = env.byControl[id];
+          if (j) { out.push(run("; ", S.small, C.muted)); }
+          out.push(run(id, S.small, ink, true));
+          out.push(run(" " + (c ? c.title : "") + " (" + fmtLevel(c ? c.maturity : null) + ")", S.small, ink));
+        });
+        if (k < ids.length) { out.push(run("; " + T("{count} more", { count: ids.length - k }), S.small, C.muted)); }
+        return out;
+      }
+      for (var k = ids.length; k >= 1; k--) {
+        var p = P(runsFor(k), width, { lines: lines });
+        if (!p.truncated) { return p; }
+      }
+      return P(runsFor(1), width, { lines: lines });
+    }
+    function block(s, i, w, v) {
+      var c = columns(w), pad = 4, beyond = blocked >= 0 && i > blocked, ink = beyond ? C.muted : C.ink;
+      var stage = [P([run(s.stage.name, S.small, ink, true)], c.stageW, { lines: v.lines })];
+      var assessed = s.counts.facilitated + s.counts.partial + s.counts.hindered;
+      var note = i === blocked ? run(T("Path blocked here"), S.tiny, C.hindered, true) : beyond ? run(T("Beyond the block"), S.tiny, C.muted)
+        : run(assessed ? T("{count} of {total} facilitated", { count: s.counts.facilitated, total: assessed }) : T("{count} techniques", { count: s.techniques.length }), S.tiny, C.muted);
+      if (v.lines > 1 || i === blocked) { stage.push(P([note], c.stageW, { lines: 1, space: 1 })); }
+      var tech = [s.step ? P([run(s.step.t.id, S.small, beyond ? C.muted : C[s.status], true), run("  " + s.step.t.name, S.small, ink)], c.techW, { lines: v.lines })
+        : P([run(T("No technique"), S.small, C.muted)], c.techW, { lines: 1 })];
+      var ctl = [controlsPara(s.step, c.ctlW, v.lines, ink)];
+      var label = L[s.status], pillW = Math.min(c.statusW, fitW(widthOf(label, S.tiny, true)) + 10), pillH = r2(S.tiny * LH + 4);
+      var h = r2(Math.max(parasHeight(stage), parasHeight(tech), parasHeight(ctl), pillH) + 2 * pad);
+      return {
+        h: h,
+        roomy: 6,
+        draw: function (slide, x, y, extra) {
+          var bottom = y + h + extra;
+          y += extra / 2;
+          addText(slide, x, y + pad, 18, [P([run(pad2(i + 1), S.tiny, C.muted)], 18, { lines: 1 })]);
+          addText(slide, x + c.stage, y + pad, c.stageW, stage);
+          addText(slide, x + c.tech, y + pad, c.techW, tech);
+          addRect(slide, x + c.status, y + pad, pillW, pillH, { fill: beyond ? C.paper : C[s.status], stroke: beyond ? C.line : null, sw: beyond ? 0.75 : 0, radius: pillH / 2 });
+          addText(slide, x + c.status, y + pad, pillW, [P([run(label, S.tiny, beyond ? C.muted : C[s.status + "_text"], true)], pillW, { align: "c", lines: 1 })], { h: pillH, anchor: "m" });
+          addText(slide, x + c.ctl, y + pad, c.ctlW, ctl);
+          addLine(slide, x, bottom, x + w, bottom, { color: i === blocked ? C.primary : C.line, sw: i === blocked ? 1.5 : 0.5 });
+        }
+      };
+    }
+    return paginate(env, "chain", title, sub, f.stages, block, [{ lines: 2 }, { lines: 1 }], 0, head);
+  }
+
+  function methodSlides(env) {
+    var C = env.C, S = env.S, L = env.labels, scale = env.scale;
+    var title = T("Method and limits");
+    var sub = T("Annex") + " \u00b7 " + T("How these results are computed, and what they do not say.");
+    var fac = Math.round(env.facBelow * 100), hin = Math.round(env.hinderedFrom * 100);
+    var blocks = [
+      [T("From controls to techniques"), T("Each control implements MITRE mitigations (ATT&CK M1032, ATLAS AML.M0020) or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it, its sub-techniques' included. With the weakest link, a technique is as hard as the weakest of its assessed mitigations.") + " " + T("Rule used here: {rule}.", { rule: env.rule })],
+      [T("Statuses"), null],
+      [T("The easiest way through"), T("At each stage of an attack, the path takes a facilitated technique first, then one no control prevents, then the least hindered; among equals, the one seen in the logs, then the most common in real attacks. The path is blocked at the first stage where even the easiest technique is hindered.")],
+      [T("Exposure index"), T("The mean of 1 - m/{scale} over the assessed techniques that controls can prevent, weighted by how common each one is in real attacks: 0 when all of them are at the top of the scale, 100 when all of them are at level 0.", { scale: scale })],
+      [T("Priorities"), T("The assessed controls below level {level} whose raise to level {level} would stop the most techniques from being facilitated. Techniques on the easiest path count double, those seen in the logs triple, those before the compromise half.", { level: env.target }) +
+        (env.state.rule === "weakest" ? " " + T("With the weakest link, a control relieves a technique only if raising it alone is enough.") : "")],
+      [T("What it does not say"), T("\u201cFacilitated\u201d is a heuristic built on MITRE's mapping of mitigations to techniques, not a probability of attack. A real attack does not go through every stage, and a detection rule mapped to a technique does not mean that the logs it needs are collected. Read these results with the people who know the systems.") + " " +
+        T("Data: {frameworks}. Threat profile: {profile}.", { frameworks: env.frameworks, profile: env.profile })]
+    ];
+    var statusText = {
+      facilitated: T("maturity below {pct}% of the scale", { pct: fac }),
+      partial: T("from {low}% to below {high}% of the scale", { low: fac, high: hin }),
+      hindered: T("from {pct}% of the scale: level {level} and above", { pct: hin, level: env.target }),
+      unpreventable: T("MITRE lists no preventive mitigation: detection is the defense"),
+      unassessed: T("none of its mitigations was rated")
+    };
+    var slide = newSlide("method", title), c = env.frame.content, top = header(env, slide, title, sub);
+    var b = { x: c.x, y: c.y + top, w: c.w, h: c.h - top }, gap = 24, colW = (b.w - 2 * gap) / 3;
+    function layout(size, cap) {
+      return blocks.map(function (bl) {
+        var head = P([run(bl[0], S.label, C.accent, true)], colW, { lines: 1 });
+        if (bl[1] !== null) { return { head: head, body: [P([run(bl[1], size, C.ink)], colW, { lines: cap, lh: 1.3 })] }; }
+        var intro = P([run(T("With a maturity m on a 0-{scale} scale, a technique is:", { scale: scale }), size, C.ink)], colW, { lines: 2, lh: 1.3 });
+        var items = STATUSES.map(function (s) { return P([run(L[s], size, C.ink, true), run(": " + statusText[s], size, C.ink)], colW - size - 6, { lines: 2, lh: 1.3, space: 3 }); });
+        return { head: head, body: [intro], items: items, size: size };
+      });
+    }
+    function heightOf(bl) {
+      var h = bl.head.lh + 4 + parasHeight(bl.body);
+      if (bl.items) { h += bl.items.reduce(function (s, p) { return s + p.space + parasHeight([p]); }, 0) + 2; }
+      return h;
+    }
+    var laid = null;
+    [[Math.max(S.tiny, 10), 0], [S.body, 0], [S.tiny, 0], [S.tiny, 9], [S.tiny, 6], [S.tiny, 4]].some(function (opt) {
+      laid = layout(opt[0], opt[1]);
+      var h1 = Math.max(heightOf(laid[0]), heightOf(laid[1]), heightOf(laid[2]));
+      var h2 = Math.max(heightOf(laid[3]), heightOf(laid[4]), heightOf(laid[5]));
+      return h1 + 20 + h2 <= b.h;
+    });
+    var row1 = Math.max(heightOf(laid[0]), heightOf(laid[1]), heightOf(laid[2]));
+    laid.forEach(function (bl, i) {
+      var x = b.x + (i % 3) * (colW + gap), y = b.y + (i < 3 ? 0 : row1 + 20);
+      addLine(slide, x, y, x + colW, y, { color: C.accent, sw: 1.25 });
+      y += 4;
+      y += addText(slide, x, y, colW, [bl.head]) + 4;
+      y += addText(slide, x, y, colW, bl.body);
+      (bl.items || []).forEach(function (p, k) {
+        y += p.space;
+        addRect(slide, x, y + (p.lh - bl.size) / 2, bl.size, bl.size, { fill: C[STATUSES[k]], radius: 1.5 });
+        y += addText(slide, x + bl.size + 6, y, colW - bl.size - 6, [Object.assign({}, p, { space: 0 })]);
+      });
+    });
+    return [slide];
+  }
+
+  function pngSize(b64) {
+    try {
+      var bytes = fromBase64(b64.slice(0, 44));
+      if (bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) { return null; }
+      var v = new DataView(bytes.buffer);
+      return { w: v.getUint32(16), h: v.getUint32(20) };
+    } catch (e) { return null; }
+  }
+
+  function finish(env, slides) {
+    var C = env.C, S = env.S, lh = r2(S.tiny * LH), logo = env.theme.logo, size = logo ? pngSize(logo.png) : null;
+    slides.forEach(function (slide, i) {
+      var number = String(i + 1);
+      if (logo && size && size.w && size.h) {
+        var bx = logo.box, k = Math.min(bx[2] / size.w, bx[3] / size.h), lw = size.w * k, lhgt = size.h * k;
+        addImage(slide, bx[0] + bx[2] - lw, bx[1] + (bx[3] - lhgt) / 2, lw, lhgt, { ref: "logo", pdfOnly: env.template });
+      }
+      if (!env.template) {
+        var f = env.frame.foot, right = (env.theme.footer ? env.theme.footer + "   " : "") + number;
+        var rw = Math.min(fitW(widthOf(right, S.tiny, false)), f.w * 0.4);
+        addLine(slide, f.x, f.y - 4, f.x + f.w, f.y - 4, { color: C.line, sw: 0.75 });
+        addText(slide, f.x + f.w - rw, f.y, rw, [P([run(right, S.tiny, C.muted)], rw, { align: "r", lines: 1 })]);
+        addText(slide, f.x, f.y, f.w - rw - 12, [P([run(env.source, S.tiny, C.muted)], f.w - rw - 12, { lines: 1 })]);
+        addText(slide, f.x, f.y + lh, f.w, [P([run(env.caveat, S.tiny, C.muted)], f.w, { lines: 1 })]);
+        return;
+      }
+      var nt = env.frame.notes;
+      addText(slide, nt.x, nt.y, nt.w, [P([run(env.source, S.tiny, C.muted)], nt.w, { lines: 1 })]);
+      addText(slide, nt.x, nt.y + lh, nt.w, [P([run(env.caveat, S.tiny, C.muted)], nt.w, { lines: 1 })]);
+      var pf = env.frame.pdfFoot;
+      if (pf) {
+        var nw = fitW(widthOf(number, S.tiny, false));
+        addText(slide, pf.x + pf.w - nw, pf.y, nw, [P([run(number, S.tiny, C.muted)], nw, { align: "r", lines: 1 })], { pdfOnly: true });
+        if (env.theme.footer) {
+          addText(slide, pf.x, pf.y, pf.w - nw - 12, [P([run(env.theme.footer, S.tiny, C.muted)], pf.w - nw - 12, { lines: 1 })], { pdfOnly: true });
+        }
+      }
+    });
+  }
+
+  var ANNEXES = ["priorities", "chains", "method"];
+
+  // The document model: slides of absolutely positioned primitives, in points on a
+  // 960 x 540 page. Plain JSON, the same for the same input; the deck and the PDF draw it.
+  function buildModel(ctx) {
+    currentT = typeof ctx.T === "function" ? ctx.T : null;
+    try {
+      var env = makeEnv(ctx), o = env.options, wanted = Array.isArray(o.annexes) ? o.annexes : [];
+      var slides = [mainSlide(env)];
+      ANNEXES.forEach(function (a) {
+        if (wanted.indexOf(a) < 0) { return; }
+        if (a === "priorities") { slides = slides.concat(prioritySlides(env)); }
+        if (a === "chains") { env.result.frameworks.forEach(function (f) { slides = slides.concat(chainSlides(env, f)); }); }
+        if (a === "method") { slides = slides.concat(methodSlides(env)); }
+      });
+      finish(env, slides);
+      var client = cleanText(o.client || "").trim(), title = cleanText(o.title || "").trim();
+      return {
+        format: "vigie-report", version: 1, width: W, height: H, template: env.template, paper: env.C.paper,
+        fonts: { heading: env.theme.fonts.heading, body: env.theme.fonts.body },
+        meta: {
+          title: title || (client ? client + " \u00b7 " : "") + env.qTitle,
+          subject: T("Maturity assessment"),
+          author: cleanText(o.author || "").trim(),
+          creator: "Vigie" + (env.version ? " " + env.version : ""),
+          date: /^\d{4}-\d{2}-\d{2}$/.test(o.date || "") ? o.date : ""
+        },
+        slides: slides
+      };
+    } finally {
+      currentT = null;
+    }
+  }
+
+  // ------------------------------------------------------------------ bytes, zip
+
+  function fromBase64(text) {
+    var bin = atob(String(text).replace(/\s+/g, "")), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
+  function utf8(text) { return new TextEncoder().encode(text); }
+  function latin1(text) {
+    var out = new Uint8Array(text.length);
+    for (var i = 0; i < text.length; i++) { out[i] = text.charCodeAt(i) & 255; }
+    return out;
+  }
+  function concat(chunks) {
+    var size = chunks.reduce(function (s, c) { return s + c.length; }, 0), out = new Uint8Array(size), at = 0;
+    chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+    return out;
+  }
+
+  var CRC_TABLE = (function () {
+    var table = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) { c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; }
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+  function crc32(bytes) {
+    var c = 0xffffffff;
+    for (var i = 0; i < bytes.length; i++) { c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // Compress with the browser's own streams ("deflate-raw" for zip, "deflate" for PDF);
+  // null when this browser cannot, and the caller stores the bytes as they are.
+  function compress(bytes, format) {
+    if (typeof CompressionStream === "undefined") { return Promise.resolve(null); }
+    try {
+      var stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream(format));
+      return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); }, function () { return null; });
+    } catch (e) { return Promise.resolve(null); }
+  }
+  // Inflate, refusing to produce more than limit bytes (a zip bomb lies about its sizes).
+  function inflate(bytes, format, limit) {
+    if (typeof DecompressionStream === "undefined") { return Promise.reject(new Error(T("this browser cannot read compressed files"))); }
+    var reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader(), chunks = [], size = 0;
+    function pump() {
+      return reader.read().then(function (r) {
+        if (r.done) { return concat(chunks); }
+        size += r.value.length;
+        if (size > limit) { reader.cancel(); throw new Error(T("a compressed part is larger than it says")); }
+        chunks.push(r.value);
+        return pump();
+      });
+    }
+    return pump();
+  }
+
+  // A zip archive of {name, data} entries, deflated when the browser can, at a fixed date so
+  // that the same document gives the same bytes.
+  function zip(entries) {
+    return Promise.all(entries.map(function (e) { return compress(e.data, "deflate-raw"); })).then(function (packed) {
+      var locals = [], central = [], offset = 0;
+      entries.forEach(function (e, i) {
+        var name = utf8(e.name), data = packed[i] && packed[i].length < e.data.length ? packed[i] : e.data;
+        var method = data === e.data ? 0 : 8, crc = crc32(e.data);
+        var head = new Uint8Array(30 + name.length), v = new DataView(head.buffer);
+        v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(6, 0x0800, true); v.setUint16(8, method, true);
+        v.setUint16(10, 0, true); v.setUint16(12, 33, true); v.setUint32(14, crc, true);
+        v.setUint32(18, data.length, true); v.setUint32(22, e.data.length, true); v.setUint16(26, name.length, true);
+        head.set(name, 30);
+        var dir = new Uint8Array(46 + name.length), d = new DataView(dir.buffer);
+        d.setUint32(0, 0x02014b50, true); d.setUint16(4, 20, true); d.setUint16(6, 20, true); d.setUint16(8, 0x0800, true);
+        d.setUint16(10, method, true); d.setUint16(12, 0, true); d.setUint16(14, 33, true); d.setUint32(16, crc, true);
+        d.setUint32(20, data.length, true); d.setUint32(24, e.data.length, true); d.setUint16(28, name.length, true);
+        d.setUint32(42, offset, true);
+        dir.set(name, 46);
+        locals.push(head, data); central.push(dir);
+        offset += head.length + data.length;
+      });
+      var size = central.reduce(function (s, c) { return s + c.length; }, 0);
+      var end = new Uint8Array(22), ev = new DataView(end.buffer);
+      ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, size, true); ev.setUint32(16, offset, true);
+      return concat(locals.concat(central, [end]));
+    });
+  }
+
+  var MAX_ENTRIES = 5000, MAX_UNZIPPED = 300 * 1024 * 1024;
+
+  // The entries of a zip archive, by name; stored or deflated entries only, sizes capped.
+  function unzip(bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), eocd = -1, dec = new TextDecoder();
+    for (var i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) { return Promise.reject(new Error(T("the PowerPoint template is not a .pptx file"))); }
+    var count = view.getUint16(eocd + 10, true), p = view.getUint32(eocd + 16, true), jobs = [], total = 0;
+    if (count > MAX_ENTRIES) { return Promise.reject(new Error(T("the PowerPoint template has too many parts"))); }
+    try {
+      for (var n = 0; n < count; n++) {
+        if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) { throw new Error(T("the PowerPoint template is damaged")); }
+        var flags = view.getUint16(p + 8, true), method = view.getUint16(p + 10, true);
+        var csize = view.getUint32(p + 20, true), usize = view.getUint32(p + 24, true);
+        var nameLen = view.getUint16(p + 28, true), extra = view.getUint16(p + 30, true), comment = view.getUint16(p + 32, true);
+        var local = view.getUint32(p + 42, true), name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+        p += 46 + nameLen + extra + comment;
+        if (flags & 1) { throw new Error(T("the PowerPoint template is encrypted")); }
+        if (method !== 0 && method !== 8) { throw new Error(T("the PowerPoint template uses an unknown compression")); }
+        total += usize;
+        if (total > MAX_UNZIPPED || csize === 0xffffffff) { throw new Error(T("the PowerPoint template is too large")); }
+        if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) { throw new Error(T("the PowerPoint template is damaged")); }
+        var start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+        if (start + csize > bytes.length) { throw new Error(T("the PowerPoint template is damaged")); }
+        var data = bytes.subarray(start, start + csize);
+        if (/\/$/.test(name)) { continue; }
+        jobs.push({ name: name, job: method === 0 ? Promise.resolve(data.slice()) : inflate(data, "deflate-raw", usize) });
+      }
+    } catch (err) { return Promise.reject(err); }
+    return Promise.all(jobs.map(function (j) { return j.job; })).then(function (datas) {
+      var files = {};
+      jobs.forEach(function (j, k) { files[j.name] = datas[k]; });
+      return files;
+    });
+  }
+
+  // ------------------------------------------------------------------ PowerPoint
+
+  var XML_HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+  var NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  var NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  var NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  var NS = "xmlns:a=\"" + NS_A + "\" xmlns:r=\"" + NS_R + "\" xmlns:p=\"" + NS_P + "\"";
+  var NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
+  var REL = NS_R + "/";
+  var CT = "application/vnd.openxmlformats-officedocument.presentationml.";
+
+  function esc(text) {
+    return cleanText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function unesc(text) {
+    return String(text).replace(/&(lt|gt|quot|apos|amp|#x[0-9a-fA-F]+|#\d+);/g, function (m, k) {
+      if (k === "lt") { return "<"; } if (k === "gt") { return ">"; } if (k === "quot") { return "\""; } if (k === "apos") { return "'"; }
+      if (k === "amp") { return "&"; }
+      var code = k.charAt(1) === "x" ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+    });
+  }
+  function attr(tag, name) {
+    var m = new RegExp("\\s" + name.replace(/[.:]/g, "\\$&") + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").exec(tag);
+    return m ? unesc(m[1] !== undefined ? m[1] : m[2]) : null;
+  }
+  function hex(color) { return String(color || "#000000").slice(1).toUpperCase(); }
+  function solid(color) { return "<a:solidFill><a:srgbClr val=\"" + hex(color) + "\"/></a:solidFill>"; }
+  function lnXml(color, width) {
+    if (!color || !width) { return "<a:ln><a:noFill/></a:ln>"; }
+    return "<a:ln w=\"" + Math.round(width * EMU) + "\">" + solid(color) + "</a:ln>";
+  }
+
+  // The writer's view of the page: a scale and an offset (for a template of another size) and
+  // the fonts of the runs (the template's theme fonts, or the theme's own).
+  function emu(v) { return Math.round(v * EMU); }
+  function xfrm(o, x, y, w, h, flipH, flipV) {
+    var t = o.tf;
+    return "<a:xfrm" + (flipH ? " flipH=\"1\"" : "") + (flipV ? " flipV=\"1\"" : "") + "><a:off x=\"" + emu(t.ox + x * t.s) + "\" y=\"" + emu(t.oy + y * t.s) +
+      "\"/><a:ext cx=\"" + Math.max(0, emu(w * t.s)) + "\" cy=\"" + Math.max(0, emu(h * t.s)) + "\"/></a:xfrm>";
+  }
+  function rPr(seg, o) {
+    var face = seg.font === "h" ? o.fonts.h : o.fonts.b, size = Math.max(100, Math.round(seg.size * 100 * o.tf.s));
+    var cs = face.charAt(0) === "+" ? face.replace(/-lt$/, "-cs") : face, ea = face.charAt(0) === "+" ? face.replace(/-lt$/, "-ea") : face;
+    return "<a:rPr lang=\"en-US\" sz=\"" + size + "\" b=\"" + (seg.bold ? 1 : 0) + "\" dirty=\"0\">" + solid(seg.color) +
+      "<a:latin typeface=\"" + esc(face) + "\"/><a:ea typeface=\"" + esc(ea) + "\"/><a:cs typeface=\"" + esc(cs) + "\"/></a:rPr>";
+  }
+  function txBody(el, o) {
+    var anchor = { t: "t", m: "ctr", b: "b" }[el.anchor] || "t", s = o.tf.s;
+    var out = "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" rtlCol=\"0\" anchor=\"" + anchor + "\"><a:noAutofit/></a:bodyPr><a:lstStyle/>";
+    if (!el.paras.length) { return out + "<a:p><a:endParaRPr lang=\"en-US\" dirty=\"0\"/></a:p></p:txBody>"; }
+    el.paras.forEach(function (p, i) {
+      out += "<a:p><a:pPr algn=\"" + ({ l: "l", c: "ctr", r: "r" }[p.align] || "l") + "\"><a:lnSpc><a:spcPts val=\"" + Math.round(p.lh * 100 * s) +
+        "\"/></a:lnSpc><a:spcBef><a:spcPts val=\"" + (i ? Math.round(p.space * 100 * s) : 0) + "\"/></a:spcBef><a:buNone/></a:pPr>";
+      var lastSeg = null;
+      p.lines.forEach(function (line, li) {
+        if (li && line.length) { out += "<a:br>" + rPr(line[0], o) + "</a:br>"; }
+        line.forEach(function (seg) { out += "<a:r>" + rPr(seg, o) + "<a:t>" + esc(seg.t) + "</a:t></a:r>"; lastSeg = seg; });
+      });
+      out += "<a:endParaRPr lang=\"en-US\" sz=\"" + Math.max(100, Math.round((lastSeg ? lastSeg.size : 10) * 100 * s)) + "\" dirty=\"0\"/></a:p>";
+    });
+    return out + "</p:txBody>";
+  }
+  function plainTitle(el) {
+    return el.paras.map(function (p) { return p.lines.map(function (l) { return l.map(function (s) { return s.t; }).join(""); }).join(" "); }).join(" ");
+  }
+
+  function slideXml(slide, o) {
+    var id = 1, shapes = [];
+    slide.elements.forEach(function (el) {
+      if (el.pdfOnly) { return; }
+      id += 1;
+      var nm = function (kind) { return "<p:cNvPr id=\"" + id + "\" name=\"" + kind + " " + (id - 1) + "\"/>"; };
+      if (el.role === "title" && o.title === "placeholder") {
+        var fit = fitTemplateTitle(slide.title || plainTitle(el), o.titleFit, el);
+        shapes.push("<p:sp><p:nvSpPr>" + nm("Title") + "<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"" + o.titleType +
+          "\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"" +
+          (fit.size ? " sz=\"" + Math.round(fit.size * 100) + "\"" : "") + " dirty=\"0\"/><a:t>" + esc(fit.text) + "</a:t></a:r></a:p></p:txBody></p:sp>");
+        return;
+      }
+      if (el.type === "text") {
+        var asTitle = el.role === "title" && o.title === "explicit";
+        shapes.push("<p:sp><p:nvSpPr>" + nm(asTitle ? "Title" : "Text") + (asTitle ? "<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr>"
+          : "<p:cNvSpPr txBox=\"1\"/><p:nvPr/>") + "</p:nvSpPr><p:spPr>" + xfrm(o, el.x, el.y, el.w, el.h) +
+          "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>" + txBody(el, o) + "</p:sp>");
+      } else if (el.type === "rect") {
+        var geom = el.radius > 0 ? "<a:prstGeom prst=\"roundRect\"><a:avLst><a:gd name=\"adj\" fmla=\"val " +
+          Math.min(50000, Math.round(el.radius / Math.max(0.01, Math.min(el.w, el.h)) * 100000)) + "\"/></a:avLst></a:prstGeom>" : "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>";
+        shapes.push("<p:sp><p:nvSpPr>" + nm("Rectangle") + "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>" + xfrm(o, el.x, el.y, el.w, el.h) + geom +
+          (el.fill ? solid(el.fill) : "<a:noFill/>") + lnXml(el.stroke, el.sw) + "</p:spPr></p:sp>");
+      } else if (el.type === "chevron") {
+        var adj = Math.round(el.depth / Math.max(0.01, Math.min(el.w, el.h)) * 100000);
+        shapes.push("<p:sp><p:nvSpPr>" + nm("Stage") + "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>" + xfrm(o, el.x, el.y, el.w, el.h) +
+          "<a:prstGeom prst=\"" + (el.notch ? "chevron" : "homePlate") + "\"><a:avLst><a:gd name=\"adj\" fmla=\"val " + adj + "\"/></a:avLst></a:prstGeom>" +
+          (el.fill ? solid(el.fill) : "<a:noFill/>") + lnXml(el.stroke, el.sw) + "</p:spPr></p:sp>");
+      } else if (el.type === "line") {
+        var x = Math.min(el.x1, el.x2), y = Math.min(el.y1, el.y2);
+        shapes.push("<p:cxnSp><p:nvCxnSpPr>" + nm("Line") + "<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>" +
+          xfrm(o, x, y, Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1), el.x2 < el.x1, el.y2 < el.y1) +
+          "<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom>" + lnXml(el.color, el.sw) + "</p:spPr></p:cxnSp>");
+      } else if (el.type === "image" && o.images[el.ref]) {
+        shapes.push("<p:pic><p:nvPicPr><p:cNvPr id=\"" + id + "\" name=\"Logo " + (id - 1) + "\" descr=\"" + esc(T("Logo")) + "\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>" +
+          "<p:blipFill><a:blip r:embed=\"" + o.images[el.ref] + "\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>" + xfrm(o, el.x, el.y, el.w, el.h) +
+          "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>");
+      } else {
+        id -= 1;
+      }
+    });
+    return XML_HEAD + "<p:sld " + NS + "><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
+      "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>" +
+      shapes.join("") + "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+  }
+
+  // The title placeholder of a template: its box and the size and weight of its text, from the
+  // layout, else the master, else the master's title style.
+  function titleStyleOf(layoutXml, masterXml) {
+    function sp(xml) {
+      return (String(xml || "").match(/<p:sp\b[\s\S]*?<\/p:sp>/g) || []).filter(function (s) { return /<p:ph\b[^>]*\btype="(title|ctrTitle)"/.test(s); })[0] || "";
+    }
+    var lsp = sp(layoutXml), msp = sp(masterXml), style = (/<p:titleStyle>[\s\S]*?<\/p:titleStyle>/.exec(masterXml || "") || [""])[0];
+    function box(s) { var m = /<a:off x="(-?\d+)" y="(-?\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"/.exec(s); return m ? [m[1], m[2], m[3], m[4]].map(function (v) { return Number(v) / EMU; }) : null; }
+    function rpr(s) { var m = /<a:lvl1pPr\b[^>]*>[\s\S]*?<a:defRPr\b([^>]*)>/.exec(s); return m ? m[1] : ""; }
+    var size = null, bold = null;
+    [rpr(lsp), rpr(msp), rpr(style)].forEach(function (a) {
+      var sz = /\bsz="(\d+)"/.exec(a), b = /\bb="(1|true)"/.exec(a);
+      if (size === null && sz) { size = Number(sz[1]) / 100; }
+      if (bold === null && /\bb="/.test(a)) { bold = !!b; }
+    });
+    return { box: box(lsp) || box(msp), size: size || 44, bold: !!bold };
+  }
+  // A title kept in the template's style when it fits its placeholder, else stepped down, else cut.
+  function fitTemplateTitle(title, style, el) {
+    if (!style || !style.box) { return { size: null, text: title }; }
+    var w = style.box[2] - 14.4, h = style.box[3] - 7.2;
+    function lines(size) { return wrapRuns([run(title, size, "#000000", style.bold)], w - slack(w), 0).lines.length; }
+    for (var size = style.size; size >= 12; size -= size > 24 ? 2 : 1) {
+      var n = lines(size);
+      if (n * size * 1.2 <= h || (n === 1 && size * 1.2 <= h + size * 0.2)) { return { size: size === style.size ? null : size, text: title }; }
+    }
+    var keep = Math.max(1, Math.floor(h / (12 * 1.2)));
+    var cutTo = wrapRuns([run(title, 12, "#000000", style.bold)], w - slack(w), keep).lines.map(function (l) { return l.map(function (s) { return s.t; }).join(""); }).join(" ");
+    return { size: 12, text: cutTo };
+  }
+
+  function relsXml(rels) {
+    return XML_HEAD + "<Relationships xmlns=\"" + NS_REL + "\">" + rels.map(function (r) {
+      return r.raw || "<Relationship Id=\"" + r.id + "\" Type=\"" + r.type + "\" Target=\"" + esc(r.target) + "\"" + (r.external ? " TargetMode=\"External\"" : "") + "/>";
+    }).join("") + "</Relationships>";
+  }
+  function parseRels(xml) {
+    return (String(xml || "").match(/<Relationship\b[^>]*>/g) || []).map(function (tag) {
+      return { id: attr(tag, "Id"), type: attr(tag, "Type") || "", target: attr(tag, "Target") || "", external: /^external$/i.test(attr(tag, "TargetMode") || ""), raw: tag.replace(/\s*\/?>$/, "/>") };
+    });
+  }
+
+  function coreXml(meta) {
+    var when = meta.date ? meta.date + "T00:00:00Z" : "";
+    return XML_HEAD + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
+      "xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">" +
+      "<dc:title>" + esc(meta.title) + "</dc:title><dc:subject>" + esc(meta.subject) + "</dc:subject><dc:creator>" + esc(meta.author || "Vigie") + "</dc:creator>" +
+      "<cp:lastModifiedBy>" + esc(meta.author || "Vigie") + "</cp:lastModifiedBy>" +
+      (when ? "<dcterms:created xsi:type=\"dcterms:W3CDTF\">" + when + "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">" + when + "</dcterms:modified>" : "") +
+      "</cp:coreProperties>";
+  }
+  function appXml(count) {
+    return XML_HEAD + "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">" +
+      "<Application>Vigie</Application><PresentationFormat>" + esc(T("Widescreen")) + "</PresentationFormat><Slides>" + count + "</Slides></Properties>";
+  }
+
+  function themeXml(theme) {
+    var c = theme.colors, f = theme.fonts;
+    function font(tag, face) { return "<a:" + tag + "><a:latin typeface=\"" + esc(face) + "\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:" + tag + ">"; }
+    function clr(tag, color) { return "<a:" + tag + "><a:srgbClr val=\"" + hex(color) + "\"/></a:" + tag + ">"; }
+    var fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>";
+    var line = "<a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>";
+    return XML_HEAD + "<a:theme xmlns:a=\"" + NS_A + "\" name=\"" + esc(theme.name) + "\"><a:themeElements><a:clrScheme name=\"" + esc(theme.name) + "\">" +
+      clr("dk1", c.ink) + clr("lt1", c.paper) + clr("dk2", c.primary) + clr("lt2", c.line) + clr("accent1", c.accent) + clr("accent2", c.facilitated) +
+      clr("accent3", c.unpreventable) + clr("accent4", c.partial) + clr("accent5", c.hindered) + clr("accent6", c.unassessed) +
+      clr("hlink", c.accent) + clr("folHlink", c.muted) + "</a:clrScheme><a:fontScheme name=\"" + esc(theme.name) + "\">" +
+      font("majorFont", f.heading) + font("minorFont", f.body) + "</a:fontScheme><a:fmtScheme name=\"" + esc(theme.name) + "\">" +
+      "<a:fillStyleLst>" + fill + fill + fill + "</a:fillStyleLst><a:lnStyleLst>" + line + line + line + "</a:lnStyleLst>" +
+      "<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>" +
+      "<a:bgFillStyleLst>" + fill + fill + fill + "</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";
+  }
+
+  function masterXml(theme) {
+    var c = theme.colors, tb = theme.pptx.title_box, o = { tf: { s: 1, ox: 0, oy: 0 } };
+    function level(size, bold, color, face) {
+      return "<a:lvl1pPr algn=\"l\"><a:defRPr sz=\"" + size + "\" b=\"" + bold + "\">" + solid(color) + "<a:latin typeface=\"" + face + "\"/><a:ea typeface=\"" +
+        face.replace(/-lt$/, "-ea") + "\"/><a:cs typeface=\"" + face.replace(/-lt$/, "-cs") + "\"/></a:defRPr></a:lvl1pPr>";
+    }
+    return XML_HEAD + "<p:sldMaster " + NS + "><p:cSld><p:bg><p:bgPr>" + solid(c.paper) + "<a:effectLst/></p:bgPr></p:bg><p:spTree>" +
+      "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>" +
+      "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title Placeholder 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>" +
+      "<p:spPr>" + xfrm(o, tb[0], tb[1], tb[2], tb[3]) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
+      "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" anchor=\"t\"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>" +
+      esc(T("Title")) + "</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>" +
+      "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>" +
+      "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle>" + level(2000, 1, c.primary, "+mj-lt") +
+      "</p:titleStyle><p:bodyStyle>" + level(1400, 0, c.ink, "+mn-lt") + "</p:bodyStyle><p:otherStyle>" + level(1200, 0, c.ink, "+mn-lt") + "</p:otherStyle></p:txStyles></p:sldMaster>";
+  }
+
+  function layoutXml() {
+    return XML_HEAD + "<p:sldLayout " + NS + " type=\"titleOnly\" preserve=\"1\"><p:cSld name=\"Title Only\"><p:spTree>" +
+      "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>" +
+      "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr/>" +
+      "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>" + esc(T("Title")) + "</a:t></a:r></a:p></p:txBody></p:sp>" +
+      "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>";
+  }
+
+  function slideFiles(model, o, layoutTarget, first) {
+    return model.slides.map(function (slide, i) {
+      var rels = [{ id: "rId1", type: REL + "slideLayout", target: layoutTarget }];
+      if (o.logoTarget && slide.elements.some(function (e) { return e.type === "image" && !e.pdfOnly; })) {
+        rels.push({ id: "rId2", type: REL + "image", target: o.logoTarget });
+      }
+      return { name: "ppt/slides/slide" + (first + i) + ".xml", xml: slideXml(slide, o), rels: relsXml(rels) };
+    });
+  }
+
+  function plainPptx(model, theme) {
+    var images = {}, logo = null;
+    if (theme.logo && model.slides.some(function (s) { return s.elements.some(function (e) { return e.type === "image"; }); })) {
+      try { logo = fromBase64(theme.logo.png); images.logo = "rId2"; } catch (e) { logo = null; }
+    }
+    var o = { tf: { s: 1, ox: 0, oy: 0 }, fonts: { h: theme.fonts.heading, b: theme.fonts.body }, title: "explicit", titleType: "title", images: images, logoTarget: logo ? "../media/logo.png" : null };
+    var slides = slideFiles(model, o, "../slideLayouts/slideLayout1.xml", 1);
+    var files = [], n = slides.length;
+    var types = "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+      (logo ? "<Default Extension=\"png\" ContentType=\"image/png\"/>" : "") +
+      "<Override PartName=\"/ppt/presentation.xml\" ContentType=\"" + CT + "presentation.main+xml\"/>" +
+      "<Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"" + CT + "slideMaster+xml\"/>" +
+      "<Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"" + CT + "slideLayout+xml\"/>" +
+      slides.map(function (s) { return "<Override PartName=\"/" + s.name + "\" ContentType=\"" + CT + "slide+xml\"/>"; }).join("") +
+      "<Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>" +
+      "<Override PartName=\"/ppt/presProps.xml\" ContentType=\"" + CT + "presProps+xml\"/>" +
+      "<Override PartName=\"/ppt/viewProps.xml\" ContentType=\"" + CT + "viewProps+xml\"/>" +
+      "<Override PartName=\"/ppt/tableStyles.xml\" ContentType=\"" + CT + "tableStyles+xml\"/>" +
+      "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>" +
+      "<Override PartName=\"/docProps/app.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/>";
+    function add(name, text) { files.push({ name: name, data: typeof text === "string" ? utf8(text) : text }); }
+    add("[Content_Types].xml", XML_HEAD + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + types + "</Types>");
+    add("_rels/.rels", relsXml([
+      { id: "rId1", type: REL + "officeDocument", target: "ppt/presentation.xml" },
+      { id: "rId2", type: "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", target: "docProps/core.xml" },
+      { id: "rId3", type: REL + "extended-properties", target: "docProps/app.xml" }
+    ]));
+    add("docProps/core.xml", coreXml(model.meta));
+    add("docProps/app.xml", appXml(n));
+    var presRels = [{ id: "rId1", type: REL + "slideMaster", target: "slideMasters/slideMaster1.xml" }, { id: "rId2", type: REL + "theme", target: "theme/theme1.xml" },
+      { id: "rId3", type: REL + "presProps", target: "presProps.xml" }, { id: "rId4", type: REL + "viewProps", target: "viewProps.xml" },
+      { id: "rId5", type: REL + "tableStyles", target: "tableStyles.xml" }];
+    var ids = slides.map(function (s, i) { presRels.push({ id: "rId" + (6 + i), type: REL + "slide", target: "slides/slide" + (i + 1) + ".xml" }); return "<p:sldId id=\"" + (256 + i) + "\" r:id=\"rId" + (6 + i) + "\"/>"; });
+    add("ppt/presentation.xml", XML_HEAD + "<p:presentation " + NS + " saveSubsetFonts=\"1\"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>" +
+      "<p:sldIdLst>" + ids.join("") + "</p:sldIdLst><p:sldSz cx=\"" + W * EMU + "\" cy=\"" + H * EMU + "\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>");
+    add("ppt/_rels/presentation.xml.rels", relsXml(presRels));
+    add("ppt/presProps.xml", XML_HEAD + "<p:presentationPr " + NS + "/>");
+    add("ppt/viewProps.xml", XML_HEAD + "<p:viewPr " + NS + "/>");
+    add("ppt/tableStyles.xml", XML_HEAD + "<a:tblStyleLst xmlns:a=\"" + NS_A + "\" def=\"{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}\"/>");
+    add("ppt/theme/theme1.xml", themeXml(theme));
+    add("ppt/slideMasters/slideMaster1.xml", masterXml(theme));
+    add("ppt/slideMasters/_rels/slideMaster1.xml.rels", relsXml([{ id: "rId1", type: REL + "slideLayout", target: "../slideLayouts/slideLayout1.xml" }, { id: "rId2", type: REL + "theme", target: "../theme/theme1.xml" }]));
+    add("ppt/slideLayouts/slideLayout1.xml", layoutXml());
+    add("ppt/slideLayouts/_rels/slideLayout1.xml.rels", relsXml([{ id: "rId1", type: REL + "slideMaster", target: "../slideMasters/slideMaster1.xml" }]));
+    slides.forEach(function (s, i) { add(s.name, s.xml); add("ppt/slides/_rels/slide" + (i + 1) + ".xml.rels", s.rels); });
+    if (logo) { add("ppt/media/logo.png", logo); }
+    return zip(files);
+  }
+
+  function relsPath(part) { var i = part.lastIndexOf("/"); return part.slice(0, i + 1) + "_rels/" + part.slice(i + 1) + ".rels"; }
+  function resolvePart(base, target) {
+    var t = target;
+    try { t = decodeURIComponent(target); } catch (e) { t = target; }
+    if (t.charAt(0) === "/") { return t.slice(1); }
+    var parts = base.split("/");
+    parts.pop();
+    t.split("/").forEach(function (seg) { if (seg === "..") { parts.pop(); } else if (seg !== "." && seg !== "") { parts.push(seg); } });
+    return parts.join("/");
+  }
+  function cut(xml, tag) {
+    return xml.replace(new RegExp("<p:" + tag + "\\b[^>]*/>|<p:" + tag + "\\b[^>]*>[\\s\\S]*?</p:" + tag + ">", "g"), "");
+  }
+
+  // The deck on a template: its masters, layouts and theme are kept, its own slides (and what
+  // only they used: notes, comments, pictures) removed, ours added on the layout the theme names.
+  function templatePptx(model, theme) {
+    return unzip(fromBase64(theme.pptx.template)).then(function (files) {
+      var dec = new TextDecoder(), lower = {}, order = Object.keys(files), changed = {};
+      order.forEach(function (k) { lower[k.toLowerCase()] = k; });
+      function real(name) { return lower[String(name).toLowerCase()] || null; }
+      function read(name) { var k = real(name); return k === null ? null : k in changed ? changed[k] : dec.decode(files[k]); }
+      function fail() { throw new Error(T("the PowerPoint template is not a presentation")); }
+      var types = read("[Content_Types].xml"), rootRels = parseRels(read("_rels/.rels"));
+      var mainRel = rootRels.filter(function (r) { return /\/officeDocument$/.test(r.type); })[0];
+      var presPath = types && mainRel ? real(resolvePart("", mainRel.target)) : null;
+      if (!presPath) { fail(); }
+      var pres = read(presPath), presRelsPath = real(relsPath(presPath)) || relsPath(presPath), presRels = parseRels(read(presRelsPath));
+      function byId(rels, id) { return rels.filter(function (r) { return r.id === id; })[0]; }
+      var masterTag = /<p:sldMasterId\b[^>]*>/.exec(pres), masterRel = masterTag && byId(presRels, attr(masterTag[0], "r:id"));
+      var masterPath = masterRel && real(resolvePart(presPath, masterRel.target));
+      if (!masterPath) { throw new Error(T("the PowerPoint template has no slide master")); }
+      var master = read(masterPath), masterRels = parseRels(read(relsPath(masterPath))), layouts = [];
+      (master.match(/<p:sldLayoutId\b[^>]*>/g) || []).forEach(function (tag) {
+        var rel = byId(masterRels, attr(tag, "r:id")), path = rel && real(resolvePart(masterPath, rel.target));
+        if (!path) { return; }
+        var xml = read(path), cs = /<p:cSld\b[^>]*>/.exec(xml);
+        layouts.push({ path: path, name: cs ? attr(cs[0], "name") || "" : "", title: /<p:ph\b[^>]*\btype="title"/.test(xml) ? "title" : /<p:ph\b[^>]*\btype="ctrTitle"/.test(xml) ? "ctrTitle" : null });
+      });
+      if (!layouts.length) { throw new Error(T("the PowerPoint template has no slide layout")); }
+      var want = String(theme.pptx.layout || "").trim().toLowerCase();
+      var layout = layouts.filter(function (l) { return want && l.name.trim().toLowerCase() === want; })[0] ||
+        layouts.filter(function (l) { return l.title === "title"; })[0] || layouts.filter(function (l) { return l.title; })[0] || layouts[0];
+      var size = /<p:sldSz\b[^>]*>/.exec(pres), cx = size ? Number(attr(size[0], "cx")) : W * EMU, cy = size ? Number(attr(size[0], "cy")) : H * EMU;
+      if (!(cx > 0 && cy > 0)) { cx = W * EMU; cy = H * EMU; }
+      var s = Math.min(cx / (W * EMU), cy / (H * EMU));
+      var o = { tf: { s: s, ox: (cx / EMU - W * s) / 2, oy: (cy / EMU - H * s) / 2 }, fonts: { h: "+mj-lt", b: "+mn-lt" },
+        title: layout.title ? "placeholder" : "box", titleType: layout.title || "title", images: {},
+        titleFit: titleStyleOf(read(layout.path), master) };
+      // Out with the template's slides and what points at them.
+      var kept = presRels.filter(function (r) { return !/\/slide$/.test(r.type); }), used = {};
+      kept.forEach(function (r) { used[r.id] = true; });
+      var next = 1, newRels = [], sldIds = [];
+      model.slides.forEach(function (slide, i) {
+        while (used["rId" + next]) { next += 1; }
+        used["rId" + next] = true;
+        newRels.push({ id: "rId" + next, type: REL + "slide", target: "slides/slide" + (i + 1) + ".xml" });
+        sldIds.push("<p:sldId id=\"" + (256 + i) + "\" r:id=\"rId" + next + "\"/>");
+      });
+      pres = cut(cut(pres, "sldIdLst"), "custShowLst").replace(/<p:ext\b[^>]*\{521415D9-36F7-43E2-AB2F-B90AF26B5E84\}[^>]*>[\s\S]*?<\/p:ext>/g, "");
+      var list = "<p:sldIdLst>" + sldIds.join("") + "</p:sldIdLst>";
+      pres = /<p:sldSz\b/.test(pres) ? pres.replace(/<p:sldSz\b/, function (m) { return list + m; }) : pres.replace(/<p:notesSz\b/, function (m) { return list + m; });
+      changed[presPath] = pres;
+      var rootKept = rootRels.filter(function (r) { return !/\/metadata\/thumbnail$/.test(r.type); });
+      var coreRel = rootKept.filter(function (r) { return /\/metadata\/core-properties$/.test(r.type); })[0];
+      var appRel = rootKept.filter(function (r) { return /\/extended-properties$/.test(r.type); })[0];
+      var corePath = coreRel ? resolvePart("", coreRel.target) : "docProps/core.xml", appPath = appRel ? resolvePart("", appRel.target) : "docProps/app.xml";
+      if (!coreRel) { rootKept.push({ id: "rIdVigieCore", type: "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", target: corePath }); }
+      if (!appRel) { rootKept.push({ id: "rIdVigieApp", type: REL + "extended-properties", target: appPath }); }
+      // What is still reachable from the package's root, once the slides are gone.
+      var keep = {}, queue = [];
+      function visit(base, rels) {
+        rels.forEach(function (r) {
+          if (r.external) { return; }
+          var part = real(resolvePart(base, r.target));
+          if (part && !keep[part]) { keep[part] = true; queue.push(part); }
+        });
+      }
+      visit("", rootKept);
+      while (queue.length) {
+        var part = queue.shift();
+        visit(part, part === presPath ? kept : parseRels(read(relsPath(part))));
+      }
+      var out = [], names = {};
+      function add(name, data) { names[name.toLowerCase()] = true; out.push({ name: name, data: typeof data === "string" ? utf8(data) : data }); }
+      var slides = slideFiles(model, o, "../" + layout.path.replace(/^ppt\//, ""), 1);
+      var dropped = {};
+      order.forEach(function (name) {
+        if (name === "[Content_Types].xml" || name === "_rels/.rels") { return; }
+        var owner = /^(.*\/)?_rels\/([^/]+)\.rels$/.exec(name), ownerPart = owner ? (owner[1] || "") + owner[2] : null;
+        if (owner ? !(real(ownerPart) && keep[real(ownerPart)]) : !keep[name]) { dropped[name] = true; return; }
+        if (name === real(corePath) || name === real(appPath)) { return; }
+        if (name === presRelsPath) { return; }
+        add(name, name in changed ? changed[name] : files[name]);
+      });
+      add(presRelsPath, relsXml(kept.concat(newRels)));
+      add(corePath, coreXml(model.meta));
+      add(appPath, appXml(model.slides.length));
+      slides.forEach(function (sl, i) {
+        add(sl.name, sl.xml);
+        add("ppt/slides/_rels/slide" + (i + 1) + ".xml.rels", sl.rels);
+      });
+      // Content types: the template's, less the parts dropped, plus ours.
+      var defaults = (types.match(/<Default\b[^>]*>/g) || []).map(function (t) { return t.replace(/\s*\/?>$/, "/>"); });
+      var exts = {};
+      defaults.forEach(function (t) { exts[(attr(t, "Extension") || "").toLowerCase()] = true; });
+      if (!exts.rels) { defaults.push("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"); }
+      if (!exts.xml) { defaults.push("<Default Extension=\"xml\" ContentType=\"application/xml\"/>"); }
+      var overrides = (types.match(/<Override\b[^>]*>/g) || []).map(function (t) { return t.replace(/\s*\/?>$/, "/>"); }).filter(function (t) {
+        var nm = (attr(t, "PartName") || "").replace(/^\//, "").toLowerCase();
+        return names[nm] && !/^ppt\/slides\/slide\d+\.xml$/.test(nm) && nm !== corePath.toLowerCase() && nm !== appPath.toLowerCase();
+      }).map(function (t) {
+        return t.replace(/presentationml\.(template|slideshow)\.main\+xml/, "presentationml.presentation.main+xml");
+      });
+      slides.forEach(function (sl) { overrides.push("<Override PartName=\"/" + sl.name + "\" ContentType=\"" + CT + "slide+xml\"/>"); });
+      overrides.push("<Override PartName=\"/" + corePath + "\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>");
+      overrides.push("<Override PartName=\"/" + appPath + "\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/>");
+      var head = [
+        { name: "[Content_Types].xml", data: utf8(XML_HEAD + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" + defaults.join("") + overrides.join("") + "</Types>") },
+        { name: "_rels/.rels", data: utf8(relsXml(rootKept)) }
+      ];
+      return zip(head.concat(out));
+    });
+  }
+
+  function toPptx(model, rawTheme) {
+    var theme = themeOf(rawTheme);
+    try {
+      return model.template && theme.pptx.template ? templatePptx(model, theme) : plainPptx(model, theme);
+    } catch (err) { return Promise.reject(err); }
+  }
+
+  // ------------------------------------------------------------------ PNG
+
+  var MAX_PIXELS = 16 * 1024 * 1024;
+
+  // A PNG as 8-bit RGB and alpha planes (alpha null when opaque): color types 0, 2, 3, 4, 6,
+  // bit depths 1 to 16, filters 0-4, interlaced or not.
+  function decodePng(bytes) {
+    try {
+      var sig = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (bytes.length < 33 || sig.some(function (b, i) { return bytes[i] !== b; })) { throw new Error(T("the logo is not a PNG image")); }
+      var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), pos = 8, hdr = null, palette = null, trns = null, idat = [];
+      while (pos + 12 <= bytes.length) {
+        var len = view.getUint32(pos), type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+        if (pos + 12 + len > bytes.length) { throw new Error(T("the logo is a damaged PNG image")); }
+        var data = bytes.subarray(pos + 8, pos + 8 + len);
+        if (type === "IHDR") { hdr = { w: view.getUint32(pos + 8), h: view.getUint32(pos + 12), depth: bytes[pos + 16], color: bytes[pos + 17], interlace: bytes[pos + 20] }; }
+        else if (type === "PLTE") { palette = data; }
+        else if (type === "tRNS") { trns = data; }
+        else if (type === "IDAT") { idat.push(data); }
+        else if (type === "IEND") { break; }
+        pos += 12 + len;
+      }
+      var depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+      if (!hdr || !depths[hdr.color] || depths[hdr.color].indexOf(hdr.depth) < 0 || !hdr.w || !hdr.h || hdr.w * hdr.h > MAX_PIXELS ||
+          (hdr.color === 3 && !palette) || hdr.interlace > 1) {
+        throw new Error(T("the logo is a PNG image Vigie cannot read"));
+      }
+    } catch (err) { return Promise.reject(err); }
+    var channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[hdr.color], bits = channels * hdr.depth, bpp = Math.max(1, bits >> 3);
+    var passes = hdr.interlace ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]];
+    var expected = 0;
+    passes = passes.map(function (p) {
+      var pw = Math.ceil((hdr.w - p[0]) / p[2]), ph = Math.ceil((hdr.h - p[1]) / p[3]);
+      var rowBytes = Math.ceil(pw * bits / 8);
+      if (pw > 0 && ph > 0) { expected += ph * (rowBytes + 1); }
+      return { x: p[0], y: p[1], dx: p[2], dy: p[3], w: pw, h: ph, rowBytes: rowBytes };
+    });
+    return inflate(concat(idat), "deflate", expected).then(function (raw) {
+      if (raw.length < expected) { throw new Error(T("the logo is a damaged PNG image")); }
+      var rgb = new Uint8Array(hdr.w * hdr.h * 3), alpha = new Uint8Array(hdr.w * hdr.h), opaque = true, at = 0, max = (1 << hdr.depth) - 1;
+      passes.forEach(function (p) {
+        if (p.w <= 0 || p.h <= 0) { return; }
+        var prev = new Uint8Array(p.rowBytes), row = new Uint8Array(p.rowBytes);
+        for (var y = 0; y < p.h; y++) {
+          var filter = raw[at++];
+          for (var i = 0; i < p.rowBytes; i++) {
+            var a = i >= bpp ? row[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0, v = raw[at++];
+            if (filter === 1) { v += a; } else if (filter === 2) { v += b; } else if (filter === 3) { v += (a + b) >> 1; }
+            else if (filter === 4) { var pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+            else if (filter !== 0) { throw new Error(T("the logo is a damaged PNG image")); }
+            row[i] = v & 255;
+          }
+          for (var x = 0; x < p.w; x++) {
+            var sample = function (k) {
+              if (hdr.depth === 16) { return [row[(x * channels + k) * 2], (row[(x * channels + k) * 2] << 8) | row[(x * channels + k) * 2 + 1]]; }
+              if (hdr.depth === 8) { return [row[x * channels + k], row[x * channels + k]]; }
+              var bit = x * hdr.depth, s = (row[bit >> 3] >> (8 - hdr.depth - (bit & 7))) & max;
+              return [hdr.color === 3 ? s : Math.round(s * 255 / max), s];
+            };
+            var px = (p.y + y * p.dy) * hdr.w + p.x + x * p.dx, r, g, bl, al = 255;
+            if (hdr.color === 3) {
+              var idx = sample(0)[1];
+              r = palette[idx * 3] || 0; g = palette[idx * 3 + 1] || 0; bl = palette[idx * 3 + 2] || 0;
+              if (trns && idx < trns.length) { al = trns[idx]; }
+            } else if (hdr.color === 0 || hdr.color === 4) {
+              var gray = sample(0);
+              r = g = bl = gray[0];
+              if (hdr.color === 4) { al = sample(1)[0]; } else if (trns && trns.length >= 2 && gray[1] === ((trns[0] << 8) | trns[1])) { al = 0; }
+            } else {
+              var R = sample(0), G = sample(1), B = sample(2);
+              r = R[0]; g = G[0]; bl = B[0];
+              if (hdr.color === 6) { al = sample(3)[0]; }
+              else if (trns && trns.length >= 6 && R[1] === ((trns[0] << 8) | trns[1]) && G[1] === ((trns[2] << 8) | trns[3]) && B[1] === ((trns[4] << 8) | trns[5])) { al = 0; }
+            }
+            rgb[px * 3] = r; rgb[px * 3 + 1] = g; rgb[px * 3 + 2] = bl; alpha[px] = al;
+            if (al !== 255) { opaque = false; }
+          }
+          var t = prev; prev = row; row = t;
+        }
+      });
+      return { width: hdr.w, height: hdr.h, rgb: rgb, alpha: opaque ? null : alpha };
+    });
+  }
+
+  // ------------------------------------------------------------------ PDF
+
+  function num(v) { var x = Math.round(v * 1000) / 1000; return String(x === 0 ? 0 : x); }
+  function rgbOp(color, op) {
+    var h = String(color || "#000000");
+    return [1, 3, 5].map(function (i) { return num(parseInt(h.slice(i, i + 2), 16) / 255); }).join(" ") + " " + op;
+  }
+  function pdfString(codes) {
+    var out = "(";
+    codes.forEach(function (c) {
+      if (c === 40 || c === 41 || c === 92) { out += "\\" + String.fromCharCode(c); }
+      else if (c < 32 || c > 126) { out += "\\" + ("00" + c.toString(8)).slice(-3); }
+      else { out += String.fromCharCode(c); }
+    });
+    return out + ")";
+  }
+  function pdfText(text) {
+    text = cleanText(text);
+    if (/^[\x20-\x7e]*$/.test(text)) { return pdfString(Array.from(text).map(function (ch) { return ch.charCodeAt(0); })); }
+    var out = "<FEFF";
+    for (var i = 0; i < text.length; i++) { out += ("000" + text.charCodeAt(i).toString(16).toUpperCase()).slice(-4); }
+    return out + ">";
+  }
+  function roundedPath(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    var k = 0.5523 * r, p = [];
+    function m(a, b) { p.push(num(a) + " " + num(b) + " m"); }
+    function l(a, b) { p.push(num(a) + " " + num(b) + " l"); }
+    function c(a, b, cc, d, e, f) { p.push([a, b, cc, d, e, f].map(num).join(" ") + " c"); }
+    m(x + r, y); l(x + w - r, y); c(x + w - r + k, y, x + w, y + r - k, x + w, y + r); l(x + w, y + h - r);
+    c(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h); l(x + r, y + h); c(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    l(x, y + r); c(x, y + r - k, x + r - k, y, x + r, y);
+    return p.join(" ") + " h";
+  }
+  function paint(el) {
+    var ops = [];
+    if (el.fill) { ops.push(rgbOp(el.fill, "rg")); }
+    if (el.stroke && el.sw) { ops.push(rgbOp(el.stroke, "RG"), num(el.sw) + " w"); }
+    return { pre: ops.join(" "), op: el.fill && el.stroke && el.sw ? "B" : el.fill ? "f" : el.stroke && el.sw ? "S" : "n" };
+  }
+
+  // The content stream of one page: the model's coordinates, the page's origin at the bottom.
+  function pageOps(slide, model, hasLogo) {
+    var ops = [rgbOp(model.paper, "rg") + " 0 0 " + W + " " + H + " re f"];
+    slide.elements.forEach(function (el) {
+      if (el.type === "rect") {
+        var pr = paint(el), y = H - el.y - el.h;
+        ops.push("q " + pr.pre + " " + (el.radius > 0 ? roundedPath(el.x, y, el.w, el.h, el.radius) : [el.x, y, el.w, el.h].map(num).join(" ") + " re") + " " + pr.op + " Q");
+      } else if (el.type === "chevron") {
+        var pc = paint(el), x0 = el.x, x1 = el.x + el.w - el.depth, x2 = el.x + el.w, top = H - el.y, mid = H - el.y - el.h / 2, bot = H - el.y - el.h;
+        var pts = [[x0, top], [x1, top], [x2, mid], [x1, bot], [x0, bot]];
+        if (el.notch) { pts.push([x0 + el.depth, mid]); }
+        ops.push("q " + pc.pre + " " + pts.map(function (pt, i) { return num(pt[0]) + " " + num(pt[1]) + (i ? " l" : " m"); }).join(" ") + " h " + pc.op + " Q");
+      } else if (el.type === "line") {
+        ops.push("q " + rgbOp(el.color, "RG") + " " + num(el.sw) + " w " + num(el.x1) + " " + num(H - el.y1) + " m " + num(el.x2) + " " + num(H - el.y2) + " l S Q");
+      } else if (el.type === "image") {
+        if (hasLogo) { ops.push("q " + num(el.w) + " 0 0 " + num(el.h) + " " + num(el.x) + " " + num(H - el.y - el.h) + " cm /Im1 Do Q"); }
+      } else if (el.type === "text") {
+        var total = el.paras.reduce(function (h, p, i) { return h + (i ? p.space : 0) + p.lines.length * p.lh; }, 0);
+        var y = el.anchor === "m" ? el.y + (el.h - total) / 2 : el.anchor === "b" ? el.y + el.h - total : el.y;
+        el.paras.forEach(function (p, i) {
+          if (i) { y += p.space; }
+          p.lines.forEach(function (line) {
+            var width = lineWidth(line), size = line.reduce(function (m, s) { return Math.max(m, s.size); }, 0);
+            var x = p.align === "c" ? el.x + (el.w - width) / 2 : p.align === "r" ? el.x + el.w - width : el.x;
+            var base = H - (y + p.lh - DESCENT * size);
+            line.forEach(function (seg) {
+              ops.push("BT /" + (seg.bold ? "F2" : "F1") + " " + num(seg.size) + " Tf " + rgbOp(seg.color, "rg") + " " + num(x) + " " + num(base) + " Td " + pdfString(winAnsi(seg.t)) + " Tj ET");
+              x += widthOf(seg.t, seg.size, seg.bold);
+            });
+            y += p.lh;
+          });
+        });
+      }
+    });
+    return ops.join("\n") + "\n";
+  }
+
+  function toPdf(model, rawTheme) {
+    var theme = themeOf(rawTheme);
+    var wantsLogo = !!theme.logo && model.slides.some(function (s) { return s.elements.some(function (e) { return e.type === "image"; }); });
+    var logo = wantsLogo ? decodePng(fromBase64(theme.logo.png)).catch(function () { return null; }) : Promise.resolve(null);
+    return logo.then(function (img) {
+      var raw = model.slides.map(function (s) { return latin1(pageOps(s, model, !!img)); });
+      if (img) { raw.push(img.rgb); if (img.alpha) { raw.push(img.alpha); } }
+      return Promise.all(raw.map(function (bytes) {
+        return compress(bytes, "deflate").then(function (z) { return z ? { data: z, filter: " /Filter /FlateDecode" } : { data: bytes, filter: "" }; });
+      })).then(function (streams) {
+        var chunks = [], offsets = [], at = 0, n = model.slides.length;
+        function write(x) { var b = typeof x === "string" ? latin1(x) : x; chunks.push(b); at += b.length; }
+        function obj(id, body, stream) {
+          offsets[id] = at;
+          write(id + " 0 obj\n" + body);
+          if (stream) { write("\nstream\n"); write(stream); write("\nendstream"); }
+          write("\nendobj\n");
+        }
+        write("%PDF-1.7\n%");
+        write(new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3, 10]));
+        var imgId = 6, maskId = img && img.alpha ? 7 : 0, first = img ? (img.alpha ? 8 : 7) : 6;
+        var kids = [];
+        for (var i = 0; i < n; i++) { kids.push((first + 2 * i) + " 0 R"); }
+        obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        obj(2, "<< /Type /Pages /Kids [" + kids.join(" ") + "] /Count " + n + " >>");
+        obj(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+        var m = model.meta, info = "<< /Title " + pdfText(m.title) + " /Subject " + pdfText(m.subject) + " /Creator " + pdfText(m.creator) + " /Producer " + pdfText(m.creator);
+        if (m.author) { info += " /Author " + pdfText(m.author); }
+        if (m.date) { info += " /CreationDate (D:" + m.date.replace(/-/g, "") + "000000Z)"; }
+        obj(5, info + " >>");
+        if (img) {
+          var rgb = streams[n];
+          obj(imgId, "<< /Type /XObject /Subtype /Image /Width " + img.width + " /Height " + img.height + " /ColorSpace /DeviceRGB /BitsPerComponent 8" +
+            (maskId ? " /SMask " + maskId + " 0 R" : "") + rgb.filter + " /Length " + rgb.data.length + " >>", rgb.data);
+          if (maskId) {
+            var mask = streams[n + 1];
+            obj(maskId, "<< /Type /XObject /Subtype /Image /Width " + img.width + " /Height " + img.height + " /ColorSpace /DeviceGray /BitsPerComponent 8" +
+              mask.filter + " /Length " + mask.data.length + " >>", mask.data);
+          }
+        }
+        for (var k = 0; k < n; k++) {
+          var pageId = first + 2 * k, content = streams[k];
+          obj(pageId, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + W + " " + H + "] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>" +
+            (img ? " /XObject << /Im1 " + imgId + " 0 R >>" : "") + " >> /Contents " + (pageId + 1) + " 0 R >>");
+          obj(pageId + 1, "<< /Length " + content.data.length + content.filter + " >>", content.data);
+        }
+        var size = first + 2 * n, xref = at, table = "xref\n0 " + size + "\n0000000000 65535 f \n";
+        for (var j = 1; j < size; j++) { table += ("0000000000" + (offsets[j] || 0)).slice(-10) + " 00000 n \n"; }
+        write(table + "trailer\n<< /Size " + size + " /Root 1 0 R /Info 5 0 R >>\nstartxref\n" + xref + "\n%%EOF\n");
+        return concat(chunks);
+      });
+    });
+  }
+
+  window.VigieRestitution = {
+    buildModel: buildModel,
+    toPptx: toPptx,
+    toPdf: toPdf,
+    themeOf: themeOf,
+    widthOf: widthOf,
+    winAnsi: winAnsi,
+    wrap: wrapRuns,
+    decodePng: decodePng,
+    zip: zip,
+    unzip: unzip,
+    T: T,
+    annexes: ANNEXES.slice()
+  };
+})();
+{% endraw %}
