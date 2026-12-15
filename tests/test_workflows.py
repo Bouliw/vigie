@@ -75,10 +75,32 @@ def test_a_release_waits_for_ci_and_its_signatures():
 def test_signing_by_hand_runs_from_main_only():
     workflow = load("sign-releases.yml")
     assert set(triggers(workflow)) == {"release", "workflow_dispatch"}
+    from_main = "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    assert workflow["jobs"]["tags"]["if"] == from_main
     job = workflow["jobs"]["sign"]
-    assert job["if"] == "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    assert job["if"] == f"({from_main}) && needs.tags.outputs.tags != '[]'"
     script = job["steps"][-1]["run"]
     assert "cosign verify-blob" in script and "already signed" in script
+
+
+def test_signing_waits_for_the_release_job_of_the_same_tag():
+    """apps.yml replaces the files of a release in the group release-<tag>; signing takes the
+    group of the tag it signs, one job per tag, whatever the number of tags asked for."""
+    release = load("apps.yml")["jobs"]["release"]
+    assert release["concurrency"] == {"group": "release-${{ github.ref_name }}"}
+    jobs = load("sign-releases.yml")["jobs"]
+    sign = jobs["sign"]
+    assert sign["needs"] == "tags"
+    assert sign["strategy"]["matrix"] == {"tag": "${{ fromJSON(needs.tags.outputs.tags) }}"}
+    assert sign["strategy"]["fail-fast"] is False
+    assert sign["concurrency"] == {"group": "release-${{ matrix.tag }}"}
+    script = sign["steps"][-1]["run"]
+    assert sign["steps"][-1]["env"]["TAG"] == "${{ matrix.tag }}"
+    assert "for tag in" not in script and "$TAGS" not in script
+    listing = jobs["tags"]["steps"][-1]
+    assert listing["env"]["TAGS"] == "${{ github.event.release.tag_name || inputs.tags }}"
+    assert "gh release list --exclude-drafts --limit 5" in listing["run"]
+    assert jobs["tags"]["outputs"] == {"tags": "${{ steps.list.outputs.tags }}"}
 
 
 def test_builds_use_the_pinned_backend():
