@@ -71,6 +71,8 @@ def test_arguments_given_as_a_json_string_are_canonical():
     ("value", "expected"),
     [
         ("2026-10-20T09:00:00", datetime(2026, 10, 20, 9, 0, tzinfo=UTC)),  # no offset: UTC
+        # Offset without a colon: read on Python 3.10 as on 3.13.
+        ("2026-10-20T10:00:00.123+0100", datetime(2026, 10, 20, 9, 0, 0, 123000, tzinfo=UTC)),
         (1792486800, datetime(2026, 10, 20, 9, 0, tzinfo=UTC)),
         (1792486800123, datetime(2026, 10, 20, 9, 0, 0, 123000, tzinfo=UTC)),  # milliseconds
     ],
