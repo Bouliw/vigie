@@ -228,7 +228,9 @@ files it names:
 ```
 
 Every key is optional; `light` and `dark` override the color tokens of the
-pages by name ([`_tokens.css.j2`](src/vigie/report/templates/_tokens.css.j2)).
+pages by name ([`_tokens.css.j2`](src/vigie/report/templates/_tokens.css.j2)),
+and `lang` is the language the app and the pages open in, unless `--lang` or
+the reader chooses another.
 `vigie ui`, `analyze`, `demo`, `watch` and `assess` take `--pack PATH`; without
 it, Vigie looks at `VIGIE_PACK`, then at a `pack` folder in its data folder.
 Vigie ships none. A pack is data, never code: every value is checked (colors
@@ -517,7 +519,7 @@ Report: report/report.html, report/report.md
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |
 | `--tz ZONE` | Time zone of classic syslog lines, for example `Europe/Berlin` (default `UTC`) |
 | `--open` | Open the HTML report in the browser when the analysis is done |
-| `--lang en\|fr` | Language the HTML report is written in (default `en`); the page switches language itself |
+| `--lang en\|fr` | Language the HTML report is written in (default: the brand pack's, else `en`); the page switches language itself |
 | `--pack PATH` | Brand pack for the HTML report (see [brand packs](#guided-tour-french-and-english-help-on-every-word)) |
 | `--plain` | Plain text output, without colors or animation |
 

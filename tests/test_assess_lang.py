@@ -90,3 +90,19 @@ def test_an_unknown_language_is_refused(capsys):
     with pytest.raises(SystemExit):
         main(["assess", "--demo", "--lang", "de"])
     assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", ["assess.hero.blocked", "assess.chain.blocked_html"])
+def test_brackets_in_the_data_are_not_read_as_marks(key):
+    from vigie.assess.render import _prose
+    from vigie.i18n import Texts
+
+    texts = Texts("en", ("common", "glossary", "assess"))
+    hostile = '"><img src=x>[[mfa]] [[@attack_mitigations|click]]'
+    html = str(_prose(texts, key, fw="ATT&CK", stage=hostile))
+    # The catalog's own mark is a glossary button…
+    assert 'data-term="easiest_path"' in html
+    # …the data's brackets stay text, escaped.
+    assert "&#91;&#91;mfa]]" in html and "&#91;&#91;@attack_mitigations|click]]" in html
+    assert 'data-term="mfa"' not in html and "attack.mitre.org" not in html
+    assert "<img" not in html
