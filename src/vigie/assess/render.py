@@ -19,6 +19,7 @@ from vigie.assess.knowledge import KnowledgeBase, Profile, default_knowledge
 from vigie.assess.offense import is_ai_offense
 from vigie.assess.questionnaire import COLUMNS, RATINGS, Control, Questionnaire, level_names
 from vigie.assess.suggest import raw_keywords
+from vigie.schemas import ASSESSMENT_FORMAT, ASSESSMENT_SUMMARY_FORMAT
 
 OPEN_STATUSES = ("facilitated", "unpreventable")
 
@@ -182,8 +183,14 @@ def render_json(assessment: Assessment) -> str:
 
 
 def to_dict(assessment: Assessment) -> dict[str, Any]:
+    """The assessment as JSON: version 1 of the format, documented in docs/json-output.md.
+
+    Within version 1 fields are only added, never removed, renamed or retyped, and
+    ``src/vigie/schemas/assessment-1.schema.json`` validates every document.
+    """
     questionnaire = assessment.questionnaire
     return {
+        "schema": ASSESSMENT_FORMAT,
         "title": questionnaire.title,
         "source": questionnaire.source,
         "scale": questionnaire.scale,
@@ -252,7 +259,24 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
                 ],
             }
         ),
+        "suggested": {
+            control_id: [dict(item) for item in found]
+            for control_id, found in assessment.suggested.items()
+        },
     }
+
+
+def summary_dict(assessment: Assessment) -> dict[str, Any]:
+    """The summary subset of :func:`to_dict`: everything but each framework's techniques.
+
+    Its format is ``vigie-assessment-summary/1``, the one the MCP server returns by
+    default; the per-technique map is what makes the full document large.
+    """
+    data = to_dict(assessment)
+    data["schema"] = ASSESSMENT_SUMMARY_FORMAT
+    for framework in data["frameworks"]:
+        del framework["techniques"]
+    return data
 
 
 def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
@@ -271,6 +295,8 @@ def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
                 "technique": stage.step.technique.id if stage.step else None,
                 "name": stage.step.technique.name if stage.step else None,
                 "status": stage.status,
+                "stage_id": stage.stage.id,
+                "stage_shortname": stage.stage.shortname,
             }
             for stage in result.path
         ],
@@ -281,6 +307,7 @@ def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
                 "controls": list(technique.controls),
                 "observed": technique.observed,
                 "detected": technique.detected,
+                "name": technique.technique.name,
             }
             for stage in result.stages
             for technique in stage.techniques

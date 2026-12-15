@@ -453,6 +453,11 @@ previous questionnaire, and `--rules PATH` sets the detection rules the blind
 spots are checked against. See
 [Assess a maturity level](#assess-a-maturity-level).
 
+The JSON of `vigie analyze` and `vigie assess` (`--format json`) is a versioned
+contract for other programs: each document names its format (`"schema":
+"vigie-report/1"`, `"vigie-assessment/1"`), fields are only added within a version,
+and JSON Schemas ship with Vigie. See [JSON output](docs/json-output.md).
+
 ### Live: `vigie watch`
 
 ```bash
@@ -994,6 +999,10 @@ ruff check . && ruff format --check .
   they carry, notifications, the live and final report, and the same alerts as
   `vigie analyze`.
 - **End-to-end test**: `vigie analyze` on the whole fixture folder.
+- **JSON contract**: the reports and the assessments of every kind (demo, mapped from
+  the wording, baseline, threat profile, AI-augmented attacks) validated against the
+  shipped schemas, and a frozen list of the paths of version 1 that fails if a field
+  disappears.
 - **App and installers**: the app server's token, Host check and size limits,
   analyses and a watch through its API, the desktop icon on each system (with
   the system calls mocked), and the shell installer run in a temporary home.

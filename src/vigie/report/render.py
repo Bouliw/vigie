@@ -28,6 +28,7 @@ from vigie.attack import AttackMapping, default_attack_data
 from vigie.models import LEVELS, RuleMeta
 from vigie.report.builder import AlertView, Report
 from vigie.rules import RULES_DIR
+from vigie.schemas import REPORT_FORMAT
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#])")
 
@@ -279,8 +280,12 @@ def render_json(report: Report) -> str:
 
 
 def to_dict(report: Report) -> dict[str, Any]:
-    """A plain, JSON-ready view of the report (datetimes as ISO 8601 UTC strings)."""
-    data = _plain(report)
+    """A plain, JSON-ready view of the report (datetimes as ISO 8601 UTC strings).
+
+    Version 1 of the format, documented in docs/json-output.md: within version 1
+    fields are only added, and ``src/vigie/schemas/report-1.schema.json`` validates it.
+    """
+    data = {"schema": REPORT_FORMAT, **_plain(report)}
     data["alert_count"] = report.alert_count
     return data
 
