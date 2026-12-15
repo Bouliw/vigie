@@ -264,6 +264,39 @@ def test_doctype_in_utf16_is_refused(tmp_path):
     refused(workbook(tmp_path / "dtd16.xlsx", part.encode("utf-16")), "DOCTYPE")
 
 
+# Past the 4 KiB of the first chunk that are checked as bytes, the parser refuses a DOCTYPE
+# itself, at its start, before any entity of it is declared (safeio._Records.doctype).
+LAUGHS = '<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+BY_THE_PARSER = "declares a DOCTYPE, which a workbook never does"
+
+
+def late_doctype(padding: int, encoding: str = "UTF-8") -> str:
+    """A part whose DOCTYPE comes after ``padding`` characters of comment in its prolog."""
+    return (
+        f'<?xml version="1.0" encoding="{encoding}"?><!--{"x" * padding}-->{LAUGHS}'
+        f'<worksheet xmlns="{MAIN}"><sheetData><row r="1">{cell("A1", "&b;")}</row>'
+        "</sheetData></worksheet>"
+    )
+
+
+@pytest.mark.parametrize("padding", [5_000, 70_000], ids=["after 4 KiB", "after the 1st chunk"])
+def test_a_doctype_past_the_first_bytes_is_refused_by_the_parser(tmp_path, padding):
+    part = late_doctype(padding).encode()
+    refused(workbook(tmp_path / "late.xlsx", part), BY_THE_PARSER)
+
+
+def test_a_doctype_fed_in_tiny_chunks_is_refused_by_the_parser():
+    part = late_doctype(10).encode()
+    chunks = [part[n : n + 3] for n in range(0, len(part), 3)]
+    with pytest.raises(safeio.LimitError, match=BY_THE_PARSER):
+        list(safeio.xml_records(chunks, f"{{{MAIN}}}row"))
+
+
+def test_a_late_doctype_in_utf16_is_refused_by_the_parser(tmp_path):
+    part = late_doctype(5_000, "UTF-16").encode("utf-16")
+    refused(workbook(tmp_path / "late16.xlsx", part), BY_THE_PARSER)
+
+
 def test_deep_nesting_is_refused(tmp_path):
     part = f'<worksheet xmlns="{MAIN}"><sheetData>' + "<x>" * 10_000 + "</x>" * 10_000
     part += "</sheetData></worksheet>"

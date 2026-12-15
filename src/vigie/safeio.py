@@ -586,7 +586,9 @@ def xml_records(
     and :class:`DamagedError` for XML that is not well formed.
     """
     target = _Records(tag, limits or RecordLimits(), max_depth)
-    parser = ElementTree.XMLParser(target=target)  # type: ignore[arg-type]
+    parser = ElementTree.XMLParser(  # nosec B314: a DOCTYPE stops the parse (_Records.doctype)
+        target=target  # type: ignore[arg-type]
+    )
     first = True
     try:
         for chunk in chunks:
