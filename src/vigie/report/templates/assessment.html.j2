@@ -51,6 +51,8 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
           <button type="button" data-export="json">Answers and results (JSON)</button>
           <button type="button" data-export="summary">One-page summary (PDF, from the print dialog)</button>
           <button type="button" data-export="md">Summary (Markdown)</button>
+          <button type="button" data-export="report-pptx">Client report (PowerPoint)</button>
+          <button type="button" data-export="report-pdf">Client report (PDF)</button>
         </div>
       </div>
       <button type="button" class="btn btn-quiet btn-icon" id="print" aria-label="Print or save as PDF" title="Print or save as PDF"><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg></button>
@@ -209,6 +211,9 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 </div></footer>
 
 <script type="application/json" id="vigie-data">{{ payload | tojson }}</script>
+<script id="vigie-restitution">
+{% include "_restitution.js.j2" %}
+</script>
 <script>
 {% include "_assess.js.j2" %}
 </script>

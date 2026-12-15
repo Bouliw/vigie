@@ -295,6 +295,7 @@ The page, one HTML file that works offline, shows:
   with* in the page): each exposure index before and after, the techniques
   that became harder or easier to use, and the controls whose level changed.
 - **A one-page summary** to save as PDF (Export), for a steering committee.
+- **A client report** as a PowerPoint deck or a PDF (Export), described below.
 
 The generic questionnaire has one control per MITRE mitigation (86, in ten
 domains, from Identity and access to AI agents). Your own questionnaire works
@@ -349,6 +350,19 @@ preventive mitigations of its ATT&CK techniques, and threat intelligence
 programs (`AML.M0042`, `M1019`) do not count. ATT&CK itself is unchanged, and
 combines with `--sector`. With many counter-measures per technique, the
 strongest one often hinders it: read this profile with `--rule weakest` too.
+
+### The client report
+
+*Export > Client report* turns the current state of the page (answers, threat
+profile, rule) into a report to hand over, as a PowerPoint deck (`.pptx`, its
+shapes and text editable) or a PDF. Its main slide holds the easiest way
+through for ATT&CK and ATLAS, the exposure index of each and the first five
+priorities, with the client's name, the date, the threat profile and the rule
+in its subtitle. Three annexes can be added: the priorities in detail, with the
+techniques each one relieves; the easiest way through stage by stage, with the
+controls behind each technique; the method and its limits. Both files are built
+in the page itself, without a network connection: nothing leaves the machine.
+A pack can supply its colors, fonts, logo and PowerPoint template.
 
 Full example: [`docs/example-assessment.html`](docs/example-assessment.html)
 (Markdown: [`docs/example-assessment.md`](docs/example-assessment.md)), made

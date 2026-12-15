@@ -1512,6 +1512,64 @@
   }
   function fileStem() { return (state.title || "assessment").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "assessment"; }
 
+  // ------------------------------------------------------------- client report
+  // The deck and the PDF handed to a client, built in this page by _restitution.js.j2.
+  function reportT(s, p) { return typeof T === "function" ? T(s, p) : window.VigieRestitution.T(s, p); }
+  function openReport(format) {
+    var R = window.VigieRestitution;
+    if (!R) { return; }
+    var dialog = el("dialog", "report-dialog"), form = el("form");
+    form.method = "dialog";
+    add(form, el("h2", "", format === "pptx" ? reportT("Client report (PowerPoint)") : reportT("Client report (PDF)")),
+      el("p", "muted small", reportT("One slide with the easiest way through, the exposure indexes and the first priorities, built in this page: nothing leaves your computer.")));
+    function field(label, name) {
+      var lab = el("label", "report-field"), input = el("input");
+      input.type = "text"; input.name = name; input.maxLength = 120; input.autocomplete = "off";
+      add(lab, el("span", "", label), input);
+      form.appendChild(lab);
+      return input;
+    }
+    var client = field(reportT("Client"), "client"), author = field(reportT("Author (optional)"), "author");
+    var set = el("fieldset", "report-annexes");
+    set.appendChild(el("legend", "", reportT("Annexes")));
+    var boxes = [["priorities", reportT("Priorities in detail")], ["chains", reportT("The easiest way through, stage by stage")], ["method", reportT("Method and limits")]].map(function (a) {
+      var lab = el("label"), box = el("input"); box.type = "checkbox"; box.value = a[0]; box.checked = true;
+      add(lab, box, " " + a[1]); set.appendChild(lab);
+      return box;
+    });
+    form.appendChild(set);
+    var actions = el("div", "report-actions");
+    var cancel = el("button", "btn", reportT("Cancel")); cancel.type = "button";
+    var go = el("button", "btn btn-primary", reportT("Export")); go.type = "submit";
+    add(actions, cancel, go);
+    form.appendChild(actions);
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+    cancel.addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("close", function () { dialog.remove(); });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var annexes = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      dialog.close();
+      exportReport(format, { client: client.value.trim(), author: author.value.trim(), annexes: annexes, date: new Date().toISOString().slice(0, 10) });
+    });
+    dialog.showModal();
+    client.focus();
+  }
+  function exportReport(format, options) {
+    var R = window.VigieRestitution;
+    var stem = (options.client ? options.client.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() + "-" : "") + fileStem() + "-report";
+    var built;
+    try {
+      var model = R.buildModel({ result: compute(state.controls), DATA: DATA, state: state, theme: DATA.theme || null, T: typeof T === "function" ? T : null, options: options });
+      built = format === "pptx" ? R.toPptx(model, DATA.theme || null) : R.toPdf(model, DATA.theme || null);
+    } catch (err) { built = Promise.reject(err); }
+    built.then(function (bytes) {
+      if (format === "pptx") { download(stem + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes); }
+      else { download(stem + ".pdf", "application/pdf", bytes); }
+    }).catch(function (err) { toast(reportT("Could not build the client report: {error}", { error: err.message })); });
+  }
+
   // ------------------------------------------------------------------ wiring
 
   function init() {
@@ -1570,6 +1628,7 @@
       if (kind === "csv") { exportCsv(); }
       else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
       else if (kind === "summary") { printSummary(); }
+      else if (kind === "report-pptx" || kind === "report-pdf") { openReport(kind === "report-pptx" ? "pptx" : "pdf"); }
       else { exportMarkdown(); }
     });
     $("print").addEventListener("click", function () { window.print(); });
