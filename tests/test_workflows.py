@@ -1,4 +1,4 @@
-"""The GitHub workflows keep their security properties: these hold even without GitHub."""
+"""The GitHub workflows and Dependabot keep their properties, checked without GitHub."""
 
 import re
 from pathlib import Path
@@ -96,3 +96,24 @@ def test_newer_pythons_are_tested():
     prereleases = [entry for entry in matrix["include"] if entry["prerelease"]]
     assert [entry["python-version"] for entry in prereleases] == ["3.15"]
     assert load("ci.yml")["jobs"]["test"]["continue-on-error"] == "${{ matrix.prerelease }}"
+
+
+def test_the_anthropic_floor_runs_in_ci():
+    job = load("ci.yml")["jobs"]["agent-floor"]
+    run = [step for step in job["steps"] if "run" in step]
+    assert run[0]["run"] == "pip install --require-hashes -r .github/requirements/agent-floor.txt"
+    assert run[-1]["env"] == {"VIGIE_REQUIRE_ANTHROPIC": "1"}
+    assert "tests/test_anthropic_sdk.py" in run[-1]["run"]
+
+
+def test_dependabot_keeps_the_floors_and_updates_the_locks():
+    updates = {
+        (u["package-ecosystem"], u["directory"]): u
+        for u in yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))[
+            "updates"
+        ]
+    }
+    assert updates[("pip", "/")]["versioning-strategy"] == "increase-if-necessary"
+    locks = updates[("pip", "/.github/requirements")]
+    assert locks.get("versioning-strategy") is None
+    assert {"dependency-name": "anthropic"} in locks["ignore"]

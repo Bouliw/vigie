@@ -59,11 +59,22 @@ def test_the_locks_pin_the_build_backend_of_pyproject():
     build_in = (LOCKS / "build.in").read_text(encoding="utf-8").splitlines()
     assert [line for line in build_in if line and not line.startswith("#")] == [requirement]
     specifier = Requirement(requirement).specifier
-    for lock in ("dev.txt", "apps.txt"):
+    for lock in ("dev.txt", "apps.txt", "agent-floor.txt"):
         text = (LOCKS / lock).read_text(encoding="utf-8")
         pins = re.findall(r"^setuptools==(\S+) ", text, flags=re.MULTILINE)
         assert len(pins) == 1 and pins[0] in specifier, (lock, pins, requirement)
-        assert "build.in" in text.splitlines()[1], f"{lock}: regenerate it with build.in"
+        (command,) = (line for line in text.splitlines() if line.startswith("# Regenerate with:"))
+        assert "build.in" in command, f"{lock}: regenerate it with build.in"
+
+
+@pytest.mark.skipif(not LOCKS.is_dir(), reason="needs the repository, not an sdist")
+def test_ci_tests_the_anthropic_floor_of_the_agent_extra():
+    (requirement,) = (Requirement(r) for r in PROJECT["optional-dependencies"]["agent"])
+    (floor,) = (spec.version for spec in requirement.specifier if spec.operator == ">=")
+    pinned = (LOCKS / "agent-floor.in").read_text(encoding="utf-8").splitlines()
+    assert [line for line in pinned if line and not line.startswith("#")] == [f"anthropic=={floor}"]
+    lock = (LOCKS / "agent-floor.txt").read_text(encoding="utf-8")
+    assert re.findall(r"^anthropic==(\S+) ", lock, flags=re.MULTILINE) == [floor]
 
 
 def test_every_data_file_is_packaged():

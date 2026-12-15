@@ -96,6 +96,25 @@ jobs:
           & "$env:LOCALAPPDATA\Vigie\venv\Scripts\python.exe" -m vigie demo --no-open
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  agent-floor:
+    # The anthropic provider through the real Anthropic SDK, at the lowest version the
+    # agent extra allows, on the oldest Python. Offline: the SDK's HTTP client is given an
+    # in-process transport. VIGIE_REQUIRE_ANTHROPIC turns a missing SDK into a failure.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.10"
+      - run: pip install --require-hashes -r .github/requirements/agent-floor.txt
+      - run: pip install --no-deps --no-build-isolation -e .
+      - run: pytest tests/test_anthropic_sdk.py tests/test_atlas_agent.py
+        env:
+          VIGIE_REQUIRE_ANTHROPIC: "1"
+
   package:
     # The wheel and the sdist as users get them, on every pull request: built with the
     # pinned backend and without a warning, complete (packaging/check_dist.py), and working

@@ -1,0 +1,4 @@
+# The lowest anthropic release the agent extra of pyproject.toml allows: the agent-floor CI
+# job runs the anthropic provider against it (tests/test_anthropic_sdk.py, offline). Keep it
+# equal to that floor (a test checks); Dependabot leaves it alone (.github/dependabot.yml).
+anthropic==0.120.0

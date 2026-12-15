@@ -46,8 +46,9 @@ vigie = "vigie.cli:main"
 [project.optional-dependencies]
 dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
 # Only for the anthropic provider of `vigie atlas explain --ask`.
-# 0.120.0 is the first release with the "default" server-side fallback.
-agent = ["anthropic>=2.14.0"]
+# 0.120.0 is the first release with the "default" server-side fallback. CI runs the provider
+# against this floor (.github/requirements/agent-floor.in): keep the two equal.
+agent = ["anthropic>=0.120.0"]
 
 [tool.setuptools.dynamic]
 version = { attr = "vigie.__version__" }
