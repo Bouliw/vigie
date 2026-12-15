@@ -179,6 +179,10 @@ class Texts:
 
     def src(self, ref: str, field: str, english: str) -> Markup:
         """A text from MITRE or a rule, in English, that the page can show in French on request."""
+        from vigie.i18n.sources import translates
+
+        if not translates(ref, field, english):
+            return Markup('<span lang="en">') + escape(english) + Markup("</span>")
         self.use_source(ref, field)
         return (
             Markup(f'<span data-s="{escape(ref)}|{escape(field)}" lang="en">')

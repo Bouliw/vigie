@@ -33,6 +33,7 @@ import base64
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,12 +55,15 @@ TOKENS = (
     "informational", "informational-soft", "informational-on",
     "new", "new-soft", "beacon",
 )  # fmt: skip
-_NUMBER = r"\s*-?(?:\d+\.?\d*|\.\d+)%?\s*"
+# One way only to read each color, so that a wrong value fails at once (no backtracking).
+_NUMBER = r"-?(?:\d+(?:\.\d+)?|\.\d+)(?:%|deg)?"
+_SEPARATOR = r"(?:\s*[,/]\s*|\s+)"
 COLOR = re.compile(
-    r"^(?:#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}"
-    rf"|(?:rgb|rgba|hsl|hsla)\((?:{_NUMBER}(?:deg)?\s*[,/ ]\s*){{2,3}}{_NUMBER}\))$"
+    r"#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}"
+    rf"|(?:rgba?|hsla?)\(\s*{_NUMBER}(?:{_SEPARATOR}{_NUMBER}){{2,3}}\s*\)"
 )
-FONT = re.compile(r"^[A-Za-z0-9 ,\"'\-]{1,300}$")
+MAX_COLOR = 64
+FONT = re.compile(r"[A-Za-z0-9 ,\"'\-]{1,300}")
 LOGO_TYPES = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -134,7 +138,11 @@ def _colors(raw: Any, where: str) -> dict[str, str]:
     for name, value in raw.items():
         if name not in TOKENS:
             raise PackError(f"{where}: unknown token {name!r}; known: {', '.join(TOKENS)}")
-        if not isinstance(value, str) or not COLOR.match(value.strip()):
+        if (
+            not isinstance(value, str)
+            or len(value) > MAX_COLOR
+            or not COLOR.fullmatch(value.strip())
+        ):
             raise PackError(f"{where}.{name}: {value!r} is not a color (#rrggbb, rgb(), hsl())")
         out[name] = value.strip()
     return out
@@ -153,9 +161,9 @@ def _logo(folder: Path, value: Any, where: str) -> str:
         raise PackError(f"{where}: only SVG, PNG and JPEG logos are shown")
     if not path.is_file():
         raise PackError(f"{where}: no file {value!r} in the pack")
-    data = path.read_bytes()
-    if len(data) > MAX_LOGO:
+    if path.stat().st_size > MAX_LOGO:
         raise PackError(f"{where}: the logo is larger than {MAX_LOGO // 1024} KB")
+    data = path.read_bytes()
     return f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"
 
 
@@ -177,7 +185,12 @@ def load_pack(path: str | Path) -> Pack:
     if unknown:
         raise PackError(f"unknown keys in pack.json: {', '.join(sorted(unknown))}")
     font = data.get("font") or ""
-    if font and (not isinstance(font, str) or not FONT.match(font)):
+    if font and (
+        not isinstance(font, str)
+        or not FONT.fullmatch(font)
+        or font.count('"') % 2
+        or font.count("'") % 2
+    ):
         raise PackError("font must be a list of font names, letters, digits and quotes only")
     lang = data.get("lang")
     if lang is not None and normalize_lang(lang) is None:
@@ -212,7 +225,8 @@ def find_pack(explicit: str | Path | None = None) -> Pack | None:
     if (installed / "pack.json").is_file():
         try:
             return load_pack(installed)
-        except PackError:
+        except PackError as exc:
+            print(f"warning: brand pack in {installed} not applied: {exc}", file=sys.stderr)
             return None
     return None
 

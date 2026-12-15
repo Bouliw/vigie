@@ -479,7 +479,7 @@ var VigieApp = (function () {
     function report() {
       var done = sent;
       progressOf.forEach(function (n) { done += n; });
-      $("#s-upload").textContent = Math.round(100 * done / totalBytes) + " %".replace(" ", VigieI18n.lang() === "fr" ? " " : "");
+      $("#s-upload").textContent = Math.round(100 * done / totalBytes) + " %".replace(" ", VigieI18n.lang() === "fr" ? "\u202f" : "");
       setBar(0.25 * done / totalBytes);
     }
     return api("POST", "/api/uploads").then(function (created) {

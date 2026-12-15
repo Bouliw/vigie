@@ -344,6 +344,7 @@ vigie assess answers.csv --baseline last-year.csv  # what changed since
 vigie assess audit.xlsx --map            # an audit's workbook, rated in words ("Maîtrisée")
 vigie assess answers.csv --rule weakest  # each technique as hard as its weakest counter-measure
 vigie assess answers.csv --ai-offense    # ATLAS: the attacks where the adversary uses AI
+vigie assess answers.csv --lang fr       # the page and the summary in French
 ```
 
 ![An assessment: the exposure index of ATT&CK and ATLAS, techniques by status, and the easiest way through](docs/assessment-preview.png)
@@ -516,6 +517,8 @@ Report: report/report.html, report/report.md
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |
 | `--tz ZONE` | Time zone of classic syslog lines, for example `Europe/Berlin` (default `UTC`) |
 | `--open` | Open the HTML report in the browser when the analysis is done |
+| `--lang en\|fr` | Language the HTML report is written in (default `en`); the page switches language itself |
+| `--pack PATH` | Brand pack for the HTML report (see [brand packs](#guided-tour-french-and-english-help-on-every-word)) |
 | `--plain` | Plain text output, without colors or animation |
 
 On a terminal, Vigie shows a progress line while it reads the logs, then a
@@ -526,7 +529,7 @@ prints the three plain lines above instead, unchanged, for scripts.
 `vigie demo` runs the same analysis on the bundled sample logs (`-o DIR` to
 choose the folder, `--no-open` to skip the browser, `--example bank`,
 `health` or `industry` for the logs of a sector example). `vigie ui` opens the app
-(`--port N`, `--no-open`); it listens on 127.0.0.1 only, with a token made at
+(`--port N`, `--no-open`, `--pack PATH`); it listens on 127.0.0.1 only, with a token made at
 each launch, and stops on Ctrl-C or a few minutes after its last page is
 closed. `vigie shortcut` adds the app's icon (`--remove` to take it away,
 `--applications` for `~/Applications` on macOS). `vigie rules` lists the

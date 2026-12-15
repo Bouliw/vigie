@@ -106,6 +106,7 @@ _WARNINGS = (
 # Prose of the catalog: [[glossary_key]] or [[glossary_key|words]] becomes a button that
 # explains the word (_shared.js.j2), [[@link|words]] a link. _assess.js.j2 does the same.
 _MARK = re.compile(r"\[\[(@?[a-z_]+)(?:\|([^\]]+))?\]\]")
+_BRACKET = "\x00"  # a "[" of the data, while the marks of the catalog are read
 LINKS = {
     "attack_mitigations": "https://attack.mitre.org/mitigations/enterprise/",
     "atlas_mitigations": "https://atlas.mitre.org/mitigations",
@@ -295,6 +296,9 @@ def _resolve(texts: Texts, args: dict[str, Any]) -> dict[str, Any]:
     for name, value in args.items():
         if isinstance(value, dict) and "t" in value:
             value = texts.tx(value["t"], **_resolve(texts, value.get("a", {})))
+        elif isinstance(value, str):
+            # Brackets of the data (a control's title) must not read as [[glossary]] marks.
+            value = value.replace("[", _BRACKET)
         out[name] = value
     return out
 
@@ -324,7 +328,7 @@ def _prose(texts: Texts, key: str, **args: Any) -> Markup:
     data = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
     return Markup(
         f'<span data-prose="{escape(key)}" data-prose-args="{escape(data)}">'
-        f"{_MARK.sub(mark, html)}</span>"
+        f"{_MARK.sub(mark, html).replace(_BRACKET, '&#91;')}</span>"
     )
 
 

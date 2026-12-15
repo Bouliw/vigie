@@ -174,3 +174,14 @@ def test_glossary_terms_have_a_name_and_a_definition():
         keys = {k.rsplit(".", 1)[0] for k in texts[lang]}
         for key in keys:
             assert texts[lang][f"{key}.term"] and len(texts[lang][f"{key}.def"]) > 20, key
+
+
+def test_a_rule_of_ones_own_with_a_shipped_id_gets_no_french():
+    from vigie.i18n import Texts
+    from vigie.i18n.sources import _shipped_rule_texts
+
+    ref, fields = next(iter(_shipped_rule_texts().items()))
+    texts = Texts("fr", ("common",))
+    assert 'data-s="' in texts.src(ref, "title", fields["title"])
+    other = texts.src(ref, "title", "My own rule")
+    assert "data-s" not in other and 'lang="en"' in other and "My own rule" in other

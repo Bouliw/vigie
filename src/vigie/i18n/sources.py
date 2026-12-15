@@ -102,3 +102,37 @@ def related_fr(label: str) -> str:
         n = int(match.group(1))
         return f"employées ensemble dans {n} étude{'s' if n > 1 else ''} de cas"
     return RELATED_FR.get(label, label)
+
+
+@lru_cache(maxsize=1)
+def _shipped_rule_texts() -> dict[str, dict[str, str]]:
+    """The English texts of the rules shipped with Vigie, the ones the French translates."""
+    import yaml
+
+    from vigie.rules import RULES_DIR
+
+    out: dict[str, dict[str, str]] = {}
+    for path in sorted(RULES_DIR.rglob("*.yml")):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if not isinstance(data, dict) or not data.get("id"):
+            continue
+        texts = {
+            "title": str(data.get("title") or ""),
+            "description": str(data.get("description") or ""),
+        }
+        for index, text in enumerate(data.get("falsepositives") or []):
+            texts[f"fp:{index}"] = str(text)
+        out[f"rule:{data['id']}"] = {key: " ".join(value.split()) for key, value in texts.items()}
+    return out
+
+
+def translates(ref: str, field: str, english: str) -> bool:
+    """Whether the French of ``ref`` translates this English text. A rule of the user's own
+    that reuses the id of a shipped rule gets no French of the shipped one."""
+    if not ref.startswith("rule:"):
+        return True
+    shipped = _shipped_rule_texts().get(ref, {}).get(field)
+    return shipped is not None and shipped == " ".join(str(english).split())

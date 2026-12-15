@@ -632,3 +632,51 @@ def test_errors_name_their_text(app, tmp_path):
     assert response.status == 404
     response, body = request(app, "POST", "/api/analyses", {"source": "sample", "sector": "moon"})
     assert response.status == 400 and "unknown example" in json.loads(body)["error"]
+
+
+def test_reports_and_watches_follow_the_page_language_and_the_pack(app, tmp_path):
+    from tests.test_packs import SVG, write_pack
+    from vigie.packs import load_pack
+
+    folder = write_pack(
+        tmp_path / "pack", {"name": "Example Corp", "logo": "logo.svg"}, {"logo.svg": SVG}
+    )
+    app.pack = load_pack(folder)
+    french = {"Accept-Language": "fr-FR,fr;q=0.9"}
+    # An analysis started from a French page is written in French, with the pack.
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample"}, headers=french)
+    assert response.status == 201
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
+    html = (app.reports_dir / entry["id"] / "report.html").read_text(encoding="utf-8")
+    assert '<html lang="fr"' in html and 'alt="Example Corp"' in html
+    # So is its assessment page.
+    response, page = request(
+        app, "GET", f"/reports/{entry['id']}/assessment.html", headers=french
+    )
+    assert response.status == 200
+    assert b'<html lang="fr"' in page and b'alt="Example Corp"' in page
+    # And the live report of a watch.
+    log = tmp_path / "logs" / "agent.jsonl"
+    log.parent.mkdir()
+    shutil.copy(FIXTURES / "agentlog" / "agent_benign.jsonl", log)
+    response, body = request(app, "POST", "/api/watches", {"path": str(log.parent)}, headers=french)
+    assert response.status == 201, body
+    watch = app.watches[json.loads(body)["id"]]
+    assert watch.watcher.lang == "fr" and watch.watcher.pack is app.pack
+    request(app, "POST", f"/api/watches/{watch.id}/stop", {})
+
+
+def test_an_example_this_version_does_not_know_falls_back_to_the_generic_one(app):
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample"})
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
+    # As kept by another version of Vigie.
+    kept = json.loads(app.recent.file.read_text(encoding="utf-8"))
+    for item in kept:
+        if item["id"] == entry["id"]:
+            item["demo"] = "submarine"
+    app.recent.file.write_text(json.dumps(kept), encoding="utf-8")
+    response, page = request(app, "GET", f"/reports/{entry['id']}/assessment.html")
+    assert response.status == 200
+    assert b"Sample organization (demo)" in page

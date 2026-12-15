@@ -17,7 +17,8 @@ var VigieI18n = (function () {
   function valid(code) { return LANGS.indexOf(code) >= 0 ? code : null; }
 
   var lang = valid(stored("vigie-lang")) || valid(data.lang) || "en";
-  var sourcesLang = stored("vigie-sources") === "fr" ? "fr" : "en";
+  // MITRE texts in French: the choice kept in this browser, else the one the app kept.
+  var sourcesLang = (stored("vigie-sources") || data.sources) === "fr" ? "fr" : "en";
 
   function category(n) {
     if (lang === "fr") { return n >= 0 && n < 2 ? "one" : "other"; }
@@ -30,7 +31,7 @@ var VigieI18n = (function () {
     } catch (e) { return String(value); }
   }
   function escapeHtml(text) {
-    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
   function raw(key, code) {
     var texts = data[code || lang] || {};

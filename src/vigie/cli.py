@@ -435,10 +435,9 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--lang",
         choices=LANGS,
-        default="en",
         help="language the page and the Markdown summary are written in, en or fr "
-        "(default: en); the page can switch language itself, MITRE texts stay in English "
-        "unless asked for in French on the page",
+        "(default: the brand pack's, else en); the page can switch language itself, MITRE "
+        "texts stay in English unless asked for in French on the page",
     )
     _pack_argument(evaluate)
     _plain_argument(evaluate)
@@ -551,9 +550,8 @@ def _report_lang_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--lang",
         choices=LANGS,
-        default="en",
-        help="language the HTML report is written in, en or fr (default: en); "
-        "the page can switch language itself",
+        help="language the HTML report is written in, en or fr (default: the brand pack's, "
+        "else en); the page can switch language itself",
     )
     _pack_argument(parser)
 
@@ -675,6 +673,8 @@ def _analyze(args: argparse.Namespace) -> int:
         raise UsageError(f"--timeline-limit expects a positive number, got {args.timeline_limit}")
     if args.open and "html" not in formats:
         raise UsageError("--open opens the HTML report", "add html to --format, e.g. html,json")
+    pack = _pack(args.pack) if "html" in formats else None
+    lang = _lang(args.lang, pack)
     ruleset = _load_ruleset(args.rules, console)
 
     _header(console, f"analyzing {args.logs}")
@@ -688,7 +688,7 @@ def _analyze(args: argparse.Namespace) -> int:
         full_timeline=args.full_timeline,
         timeline_limit=args.timeline_limit,
     )
-    written = _write(report, args.output, formats, args.lang, _pack(args.pack))
+    written = _write(report, args.output, formats, lang, pack)
     _summary(
         console,
         report,
@@ -711,6 +711,8 @@ def _demo(args: argparse.Namespace) -> int:
     # print the folder under its real name.
     output = args.output or Path(tempfile.mkdtemp(prefix="vigie-demo-")).resolve()
     _check_output(output)
+    pack = _pack(args.pack)
+    lang = _lang(args.lang, pack)
     ruleset = _load_ruleset(None, console)
     example = demo_for(args.example)
     intro = "the sample logs shipped with Vigie: synthetic AI agent logs and a Linux auth.log"
@@ -731,7 +733,7 @@ def _demo(args: argparse.Namespace) -> int:
         full_timeline=False,
         timeline_limit=DEFAULT_TIMELINE_LIMIT,
     )
-    written = _write(report, output, ["html"], args.lang, _pack(args.pack))
+    written = _write(report, output, ["html"], lang, pack)
     _summary(
         console,
         report,
@@ -925,7 +927,8 @@ def _assess(args: argparse.Namespace) -> int:
         return _write_template(console, args.template)
     formats = _formats(args.format)
     _check_output(args.output)
-    pack = _pack(args.pack)
+    pack = _pack(args.pack) if "html" in formats else None
+    lang = _lang(args.lang, pack)
     logs, year = args.logs, None
     example = None
     if args.demo is not None:  # "" for the generic sample, else a sector example
@@ -1039,9 +1042,9 @@ def _assess(args: argparse.Namespace) -> int:
         # The page and the summary are written in the chosen language; the JSON is data.
         render = ASSESS_RENDERERS[fmt]
         if fmt == "html":
-            text = render(assessment, lang=args.lang, pack=pack)
+            text = render(assessment, lang=lang, pack=pack)
         else:
-            text = render(assessment) if fmt == "json" else render(assessment, lang=args.lang)
+            text = render(assessment) if fmt == "json" else render(assessment, lang=lang)
         path.write_text(text, encoding="utf-8")
         written.append(path)
     _assessment_summary(console, assessment, logs is not None)
@@ -1226,6 +1229,7 @@ def _watch(args: argparse.Namespace) -> int:
     if args.refresh < 1:
         raise UsageError(f"--refresh expects a positive number of seconds, got {args.refresh}")
     _check_output(args.output)
+    watch_pack = _pack(args.pack)
     formats = {path: _followed_format(path) for path in args.files}
     ruleset = _load_ruleset(args.rules, console)
 
@@ -1263,8 +1267,8 @@ def _watch(args: argparse.Namespace) -> int:
         refresh=args.refresh,
         notifier=notifier or (lambda title, message: None),
         console=console,
-        lang=args.lang,
-        pack=_pack(args.pack),
+        lang=_lang(args.lang, watch_pack),
+        pack=watch_pack,
     )
     names = [str(path) for path in args.files]
     if args.windows:
@@ -1339,6 +1343,11 @@ def _ui(args: argparse.Namespace) -> int:
             f"cannot listen on port {args.port}: {exc.strerror or exc}",
             "pick another port, or leave --port out to use a free one",
         ) from exc
+
+
+def _lang(chosen: str | None, pack: Pack | None) -> str:
+    """The language pages are written in: --lang, else the brand pack's, else English."""
+    return chosen or (pack.lang if pack and pack.lang else "en")
 
 
 def _pack(path: str | None) -> Pack | None:

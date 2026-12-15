@@ -450,7 +450,8 @@
     var out = {};
     Object.keys(args || {}).forEach(function (k) {
       var v = args[k];
-      out[k] = v && typeof v === "object" && v.t ? T(v.t, resolve(v.a)) : v;
+      // Brackets of the data (a control's title) must not read as [[glossary]] marks.
+      out[k] = v && typeof v === "object" && v.t ? T(v.t, resolve(v.a)) : (typeof v === "string" ? v.replace(/\[/g, "\u0000") : v);
     });
     return out;
   }
@@ -464,7 +465,7 @@
       if (!VigieShared.known(name)) { return words || ""; }
       return '<button type="button" class="term" data-term="' + name + '" aria-expanded="false">' +
         (words || VigieI18n.escape(T("glossary." + name + ".term"))) + "</button>";
-    });
+    }).replace(/\u0000/g, "&#91;");
   }
   function prose(tag, cls, key, args) { var node = el(tag, cls); node.innerHTML = proseHtml(key, args); return node; }
   // The texts written by the page itself (render.py: prose), again in the current language.
@@ -1654,7 +1655,7 @@
     state.controls.forEach(function (c) {
       rows.push([c.id, c.domain, c.title, c.description, c.mitigations.join(" "), c.techniques.join(" "), c.maturity === null || c.maturity === undefined ? "" : c.maturity, c.notes]);
     });
-    download(fileStem() + ".csv", "text/csv;charset=utf-8", "﻿" + rows.map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n");
+    download(fileStem() + ".csv", "text/csv;charset=utf-8", "\ufeff" + rows.map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n");
   }
   function resultsJson() {
     var r = state.result;

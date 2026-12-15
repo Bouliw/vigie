@@ -288,7 +288,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span></span></div>
-<script type="application/json" id="vigie-i18n">{{ i18n_json({"tour_seen": tour_seen, "platform": platform, "version": version}) }}</script>
+<script type="application/json" id="vigie-i18n">{{ i18n_json({"tour_seen": tour_seen, "sources": sources, "platform": platform, "version": version}) }}</script>
 <script>
 {% include "_i18n.js.j2" %}
 {% include "_shared.js.j2" %}

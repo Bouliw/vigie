@@ -58,7 +58,7 @@ from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import technique_context
 from vigie.attack import default_attack_data
 from vigie.collect import detect_format
-from vigie.demo import demo_for
+from vigie.demo import DEMOS, demo_for
 from vigie.i18n import LANGS, Texts, normalize_lang
 from vigie.icons import ICONS_DIR
 from vigie.models import LEVELS
@@ -186,7 +186,9 @@ class Analysis:
             folder = self.app.reports_dir / self.id
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / "report.html"
-            html = render_html(report, lang=self.app.lang(), pack=self.app.pack)
+            # In the language of the app when the analysis started, as the page showed it.
+            lang = source.get("lang") or self.app.lang()
+            html = render_html(report, lang=lang, pack=self.app.pack)
             target.write_text(html, encoding="utf-8", errors="backslashreplace")
             # What a question asked from the report is answered from (see _ask).
             (folder / "agent.json").write_text(json.dumps(agent_facts(report)), encoding="utf-8")
@@ -227,7 +229,7 @@ class Analysis:
 class WatchSession:
     """Logs followed for the app's Watch tab, in a thread, until stopped."""
 
-    def __init__(self, app: App, paths: list[Path], label: str) -> None:
+    def __init__(self, app: App, paths: list[Path], label: str, lang: str = "en") -> None:
         self.app = app
         self.id = secrets.token_hex(12)
         self.label = label
@@ -245,6 +247,8 @@ class WatchSession:
             refresh=5,
             out=_Discard(),
             notifier=lambda title, message: None,
+            lang=lang,
+            pack=app.pack,
         )
         self.started = time.monotonic()
         self.thread = threading.Thread(target=self.run, daemon=True)
@@ -531,6 +535,7 @@ class App:
             platform=sys.platform,
             favicon="data:image/svg+xml," + _url_quote(icon),
             tour_seen=self.settings()["tour_seen"],
+            sources=self.settings()["sources"],
             **template_values(self.pack),
             **texts.globals(),
         )
@@ -879,6 +884,7 @@ class Handler(BaseHTTPRequestHandler):
             source = {"kind": "path", "path": path, "label": str(path)}
         else:
             raise HTTPError(HTTPStatus.BAD_REQUEST, "unknown source")
+        source["lang"] = app.lang(self.headers.get("Accept-Language") or "")
         analysis = Analysis(app, source)
         app.analyses[analysis.id] = analysis
         analysis.thread.start()
@@ -908,7 +914,8 @@ class Handler(BaseHTTPRequestHandler):
                 "log exports (.ndjson) and AI agent logs (JSON Lines)",
                 "app.err.no_followable",
             )
-        session = WatchSession(self.app, files, str(path))
+        lang = self.app.lang(self.headers.get("Accept-Language") or "")
+        session = WatchSession(self.app, files, str(path), lang)
         self.app.watches[session.id] = session
         session.thread.start()
         self._send_json(
@@ -1032,7 +1039,9 @@ class Handler(BaseHTTPRequestHandler):
         knowledge = default_knowledge()
         profile = None
         if entry and entry.get("kind") == "sample":
-            demo = demo_for(entry.get("demo") or "")
+            # An example this version does not know (a report kept from another version):
+            # the generic one.
+            demo = DEMOS.get(entry.get("demo") or "") or demo_for("")
             questionnaire = questionnaires.load(demo.assessment)
             questionnaire.title = demo.title
             if demo.sector:
@@ -1048,7 +1057,8 @@ class Handler(BaseHTTPRequestHandler):
             detection=detection,
             detection_source=f"the {len(rules)} detection rules shipped with Vigie",
         )
-        return render_assessment(result, lang=self.app.lang(), pack=self.app.pack).encode("utf-8")
+        lang = self.app.lang(self.headers.get("Accept-Language") or "")
+        return render_assessment(result, lang=lang, pack=self.app.pack).encode("utf-8")
 
     def _report_file(self, report_id: str) -> Path:
         if not REPORT_ID.match(report_id) or self.app.recent.get(report_id) is None:

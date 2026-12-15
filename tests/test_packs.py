@@ -201,3 +201,71 @@ def test_the_app_frames_wear_the_pack(tmp_path):
     )
     assert "--accent: #0b5fff;" in render_html(report, pack=pack)
     assert "--accent: #0b5fff;" not in render_html(report)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "rgb(1" + " " * 15 + "2" + " " * 15 + "3" + " " * 15 + "x)",
+        "rgb(" + ", ".join(["1" * 80] * 4) + "x)",
+        "hsla(" + "1." * 30 + ")",
+    ],
+)
+def test_a_wrong_color_fails_at_once(tmp_path, value):
+    import time
+
+    folder = write_pack(tmp_path / "pack", {"light": {"accent": value}})
+    started = time.monotonic()
+    with pytest.raises(PackError, match="is not a color"):
+        load_pack(folder)
+    assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["#0b5fff", "#fff", "rgb(11, 95, 255)", "rgba(0, 0, 0, .12)", "rgb(11 95 255 / 50%)",
+     "hsl(220deg 100% 52%)", "hsla(220, 100%, 52%, 0.5)"],
+)  # fmt: skip
+def test_colors_written_the_usual_ways(tmp_path, value):
+    folder = write_pack(tmp_path / "pack", {"light": {"accent": value}})
+    assert load_pack(folder).light["accent"] == value
+
+
+def test_a_font_with_an_open_quote_is_refused(tmp_path):
+    folder = write_pack(tmp_path / "pack", {"font": '"Example Sans, Arial'})
+    with pytest.raises(PackError, match="font"):
+        load_pack(folder)
+    folder = write_pack(tmp_path / "pack2", {"font": "Arial\n"})
+    with pytest.raises(PackError, match="font"):
+        load_pack(folder)
+
+
+def test_a_broken_pack_in_the_data_folder_is_named(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path))
+    write_pack(tmp_path / "pack", {"light": {"accent": "nope"}})
+    assert find_pack() is None
+    assert "not applied" in capsys.readouterr().err
+
+
+def test_the_pack_language_is_the_default_of_the_commands(tmp_path):
+    from vigie.cli import main
+
+    folder = write_pack(tmp_path / "pack", {"lang": "fr"})
+    assert main(["demo", "--no-open", "-o", str(tmp_path / "fr"), "--pack", str(folder)]) == 0
+    assert '<html lang="fr"' in (tmp_path / "fr" / "report.html").read_text(encoding="utf-8")
+    args = ["demo", "--no-open", "-o", str(tmp_path / "en"), "--pack", str(folder)]
+    assert main([*args, "--lang", "en"]) == 0
+    assert '<html lang="en"' in (tmp_path / "en" / "report.html").read_text(encoding="utf-8")
+
+
+def test_a_wrong_pack_stops_the_command_before_the_analysis(tmp_path, capsys):
+    from vigie.cli import main
+
+    (tmp_path / "pack.json").write_text('{"light": {"accent": "nope"}}', encoding="utf-8")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    args = ["analyze", str(logs), "-o", str(tmp_path / "out"), "--pack", str(tmp_path)]
+    assert main(args) != 0
+    assert "brand pack" in capsys.readouterr().err
+    # Without an HTML page to dress, the pack is not read.
+    assert main([*args, "--format", "json"]) == 0
