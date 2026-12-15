@@ -250,8 +250,8 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_TIMELINE_LIMIT,
         metavar="N",
-        help=f"most events listed in the timeline (default: {DEFAULT_TIMELINE_LIMIT}); "
-        "the report says how many were left out",
+        help=f"most events listed in the timeline (default: {DEFAULT_TIMELINE_LIMIT}): "
+        "the first and the last ones; the report says how many were left out",
     )
     run.add_argument(
         "--all-alerts",
@@ -780,7 +780,6 @@ def _analyze(args: argparse.Namespace) -> int:
         written,
         source=args.logs,
         min_level=args.min_level,
-        timeline_limit=args.timeline_limit,
         elapsed=elapsed,
         browse=args.output / "report.html" if args.open else None,
         tip="add --open to open the report in your browser when the analysis is done"
@@ -825,7 +824,6 @@ def _demo(args: argparse.Namespace) -> int:
         written,
         source=example.logs,
         min_level="low",
-        timeline_limit=DEFAULT_TIMELINE_LIMIT,
         elapsed=elapsed,
         browse=None if args.no_open else output / "report.html",
         tip=None,
@@ -907,7 +905,6 @@ def _summary(
     *,
     source: Path,
     min_level: str,
-    timeline_limit: int,
     elapsed: float,
     browse: Path | None,
     tip: str | None,
@@ -943,9 +940,15 @@ def _summary(
                 f"{report.omitted_alerts} of them in JSON only (see --all-alerts)."
             )
         if report.timeline_omitted:
+            tail = len(report.timeline) - report.timeline_head
+            where = (
+                f"between the first {report.timeline_head} and the last {tail}"
+                if tail
+                else f"after the first {report.timeline_head}"
+            )
             print(
-                f"Timeline: {report.timeline_omitted} event(s) beyond the first "
-                f"{timeline_limit} left out (see --timeline-limit)."
+                f"Timeline: {report.timeline_omitted} event(s) {where} left out "
+                "(see --timeline-limit)."
             )
         if browse is not None:
             _browse(console, browse)
@@ -966,7 +969,10 @@ def _summary(
             f"card{'s' if len(report.cards) != 1 else ''} (--all-alerts shows each one)"
         )
     if report.timeline_omitted:
-        notes.append(f"timeline: {report.timeline_omitted} event(s) left out (--timeline-limit)")
+        notes.append(
+            f"timeline: {report.timeline_omitted} event(s) in the middle left out "
+            "(--timeline-limit)"
+        )
     count = report.alert_count
     show_summary(
         console,

@@ -1,4 +1,5 @@
-"""Bounded reports: the alerts of a busy rule are grouped into cards, by rule and key."""
+"""Bounded reports: the alerts of a busy rule grouped into cards, by rule and key, and
+the timeline's first and last events."""
 
 import json
 from html.parser import HTMLParser
@@ -15,6 +16,7 @@ from vigie.report.render import (
     render_json,
     render_markdown,
 )
+from vigie.timeutils import UTC
 
 from .conftest import FIXTURES, GENERATED_AT, visible_attributes, visible_text
 from .test_lang import english_words, untranslated
@@ -152,3 +154,30 @@ def test_grouped_page_in_french(brute_forces):
     assert "1 fiche sur 2" not in text and "2 sur 3" in text
     assert english_words([visible_text(html, skip=untranslated)]) == set()
     assert english_words(visible_attributes(html, skip=untranslated)) == set()
+
+
+def test_timeline_keeps_the_first_and_the_last_events(brute_forces):
+    full = report_of(brute_forces, full_timeline=True)
+    capped = report_of(brute_forces, full_timeline=True, timeline_limit=7)
+    assert full.timeline_head == len(full.timeline) == 90 and full.timeline_omitted == 0
+    assert capped.timeline_head == 4 and capped.timeline_omitted == 83
+    assert capped.timeline == full.timeline[:4] + full.timeline[-3:]
+    first, last = _ts(full.timeline[3]), _ts(full.timeline[-3])
+    html, text = render_html(capped), render_markdown(capped)
+    assert f"83 events from {first} to {last} are not shown." in html
+    assert f"83 event(s) from {first} to {last} are not shown" in text
+    assert "the first 4 and the last 3; the 83 in between are not shown" in visible_text(html)
+    french = visible_text(render_html(capped, lang="fr"))
+    assert f"83 événements, du {first} au {last}, ne sont pas affichés." in french
+    assert "les 4 premiers et les 3 derniers\u202f; les 83 intermédiaires ne sont pas" in french
+    assert json.loads(render_json(capped))["timeline_head"] == 4
+    one = report_of(brute_forces, full_timeline=True, timeline_limit=1)
+    assert one.timeline == full.timeline[:1] and one.timeline_head == 1
+    assert "the first 1; the 89 after them are not shown" in render_markdown(one)
+    assert "le premier\u202f; les 89 suivants ne sont pas affichés" in visible_text(
+        render_html(one, lang="fr")
+    )
+
+
+def _ts(view):
+    return view.timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%SZ")

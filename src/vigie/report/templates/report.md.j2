@@ -190,12 +190,15 @@ No alert at level {{ r.min_level }} or above.
 ## Timeline
 
 {% if r.full_timeline %}
-Every event read{% else %}Events behind the alerts above{% endif %}, in time order{% if r.timeline_omitted %}; the last {{ r.timeline_omitted }} are not shown{% endif %}.
+Every event read{% else %}Events behind the alerts above{% endif %}, in time order{% if r.timeline_omitted %}: the first {{ r.timeline_head }}{% if r.timeline | length > r.timeline_head %} and the last {{ r.timeline | length - r.timeline_head }}; the {{ r.timeline_omitted }} in between are not shown{% else %}; the {{ r.timeline_omitted }} after them are not shown{% endif %} (`--timeline-limit` sets how many are){% endif %}.
 
 {% if r.timeline %}
 | Time | Host | Source | ID | Event | Alerts |
 |---|---|---|---|---|---|
 {% for e in r.timeline %}
+{% if r.timeline_omitted and loop.index0 == r.timeline_head %}
+| … | | | | {{ r.timeline_omitted }} event(s) from {{ r.timeline[loop.index0 - 1].timestamp | ts }} to {{ e.timestamp | ts }} are not shown | |
+{% endif %}
 | {{ e.timestamp | ts }} | {{ (e.host or "-") | md }} | {{ e.source | md }} | {{ e.event_id if e.event_id is not none else "-" }} | {{ e.summary | md }} | {{ e.alert_titles | map("md") | join("; ") or "-" }} |
 {% endfor %}
 {% else %}

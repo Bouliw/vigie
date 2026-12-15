@@ -155,7 +155,10 @@ def test_timeline_limit(logs, tmp_path, capsys):
     data = json.loads((out / "report.json").read_text(encoding="utf-8"))
     assert len(data["timeline"]) == 3
     assert data["timeline_omitted"] == 138
-    assert "Timeline: 138 event(s) beyond the first 3 left out" in capsys.readouterr().out
+    assert data["timeline_head"] == 2  # the first two events and the last one
+    assert "Timeline: 138 event(s) between the first 2 and the last 1 left out" in (
+        capsys.readouterr().out
+    )
 
 
 def test_empty_folder_warns(tmp_path, capsys):

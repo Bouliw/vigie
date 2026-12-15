@@ -370,9 +370,26 @@
     "timeline.title": "Timeline",
     "timeline.all": "Every event read, in time order",
     "timeline.behind": "Events behind the alerts above, in time order",
-    "timeline.omitted": {
-      "one": "; the last one is not shown",
-      "other": "; the last {n} are not shown"
+    "timeline.first": {
+      "one": "the first {n}",
+      "other": "the first {n}"
+    },
+    "timeline.last": {
+      "one": "the last {n}",
+      "other": "the last {n}"
+    },
+    "timeline.kept_both": {
+      "one": ": {first} and {last}; the {n} in between is not shown",
+      "other": ": {first} and {last}; the {n} in between are not shown"
+    },
+    "timeline.kept_head": {
+      "one": ": {first}; the {n} after them is not shown",
+      "other": ": {first}; the {n} after them are not shown"
+    },
+    "timeline.limit_html": " (<code>--timeline-limit</code> sets how many are)",
+    "timeline.gap": {
+      "one": "{n} event from {first} to {last} is not shown.",
+      "other": "{n} events from {first} to {last} are not shown."
     },
     "timeline.time": "Time",
     "timeline.host": "Host",
@@ -783,9 +800,26 @@
     "timeline.title": "Chronologie",
     "timeline.all": "Tous les événements lus, dans l'ordre chronologique",
     "timeline.behind": "Les événements à l'origine des alertes ci-dessus, dans l'ordre chronologique",
-    "timeline.omitted": {
-      "one": " ; le dernier n'est pas affiché",
-      "other": " ; les {n} derniers ne sont pas affichés"
+    "timeline.first": {
+      "one": "le premier",
+      "other": "les {n} premiers"
+    },
+    "timeline.last": {
+      "one": "le dernier",
+      "other": "les {n} derniers"
+    },
+    "timeline.kept_both": {
+      "one": " : {first} et {last} ; l'événement intermédiaire n'est pas affiché",
+      "other": " : {first} et {last} ; les {n} intermédiaires ne sont pas affichés"
+    },
+    "timeline.kept_head": {
+      "one": " : {first} ; le suivant n'est pas affiché",
+      "other": " : {first} ; les {n} suivants ne sont pas affichés"
+    },
+    "timeline.limit_html": " (<code>--timeline-limit</code> en fixe le nombre)",
+    "timeline.gap": {
+      "one": "{n} événement, du {first} au {last}, n'est pas affiché.",
+      "other": "{n} événements, du {first} au {last}, ne sont pas affichés."
     },
     "timeline.time": "Heure",
     "timeline.host": "Hôte",

@@ -559,7 +559,7 @@ Report: report/report.html, report/report.md
 | `--format html,md,json` | Output formats (default `html,md`) |
 | `--min-level LEVEL` | Lowest severity shown: `informational`, `low` (default), `medium`, `high`, `critical`. Hidden alerts are still counted. |
 | `--full-timeline` | Put every event in the timeline, not only those behind the alerts |
-| `--timeline-limit N` | Most events listed in the timeline (default 5000); the report and the summary say how many were left out |
+| `--timeline-limit N` | Most events listed in the timeline (default 5000): the first and the last ones, so the end of an attack is not cut; the report and the summary say how many were left out in between |
 | `--all-alerts` | One card per alert in the HTML and Markdown reports. By default, a rule with more than 25 alerts gets at most 25 cards: its alerts are grouped by source (the correlation's group-by values, or the host), the busiest first, and the report says what it grouped or left out. The JSON report always lists every alert |
 | `--rules PATH` | Use these Sigma rules (file or folder, repeatable) instead of the shipped ones |
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |

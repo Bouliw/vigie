@@ -439,12 +439,16 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 </section>
 
 <section class="section" id="timeline" aria-labelledby="timeline-h">
-<div class="section-head"><h2 id="timeline-h">{{ t("report.timeline.title") }}</h2>{% if r.timeline %}<p>{{ t("report.timeline.all" if r.full_timeline else "report.timeline.behind") }}{% if r.timeline_omitted %}{{ t("report.timeline.omitted", n=r.timeline_omitted) }}{% endif %}.</p>{% endif %}</div>
+{% set tail = r.timeline | length - r.timeline_head %}
+<div class="section-head"><h2 id="timeline-h">{{ t("report.timeline.title") }}</h2>{% if r.timeline %}<p>{{ t("report.timeline.all" if r.full_timeline else "report.timeline.behind") }}{% if r.timeline_omitted %}{% if tail %}{{ tr("report.timeline.kept_both", first=["report.timeline.first", {"n": r.timeline_head}], last=["report.timeline.last", {"n": tail}], n=r.timeline_omitted) }}{% else %}{{ tr("report.timeline.kept_head", first=["report.timeline.first", {"n": r.timeline_head}], n=r.timeline_omitted) }}{% endif %}{{ t("report.timeline.limit_html") }}{% endif %}.</p>{% endif %}</div>
 {% if r.timeline %}
 <div class="scroll"><table>
 <thead><tr><th>{{ t("report.timeline.time") }}</th><th>{{ t("report.timeline.host") }}</th><th>{{ t("report.timeline.source") }}</th><th>{{ t("report.timeline.id") }}</th><th>{{ t("report.timeline.event") }}</th><th>{{ t("report.timeline.alerts") }}</th></tr></thead>
 <tbody>
 {% for e in r.timeline %}
+{% if r.timeline_omitted and loop.index0 == r.timeline_head %}
+<tr class="gap"><td colspan="6">{{ t("report.timeline.gap", n=r.timeline_omitted, first=r.timeline[loop.index0 - 1].timestamp | ts, last=e.timestamp | ts) }}</td></tr>
+{% endif %}
 <tr{% if e.level %} class="sev-{{ e.level }}" data-level="{{ e.level }}"{% endif %}><td class="time">{{ e.timestamp | ts }}</td><td class="nowrap">{{ e.host or "-" }}</td><td>{{ e.source }}</td>
 <td>{{ e.event_id if e.event_id is not none else "-" }}</td><td class="event">{{ e.summary }}</td>
 <td>{% if e.level %}<span class="badge">{{ lvl(e.level) }}</span> {% endif %}{% for title in e.alert_titles %}{% if title in view.rule_ids %}{{ src("rule:" ~ view.rule_ids[title], "title", title) }}{% else %}{{ title }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>

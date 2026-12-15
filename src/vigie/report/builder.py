@@ -16,7 +16,8 @@ The model holds only what the reader needs, already sorted and filtered:
   for a rule that raised more alerts than ``cards_per_rule``, whose alerts are
   grouped by key and of which only the busiest groups are shown (the JSON
   output keeps every alert);
-* a timeline of the events behind the shown alerts, or of every event;
+* a timeline of the events behind the shown alerts, or of every event: the
+  first and the last ones when there are more than ``timeline_limit``;
 * what was read, skipped, or rejected (files, parser warnings, rule errors).
 """
 
@@ -226,7 +227,8 @@ class Report:
     grouped_rules: list[GroupedRule] = field(default_factory=list)
     timeline: list[EventView] = field(default_factory=list)
     full_timeline: bool = False
-    timeline_omitted: int = 0
+    timeline_omitted: int = 0  # events left out of the timeline, between its head and its tail
+    timeline_head: int = 0  # timeline events before the ones left out (all of them if none)
     files: list[FileReport] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     rule_count: int = 0
@@ -330,9 +332,16 @@ def build_report(
     report.owasp = _owasp_views(report.rules, owasp_mappings, owasp)
 
     # The timeline shows the events behind the shown alerts, or every event on request.
+    # Over the limit, it keeps the first and the last ones: the end of an attack (the
+    # login after a brute force) matters as much as its start.
     selected = events if full_timeline else [event for event in events if id(event) in links]
     report.timeline_omitted = max(0, len(selected) - timeline_limit)
-    report.timeline = [_event_view(event, links) for event in selected[:timeline_limit]]
+    head = len(selected)
+    if report.timeline_omitted:
+        head, tail = timeline_limit - timeline_limit // 2, timeline_limit // 2
+        selected = selected[:head] + selected[len(selected) - tail :]
+    report.timeline_head = head
+    report.timeline = [_event_view(event, links) for event in selected]
     return report
 
 
