@@ -137,42 +137,45 @@ jobs:
       - name: Choose the source, the pack and whether to release
         id: plan
         env:
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-          # The commit of this workflow file. github.* is the caller's context when another
-          # workflow calls this one: github.sha is then a commit of the caller's repository.
+          # The repository and the commit of this workflow file. github.* is the caller's context
+          # when another workflow calls this one: github.repository is then the caller's
+          # repository, and github.sha one of its commits.
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
           CORE_REF: ${{ inputs.core-ref }}
           PACK_ARTIFACT: ${{ inputs.pack-artifact }}
           RELEASE: ${{ inputs.release }}
           TEST_PACK: ${{ inputs.test-pack }}
         run: |
-          case "$WORKFLOW_REF" in
-            "$GITHUB_REPOSITORY/.github/workflows/apps.yml@"*)
-              # Started in this repository, by a version tag or by hand: build that commit.
-              repository=$GITHUB_REPOSITORY
-              ref=$GITHUB_SHA
-              own=true
-              release=false
-              if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-                release=true
-              fi
-              ;;
-            *)
-              # Called from another workflow: build Bouliw/vigie, never the caller's code.
-              repository=Bouliw/vigie
-              ref=${CORE_REF:-$JOB_WORKFLOW_SHA}
-              own=false
-              release=$RELEASE
-              if [ -z "$ref" ]; then
-                echo "::error::Set the core-ref input to the commit of Bouliw/vigie to build."
-                exit 1
-              fi
-              if [ "$release" = true ] && [ "$GITHUB_REF_TYPE" != tag ]; then
-                echo "::error::A release needs a run started by a tag, which names it (here: $GITHUB_REF)."
-                exit 1
-              fi
-              ;;
-          esac
+          if [ -z "$JOB_WORKFLOW_REPOSITORY" ]; then
+            echo "::error::The job context has no workflow_repository: this runner cannot tell who runs the workflow."
+            exit 1
+          fi
+          if [ "$JOB_WORKFLOW_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
+            # Started in this repository, by a version tag or by hand: build that commit.
+            repository=$GITHUB_REPOSITORY
+            ref=$GITHUB_SHA
+            own=true
+            release=false
+            if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              release=true
+            fi
+          else
+            # Called from another repository's workflow: build Bouliw/vigie, never the caller's
+            # code, whatever the caller's workflow file is named.
+            repository=Bouliw/vigie
+            ref=${CORE_REF:-$JOB_WORKFLOW_SHA}
+            own=false
+            release=$RELEASE
+            if [ -z "$ref" ]; then
+              echo "::error::Set the core-ref input to the commit of Bouliw/vigie to build."
+              exit 1
+            fi
+            if [ "$release" = true ] && [ "$GITHUB_REF_TYPE" != tag ]; then
+              echo "::error::A release needs a run started by a tag, which names it (here: $GITHUB_REF)."
+              exit 1
+            fi
+          fi
           if ! [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
             echo "::error::core-ref is not a commit, tag or branch name."
             exit 1

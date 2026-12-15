@@ -5,6 +5,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -310,3 +312,88 @@ class TestWorkflows:
             assert pins, name
             for n in pins:
                 assert lines[n + 1].strip().startswith("--hash=sha256:"), (name, lines[n])
+
+
+# The macOS and Linux shells run the workflow scripts below; on Windows, "bash" is often the WSL
+# launcher with no Linux inside.
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="the workflow scripts need bash on macOS or Linux",
+)
+
+
+def step(workflow: str, job: str, name: str) -> dict:
+    found = yaml.safe_load(workflow)["jobs"][job]["steps"]
+    return next(s for s in found if s.get("name") == name)
+
+
+def run_step(script: str, env: dict[str, str], tmp_path: Path) -> tuple[int, dict[str, str]]:
+    """Run a step's script as the runner does (bash -eo pipefail), with its outputs."""
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), **env},
+        timeout=60,
+        check=False,
+    )
+    lines = output.read_text(encoding="utf-8").splitlines()
+    return result.returncode, dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+PLAN = {
+    "GITHUB_SHA": "a" * 40,
+    "GITHUB_EVENT_NAME": "push",
+    "GITHUB_REF": "refs/tags/v1.0.0",
+    "GITHUB_REF_TYPE": "tag",
+    "GITHUB_REF_NAME": "v1.0.0",
+    "JOB_WORKFLOW_SHA": "b" * 40,
+    "CORE_REF": "",
+    "PACK_ARTIFACT": "",
+    "RELEASE": "false",
+    "TEST_PACK": "false",
+}
+
+
+@needs_bash
+class TestWhatToBuild:
+    """The plan job of the apps workflow: its commit in this repository, Bouliw/vigie otherwise."""
+
+    @pytest.fixture
+    def plan(self, workflows, tmp_path):
+        name = "Choose the source, the pack and whether to release"
+        script = step(workflows["apps.yml"], "plan", name)["run"]
+        return lambda **env: run_step(script, {**PLAN, **env}, tmp_path)
+
+    def test_a_version_tag_of_this_repository(self, plan):
+        code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie")
+        assert code == 0
+        assert out["repository"] == "Bouliw/vigie"
+        assert out["ref"] == "a" * 40
+        assert (out["own-release"], out["release"]) == ("true", "true")
+
+    def test_a_caller_whose_workflow_is_also_named_apps_yml(self, plan):
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps",
+            GITHUB_WORKFLOW_REF="org/apps/.github/workflows/apps.yml@refs/tags/v1.0.0",
+            WORKFLOW_REF="org/apps/.github/workflows/apps.yml@refs/tags/v1.0.0",
+            JOB_WORKFLOW_REPOSITORY="Bouliw/vigie",
+            RELEASE="true",
+        )
+        assert code == 0
+        assert out["repository"] == "Bouliw/vigie"
+        assert out["ref"] == "b" * 40  # the commit in the caller's uses:, not the caller's
+        assert (out["own-release"], out["release"]) == ("false", "true")
+
+    def test_core_ref(self, plan):
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie", CORE_REF="v0.9.0"
+        )
+        assert (code, out["ref"]) == (0, "v0.9.0")
+
+    def test_no_job_context(self, plan):
+        code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="")
+        assert code == 1
+        assert out == {}

@@ -2,6 +2,6 @@
 paths:
   .github/workflows/apps.yml:
     ignore:
-      # job.workflow_sha, the commit of the workflow file that defines the job (GitHub's contexts
-      # reference), is newer than actionlint 1.7.12.
-      - 'property "workflow_sha" is not defined in object type'
+      # job.workflow_repository and job.workflow_sha, the repository and the commit of the workflow
+      # file that defines the job (GitHub's contexts reference), are newer than actionlint 1.7.12.
+      - 'property "workflow_(repository|sha)" is not defined in object type'
