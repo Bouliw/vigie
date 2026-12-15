@@ -36,6 +36,7 @@ import json
 import re
 import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
@@ -56,6 +57,23 @@ LEVEL_NAMES_5 = (
 )
 MITIGATION_ID = re.compile(r"\b(AML\.M\d{4}|M\d{4})\b", re.IGNORECASE)
 TECHNIQUE_ID = re.compile(r"\b(AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b", re.IGNORECASE)
+# What zipfile raises on a damaged archive besides BadZipFile: an unknown compression, a
+# stream that does not decompress, a truncated entry, a name that does not decode.
+ZIP_ERRORS: tuple[type[Exception], ...] = (
+    zipfile.BadZipFile,
+    NotImplementedError,
+    RuntimeError,
+    EOFError,
+    OSError,
+    ValueError,
+    zlib.error,
+)
+try:
+    import lzma
+
+    ZIP_ERRORS += (lzma.LZMAError,)
+except ImportError:  # a Python built without lzma cannot open such entries at all
+    pass
 NOT_ASSESSED = {
     "",
     "-",
@@ -287,13 +305,6 @@ def parse_bytes(
     return questionnaire
 
 
-def load_data(
-    name: str, data: bytes, scale: int | None = None, unmapped_ok: bool = False
-) -> Questionnaire:
-    """Read a questionnaire from the bytes of a file called ``name`` (CSV, Excel or JSON)."""
-    return parse_bytes(data, name, scale=scale, unmapped_ok=unmapped_ok)
-
-
 def parse_csv(
     text: str, scale: int | None = None, source: str = "", unmapped_ok: bool = False
 ) -> Questionnaire:
@@ -505,40 +516,51 @@ def read_xlsx_sheets(data: bytes, first_only: bool = False) -> list[tuple[str, l
     """The sheets of an .xlsx workbook, in order, as (name, rows of text)."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except ZIP_ERRORS as exc:
         raise QuestionnaireError("not an Excel .xlsx file") from exc
-    with archive:
-        names = set(archive.namelist())
-        ns = {
-            "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-            "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-            "p": "http://schemas.openxmlformats.org/package/2006/relationships",
+    try:
+        return _read_sheets(archive, first_only)
+    except QuestionnaireError:
+        raise
+    except (*ZIP_ERRORS, ElementTree.ParseError) as exc:
+        # A damaged workbook: a part that does not decompress, XML that does not parse.
+        raise QuestionnaireError("the Excel workbook is damaged") from exc
+    finally:
+        archive.close()
+
+
+def _read_sheets(archive: zipfile.ZipFile, first_only: bool) -> list[tuple[str, list[list[str]]]]:
+    names = set(archive.namelist())
+    ns = {
+        "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "p": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
+    paths: list[tuple[str, str]] = []
+    if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
+        workbook = _xml(archive, "xl/workbook.xml")
+        rels = _xml(archive, "xl/_rels/workbook.xml.rels")
+        targets = {
+            rel.get("Id"): rel.get("Target", "").lstrip("/")
+            for rel in rels.findall("p:Relationship", ns)
         }
-        paths: list[tuple[str, str]] = []
-        if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            workbook = _xml(archive, "xl/workbook.xml")
-            rels = _xml(archive, "xl/_rels/workbook.xml.rels")
-            targets = {
-                rel.get("Id"): rel.get("Target", "").lstrip("/")
-                for rel in rels.findall("p:Relationship", ns)
-            }
-            for sheet in workbook.findall("m:sheets/m:sheet", ns):
-                target = targets.get(sheet.get(f"{{{ns['r']}}}id"), "")
-                if target:
-                    path = target if target.startswith("xl/") else f"xl/{target}"
-                    paths.append((sheet.get("name", ""), path))
-        paths = [(name, path) for name, path in paths if path in names]
-        if not paths and "xl/worksheets/sheet1.xml" in names:
-            paths = [("", "xl/worksheets/sheet1.xml")]
-        if not paths:
-            raise QuestionnaireError("the workbook has no readable sheet")
-        if first_only:
-            paths = paths[:1]
-        shared: list[str] = []
-        if "xl/sharedStrings.xml" in names:
-            for item in _xml(archive, "xl/sharedStrings.xml").findall("m:si", ns):
-                shared.append("".join(text.text or "" for text in item.iter(f"{{{ns['m']}}}t")))
-        return [(name, _sheet_rows(_xml(archive, path), shared, ns)) for name, path in paths]
+        for sheet in workbook.findall("m:sheets/m:sheet", ns):
+            target = targets.get(sheet.get(f"{{{ns['r']}}}id"), "")
+            if target:
+                path = target if target.startswith("xl/") else f"xl/{target}"
+                paths.append((sheet.get("name", ""), path))
+    paths = [(name, path) for name, path in paths if path in names]
+    if not paths and "xl/worksheets/sheet1.xml" in names:
+        paths = [("", "xl/worksheets/sheet1.xml")]
+    if not paths:
+        raise QuestionnaireError("the workbook has no readable sheet")
+    if first_only:
+        paths = paths[:1]
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in names:
+        for item in _xml(archive, "xl/sharedStrings.xml").findall("m:si", ns):
+            shared.append("".join(text.text or "" for text in item.iter(f"{{{ns['m']}}}t")))
+    return [(name, _sheet_rows(_xml(archive, path), shared, ns)) for name, path in paths]
 
 
 def _sheet_rows(

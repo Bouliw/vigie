@@ -40,8 +40,10 @@ my-pack/
   downloads/*              files the page offers to download
 ```
 
-Every path is relative to the root and stays inside it. A pack can be zipped
-(the root may be the top folder of the .zip).
+Every path is relative to the root and stays inside it. A pack can be zipped;
+the root may be the top folder of the .zip, the one that holds `vigie-pack.json`,
+and then what lies beside it is not part of the pack. What the Finder of macOS
+adds to a .zip (`__MACOSX/`, `._` files) is left out.
 
 ## vigie-pack.json
 
@@ -85,14 +87,19 @@ loads in an older Vigie of the same format.
   `unassessed`) and, for each status, the color of text written on it
   (`facilitated_text`, ...; white by default). The page uses `accent` in light
   mode.
-- `min_font_pt` (6 to 14) is the smallest text the client report may use.
+- `min_font_pt` (7 to 12) is the smallest text the client report may use: under
+  7 pt is unreadable, over 12 pt a slide no longer holds its content.
 - Boxes are `[x, y, width, height]` in points on a 960 x 540 pt slide (16:9).
 - The logo is a PNG of at most 1 MB.
 - `pptx.template` is a PowerPoint file (at most 15 MB) whose slide master,
   layouts and theme the client report reuses; its slides, if any, are dropped.
   `pptx.layout` names the layout the report's slides are put on; its title
   placeholder takes the slide title and `content_box` must leave room for what
-  the master draws (logo, footer).
+  the master draws (logo, footer). What the report keeps of the template (its
+  master, layouts, theme and what they use) may not link to a file or an address
+  outside it, nor hold an embedded object, an ActiveX control or macros: a
+  template that does is refused, since every client would open it. Its own
+  slides, dropped, are not checked.
 
 ## Translations
 
@@ -144,10 +151,11 @@ Its words are added to Vigie's own.
 | What | Limit |
 |---|---|
 | a pack, expanded | 60 MB, 400 files |
+| what a pack uses | 60 MB and 400 files; a file used twice counts twice |
 | one file | 20 MB (downloads 10 MB, template 15 MB, logo 1 MB) |
 | a file of a .zip | may expand at most 200 times |
 | messages per locale | 10,000 |
-| questionnaires, presets, downloads, mapping files | 100 each |
+| questionnaires, presets, downloads, mapping files, locales | 100 each |
 
 A .zip may not hold links, encrypted files, absolute paths or `..`; a folder
 may not hold links.

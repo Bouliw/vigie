@@ -60,7 +60,8 @@
       },
       logo: logo,
       footer: typeof raw.footer === "string" ? raw.footer.slice(0, 200) : "",
-      // Nothing under 7 pt, and nothing so large that a slide can no longer hold its content.
+      // Nothing under 7 pt, and nothing so large that a slide can no longer hold its content: the
+      // range a pack's theme is held to (vigie/packs/theme.py: MIN_FONT_PT).
       min_font_pt: isFinite(min) && raw.min_font_pt !== null ? Math.min(12, Math.max(7, min)) : 7,
       pptx: {
         template: typeof rp.template === "string" && rp.template.length > 0 && rp.template.length <= MAX_TEMPLATE ? rp.template : null,
@@ -1533,6 +1534,24 @@
     return xml.replace(new RegExp("<p:" + tag + "\\b[^>]*/>|<p:" + tag + "\\b[^>]*>[\\s\\S]*?</p:" + tag + ">", "g"), "");
   }
 
+  // Relationships to what Office runs or loads: embedded objects and packages, ActiveX controls,
+  // macros (vigie/packs/theme.py: ACTIVE_RELATIONSHIPS). A pack whose template has any, or links
+  // to a file or address outside it, is refused when it is loaded; a report leaves them out all
+  // the same, so that nothing of the kind reaches a client.
+  var ACTIVE = /\/(oleObject|package|control|activeXControl|activeXControlBinary|vbaProject|vbaProjectSignature|vbaProjectSignatureAgile|vbaProjectSignatureV3|attachedTemplate|keyMapCustomizations|wordVbaData)$/i;
+  function inert(r) { return !r.external && !ACTIVE.test(r.type); }
+  // A part's XML without what pointed to relationships left out: the graphic frame of an
+  // embedded object, an ActiveX control, else the attribute (a linked picture, a hyperlink).
+  function scrub(xml, ids) {
+    var list = ids.map(function (id) { return id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("|");
+    var ref = "\\sr:[A-Za-z]+\\s*=\\s*([\"'])(?:" + list + ")\\1", one = new RegExp(ref);
+    function unless(m) { return one.test(m) ? "" : m; }
+    xml = xml.replace(/<p:graphicFrame\b[\s\S]*?<\/p:graphicFrame>/g, unless)
+      .replace(/<p:control\b[^>]*\/>|<p:control\b[^>]*>[\s\S]*?<\/p:control>/g, unless)
+      .replace(/<p:controls>\s*<\/p:controls>|<p:controls\/>/g, "");
+    return xml.replace(new RegExp(ref, "g"), "");
+  }
+
   // The deck on a template: its masters, layouts and theme are kept, its own slides (and what
   // only they used: notes, comments, pictures) removed, ours added on the layout the theme names.
   // A template's package, read: its presentation, master, layouts, the layout the theme names
@@ -1614,8 +1633,8 @@
       var o = { tf: tp.tf, fonts: { h: "+mj-lt", b: "+mn-lt" }, title: layout.title ? "placeholder" : "box", titleType: layout.title || "title", images: {} };
       var logo = logoBytes(model, theme);
       if (logo) { o.images.logo = "rId2"; o.logoTarget = "../media/vigie-logo.png"; }
-      // Out with the template's slides and what points at them.
-      var kept = presRels.filter(function (r) { return !/\/slide$/.test(r.type); }), used = {};
+      // Out with the template's slides and what points at them, and with what is not inert.
+      var kept = presRels.filter(function (r) { return !/\/slide$/.test(r.type) && inert(r); }), used = {};
       kept.forEach(function (r) { used[r.id] = true; });
       var next = 1, newRels = [], sldIds = [];
       model.slides.forEach(function (slide, i) {
@@ -1628,7 +1647,7 @@
       var list = "<p:sldIdLst>" + sldIds.join("") + "</p:sldIdLst>";
       pres = /<p:sldSz\b/.test(pres) ? pres.replace(/<p:sldSz\b/, function (m) { return list + m; }) : pres.replace(/<p:notesSz\b/, function (m) { return list + m; });
       changed[presPath] = pres;
-      var rootKept = rootRels.filter(function (r) { return !/\/metadata\/thumbnail$/.test(r.type); });
+      var rootKept = rootRels.filter(function (r) { return !/\/metadata\/thumbnail$/.test(r.type) && inert(r); });
       var coreRel = rootKept.filter(function (r) { return /\/metadata\/core-properties$/.test(r.type); })[0];
       var appRel = rootKept.filter(function (r) { return /\/extended-properties$/.test(r.type); })[0];
       var corePath = coreRel ? resolvePart("", coreRel.target) : "docProps/core.xml", appPath = appRel ? resolvePart("", appRel.target) : "docProps/app.xml";
@@ -1638,7 +1657,7 @@
       var keep = {}, queue = [];
       function visit(base, rels) {
         rels.forEach(function (r) {
-          if (r.external) { return; }
+          if (!inert(r)) { return; }
           var part = real(resolvePart(base, r.target));
           if (part && !keep[part]) { keep[part] = true; queue.push(part); }
         });
@@ -1648,6 +1667,13 @@
         var part = queue.shift();
         visit(part, part === presPath ? kept : parseRels(read(relsPath(part))));
       }
+      // The relationships each kept part loses, and its XML without what used them.
+      var lost = {};
+      Object.keys(keep).forEach(function (part) {
+        var rels = parseRels(read(relsPath(part))), ids = rels.filter(function (r) { return !inert(r); }).map(function (r) { return r.id; });
+        if (ids.length) { lost[part] = { rels: rels.filter(inert), ids: ids }; }
+      });
+      if (lost[presPath]) { changed[presPath] = scrub(changed[presPath], lost[presPath].ids); }
       var out = [], names = {};
       function add(name, data) { names[name.toLowerCase()] = true; out.push({ name: name, data: typeof data === "string" ? utf8(data) : data }); }
       var slides = slideFiles(model, o, "../" + layout.path.replace(/^ppt\//, ""), 1);
@@ -1658,6 +1684,8 @@
         if (owner ? !(real(ownerPart) && keep[real(ownerPart)]) : !keep[name]) { dropped[name] = true; return; }
         if (name === real(corePath) || name === real(appPath)) { return; }
         if (name === presRelsPath) { return; }
+        if (owner && lost[real(ownerPart)]) { add(name, relsXml(lost[real(ownerPart)].rels)); return; }
+        if (lost[name] && name !== presPath) { add(name, scrub(read(name), lost[name].ids)); return; }
         add(name, name in changed ? changed[name] : files[name]);
       });
       add(presRelsPath, relsXml(kept.concat(newRels)));
@@ -1679,7 +1707,8 @@
         var nm = (attr(t, "PartName") || "").replace(/^\//, "").toLowerCase();
         return names[nm] && !/^ppt\/slides\/slide\d+\.xml$/.test(nm) && nm !== corePath.toLowerCase() && nm !== appPath.toLowerCase();
       }).map(function (t) {
-        return t.replace(/presentationml\.(template|slideshow)\.main\+xml/, "presentationml.presentation.main+xml");
+        return t.replace(/presentationml\.(template|slideshow)\.main\+xml/, "presentationml.presentation.main+xml")
+          .replace(/application\/vnd\.ms-powerpoint\.(presentation|template|slideshow|addin)\.macroEnabled\.main\+xml/i, CT + "presentation.main+xml");
       });
       slides.forEach(function (sl) { overrides.push("<Override PartName=\"/" + sl.name + "\" ContentType=\"" + CT + "slide+xml\"/>"); });
       overrides.push("<Override PartName=\"/" + corePath + "\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>");

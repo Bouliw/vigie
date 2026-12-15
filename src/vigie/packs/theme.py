@@ -17,19 +17,30 @@ another one, ``theme.json``::
 
 Paths are relative to the root of the pack. Boxes are ``[x, y, width, height]``
 in points on a 960 x 540 pt slide (16:9). Every value is checked: colors are
-``#rrggbb``, font names letters, digits, spaces and hyphens, the logo a PNG of
-at most 1 MB and the template a PowerPoint file of at most 15 MB. What the page
-receives has the files inline (base64), so the page reads nothing from outside.
+``#rrggbb``, font names letters, digits, spaces and hyphens, ``min_font_pt`` from
+7 to 12, the logo a PNG of at most 1 MB and the template a PowerPoint file of at
+most 15 MB. What the page receives has the files inline (base64), so the page
+reads nothing from outside.
+
+The template's master, layouts and theme go into every client report, so what
+they keep is checked too (``check_template``): no link to a file or address
+outside the deck, no embedded object, ActiveX control or macro.
 """
 
 from __future__ import annotations
 
 import base64
 import copy
+import io
 import re
 import struct
+import zipfile
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote
+from xml.etree import ElementTree
+
+from vigie.assess.questionnaire import ZIP_ERRORS
 
 COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 FONT = re.compile(r"^[A-Za-z0-9 \-]{1,64}$")
@@ -37,6 +48,32 @@ LAYOUT = re.compile(r"^[^\x00-\x1f<>&\"]{1,80}$")
 SLIDE = (960.0, 540.0)
 MAX_LOGO_BYTES = 1024 * 1024
 MAX_TEMPLATE_BYTES = 15 * 1024 * 1024
+MIN_FONT_PT = (7, 12)  # what the report's layout can hold: smaller is unreadable, larger overflows
+# A template's package, as the page reads it (_restitution.js.j2: unzip).
+MAX_TEMPLATE_PARTS = 5000
+MAX_TEMPLATE_EXPANDED = 300 * 1024 * 1024
+MAX_RELS_BYTES = 5 * 1024 * 1024
+RELATIONSHIPS = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
+# Relationships to what Office runs or loads: embedded objects and packages, ActiveX
+# controls, macros. The page leaves them out of a report (templatePptx); a pack may not
+# hold them.
+ACTIVE_RELATIONSHIPS = frozenset(
+    {
+        "oleobject",
+        "package",
+        "control",
+        "activexcontrol",
+        "activexcontrolbinary",
+        "vbaproject",
+        "vbaprojectsignature",
+        "vbaprojectsignatureagile",
+        "vbaprojectsignaturev3",
+        "attachedtemplate",
+        "keymapcustomizations",
+        "wordvbadata",
+    }
+)
+ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
 STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "unassessed")
 COLOR_KEYS = (
     "primary",
@@ -121,8 +158,9 @@ def check_theme(raw: object, read: Reader) -> dict[str, Any]:
             raise ThemeError(f"font {key} must be a font name (letters, digits, spaces, -)")
         theme["fonts"][key] = value
     size = raw.get("min_font_pt", theme["min_font_pt"])
-    if not isinstance(size, (int, float)) or isinstance(size, bool) or not 6 <= size <= 14:
-        raise ThemeError("min_font_pt must be a number from 6 to 14")
+    low, high = MIN_FONT_PT
+    if not isinstance(size, (int, float)) or isinstance(size, bool) or not low <= size <= high:
+        raise ThemeError(f"min_font_pt must be a number from {low} to {high}")
     theme["min_font_pt"] = float(size)
     footer = raw.get("footer", "")
     if not isinstance(footer, str) or len(footer) > 120 or re.search(r"[\x00-\x1f]", footer):
@@ -159,8 +197,111 @@ def check_theme(raw: object, read: Reader) -> dict[str, Any]:
         data = read(template, MAX_TEMPLATE_BYTES)
         if not data.startswith(b"PK\x03\x04"):
             raise ThemeError(f"{template}: not a PowerPoint file")
+        check_template(data, template)
         theme["pptx"]["template"] = base64.b64encode(data).decode("ascii")
     return theme
+
+
+def check_template(data: bytes, name: str = "the template") -> None:
+    """Refuse a template that would bring links, embedded objects or macros into reports.
+
+    The page keeps what the package reaches from its root once the template's own
+    slides are set aside (its master, layouts, theme and what they use): those parts
+    may not link to anything outside the file, nor be or use an embedded object or
+    package, an ActiveX control or a macro. A link there (an image or a hyperlink to
+    ``file://server/share``) would be followed by PowerPoint on the client's computer.
+    """
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except ZIP_ERRORS as exc:
+        raise ThemeError(f"{name}: not a PowerPoint file") from exc
+    with archive:
+        infos = [info for info in archive.infolist() if not info.is_dir()]
+        if len(infos) > MAX_TEMPLATE_PARTS:
+            raise ThemeError(f"{name}: more than {MAX_TEMPLATE_PARTS} parts")
+        if sum(info.file_size for info in infos) > MAX_TEMPLATE_EXPANDED:
+            raise ThemeError(f"{name}: expands to more than {MAX_TEMPLATE_EXPANDED >> 20} MB")
+        parts = {info.filename.lower(): info for info in infos}
+
+        def relationships(part: str) -> list[tuple[str, str, bool]]:
+            """(type, target, external) of each relationship of ``part`` ("" for the root)."""
+            folder, _, base = part.rpartition("/")
+            info = parts.get(f"{folder}/_rels/{base}.rels".lstrip("/").lower())
+            if info is None:
+                return []
+            if info.file_size > MAX_RELS_BYTES:
+                raise ThemeError(f"{name}: {info.filename} is too large")
+            try:
+                root = ElementTree.fromstring(archive.read(info))
+            except (*ZIP_ERRORS, ElementTree.ParseError) as exc:
+                raise ThemeError(f"{name}: {info.filename} is damaged") from exc
+            return [
+                (
+                    rel.get("Type", ""),
+                    rel.get("Target", ""),
+                    rel.get("TargetMode", "").lower() == "external",
+                )
+                for rel in root.iter(RELATIONSHIPS)
+            ]
+
+        kept: set[str] = set()
+        queue = [""]
+        presentation = None
+        while queue:
+            part = queue.pop()
+            for kind, target, external in relationships(part):
+                short = kind.rsplit("/", 1)[-1]
+                where = part or "the package"
+                if external:
+                    shown = target if len(target) <= 80 else target[:79] + "…"
+                    raise ThemeError(
+                        f"{name}: {where} links to {shown!r}, outside the file; a template "
+                        "may not link to other files or addresses"
+                    )
+                if short.lower() in ACTIVE_RELATIONSHIPS:
+                    raise ThemeError(
+                        f"{name}: {where} uses {short}; a template may not hold embedded "
+                        "objects, ActiveX controls or macros"
+                    )
+                found = _part(part, target)
+                if part == "" and short == "officeDocument":
+                    presentation = found.lower()
+                if (part == "" and short == "thumbnail") or (
+                    short == "slide" and part.lower() == presentation
+                ):
+                    continue  # the template's own slides and thumbnail are left out
+                if found.lower() in parts and found.lower() not in kept:
+                    kept.add(found.lower())
+                    queue.append(found)
+        for part in sorted(kept):
+            if ACTIVE_PART.search(part):
+                raise ThemeError(
+                    f"{name}: {parts[part].filename} is an embedded object, an ActiveX "
+                    "control or a macro, which a template may not hold"
+                )
+        types = parts.get("[content_types].xml")
+        if types is not None and types.file_size <= MAX_RELS_BYTES:
+            try:
+                text = archive.read(types).decode("utf-8", "replace")
+            except ZIP_ERRORS as exc:
+                raise ThemeError(f"{name}: [Content_Types].xml is damaged") from exc
+            if "macroenabled" in text.lower():
+                raise ThemeError(f"{name}: a presentation with macros, which a template may not be")
+
+
+def _part(base: str, target: str) -> str:
+    """The part a relationship of ``base`` points to: its target, resolved from base's folder."""
+    target = unquote(target)
+    if target.startswith("/"):
+        return target.lstrip("/")
+    parts = base.split("/")[:-1]
+    for segment in target.split("/"):
+        if segment == "..":
+            if parts:
+                parts.pop()
+        elif segment not in (".", ""):
+            parts.append(segment)
+    return "/".join(parts)
 
 
 def _box(value: object, where: str) -> list[float]:

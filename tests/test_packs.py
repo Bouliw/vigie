@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
 
-from vigie import cli
+from vigie import cli, packs
 from vigie.assess import questionnaire as q
 from vigie.assess.engine import assess
 from vigie.assess.library import LibraryError, load_library, parse_library, to_csv
@@ -64,6 +67,81 @@ def zipped(folder: Path, target: Path, prefix: str = "") -> Path:
             if path.is_file():
                 archive.write(path, prefix + path.relative_to(folder).as_posix())
     return target
+
+
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+
+def _rels(*rels: tuple[str, str, str]) -> str:
+    """A .rels part: (type, target, mode) for each relationship."""
+    body = "".join(
+        f'<Relationship Id="rId{n}" Type="{kind}" Target="{target}"'
+        + (f' TargetMode="{mode}"' if mode else "")
+        + "/>"
+        for n, (kind, target, mode) in enumerate(rels, start=1)
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.'
+        f'openxmlformats.org/package/2006/relationships">{body}</Relationships>'
+    )
+
+
+def _package(
+    master: tuple = (), presentation: tuple = (), slide: tuple = (), parts: dict | None = None
+) -> bytes:
+    """A PowerPoint package with a master and a slide, and more relationships where asked."""
+    files = {
+        "[Content_Types].xml": "<Types/>",
+        "_rels/.rels": _rels((REL + "officeDocument", "ppt/presentation.xml", "")),
+        "ppt/presentation.xml": "<p:presentation/>",
+        "ppt/_rels/presentation.xml.rels": _rels(
+            (REL + "slideMaster", "slideMasters/slideMaster1.xml", ""),
+            (REL + "slide", "slides/slide1.xml", ""),
+            *presentation,
+        ),
+        "ppt/slideMasters/slideMaster1.xml": "<p:sldMaster/>",
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels": _rels(
+            (REL + "theme", "../theme/theme1.xml", ""), *master
+        ),
+        "ppt/theme/theme1.xml": "<a:theme/>",
+        "ppt/slides/slide1.xml": "<p:sld/>",
+        "ppt/slides/_rels/slide1.xml.rels": _rels(
+            (REL + "slideLayout", "../slideLayouts/slideLayout1.xml", ""), *slide
+        ),
+        **(parts or {}),
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def _rewrite(data: bytes, name: str, method: int | None = None, old=b"", new=b"") -> bytes:
+    """``data``, a .zip, with the compression method of ``name`` or some of its bytes changed."""
+    info = zipfile.ZipFile(io.BytesIO(data)).getinfo(name)
+    out = bytearray(data.replace(old, new) if old else data)
+    if method is not None:
+        struct.pack_into("<H", out, info.header_offset + 8, method)
+        central = out.index(b"PK\x01\x02")
+        while out[central + 46 : central + 46 + len(name)] != name.encode():
+            central = out.index(b"PK\x01\x02", central + 4)
+        struct.pack_into("<H", out, central + 10, method)
+    return bytes(out)
+
+
+def _zip_of(entries: dict[str, bytes], method: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def zlib_of(data: bytes) -> bytes:
+    """``data`` deflated as a .zip stores it (raw, without a zlib header)."""
+    packer = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -15)
+    return packer.compress(data) + packer.flush()
 
 
 # --------------------------------------------------------------------------- the example
@@ -161,6 +239,166 @@ def test_a_link_in_a_folder_pack_is_refused(pack_dir, tmp_path):
         load_pack(pack_dir)
 
 
+THEMED = json.dumps({"pack_format": 1, "id": "z", "name": "Z", "theme": "theme.json"}).encode()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        # A byte changed in a stored file: its CRC no longer matches.
+        lambda: _rewrite(
+            _zip_of({MANIFEST: THEMED, "theme.json": b'{"name": "X"}'}, zipfile.ZIP_STORED),
+            "theme.json",
+            old=b'{"name": "X"}',
+            new=b'{"name": "Y"}',
+        ),
+        # A compression method zipfile does not know.
+        lambda: _rewrite(
+            _zip_of({MANIFEST: THEMED, "theme.json": b'{"name": "X"}'}, zipfile.ZIP_STORED),
+            "theme.json",
+            method=99,
+        ),
+        # A deflated stream that does not inflate.
+        lambda: _rewrite(
+            _zip_of({MANIFEST: THEMED, "theme.json": b'{"name": "X"}' + b" " * 400}),
+            "theme.json",
+            method=zipfile.ZIP_DEFLATED,
+            old=zlib_of(b'{"name": "X"}' + b" " * 400)[:6],
+            new=b"\xff" * 6,
+        ),
+        # The central directory names a compression the entry does not use.
+        lambda: _rewrite(
+            _zip_of({MANIFEST: THEMED, "theme.json": b'{"name": "X"}'}, zipfile.ZIP_STORED),
+            "theme.json",
+            method=zipfile.ZIP_BZIP2,
+        ),
+    ],
+)
+def test_a_damaged_zip_is_a_pack_error(tmp_path, capsys, damage):
+    archive = tmp_path / "damaged.zip"
+    archive.write_bytes(damage())
+    with pytest.raises(PackError, match="damaged"):
+        load_pack(archive)
+    assert run("pack", "check", str(archive)) == 1
+    assert "damaged" in capsys.readouterr().err
+    code = run("assess", "--pack", str(archive), "-o", str(tmp_path / "o"), "--no-open")
+    assert code == 2 and "damaged" in capsys.readouterr().err
+
+
+def _workbook(sheet: str, shared: str = "", method: int = zipfile.ZIP_DEFLATED) -> bytes:
+    """An .xlsx workbook with one sheet, its XML as given."""
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    return _zip_of(
+        {
+            "xl/workbook.xml": f'<workbook {ns} xmlns:r="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships"><sheets><sheet name="Q" r:id="rId1"/>'
+            "</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels": _rels((REL + "worksheet", "worksheets/sheet1.xml", "")),
+            "xl/worksheets/sheet1.xml": sheet,
+            **({"xl/sharedStrings.xml": shared} if shared else {}),
+        },
+        method,
+    )
+
+
+@pytest.mark.parametrize(
+    "workbook",
+    [
+        _workbook("<worksheet><sheetData><row>"),  # XML cut short
+        _workbook(
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetData><row r="1"><c r="A1" t="s"><v>one</v></c></row></sheetData></worksheet>'
+        ),  # a shared string that is not a number
+        _rewrite(
+            _workbook("<worksheet/>", method=zipfile.ZIP_STORED),
+            "xl/worksheets/sheet1.xml",
+            old=b"<worksheet/>",
+            new=b"<worksheet!>",
+        ),  # a bad CRC
+    ],
+)
+def test_a_damaged_workbook_is_a_questionnaire_error(tmp_path, pack_dir, capsys, workbook):
+    with pytest.raises(q.QuestionnaireError):
+        q.parse_bytes(workbook, "audit.xlsx")
+    (pack_dir / "questionnaires" / "audit.xlsx").write_bytes(workbook)
+    data = manifest(pack_dir)
+    data["questionnaires"].append(
+        {"id": "audit", "title": "Audit", "file": "questionnaires/audit.xlsx"}
+    )
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match=r"audit\.xlsx"):
+        load_pack(pack_dir)
+    (tmp_path / "audit.xlsx").write_bytes(workbook)
+    code = run("assess", str(tmp_path / "audit.xlsx"), "-o", str(tmp_path / "o"), "--no-open")
+    assert code == 2 and "workbook is damaged" in capsys.readouterr().err
+
+
+def test_a_file_named_many_times_is_read_once_and_counted_each_time(pack_dir, monkeypatch):
+    loads = []
+    original = packs._Folder._load
+
+    def counted(self, name, limit):
+        loads.append(name)
+        return original(self, name, limit)
+
+    monkeypatch.setattr(packs._Folder, "_load", counted)
+    (pack_dir / "downloads" / "big.pdf").write_bytes(b"%PDF" + b"0" * (3 * 1024 * 1024))
+    data = manifest(pack_dir)
+    data["downloads"] = [{"title": f"Copy {n}", "file": "downloads/big.pdf"} for n in range(30)]
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match="add up to more than 60 MB"):
+        load_pack(pack_dir)
+    assert loads.count("downloads/big.pdf") == 1
+    data["downloads"] = data["downloads"][:5]
+    write_manifest(pack_dir, data)
+    assert len(load_pack(pack_dir).downloads) == 5
+
+
+def test_a_folder_pack_has_the_file_cap_of_a_zip(pack_dir, monkeypatch):
+    monkeypatch.setattr(packs, "MAX_FILES", 3)
+    with pytest.raises(PackError, match="uses more than 3 files"):
+        load_pack(pack_dir)
+    data = manifest(pack_dir)
+    codes = [f"a{chr(97 + n // 26)}{chr(97 + n % 26)}" for n in range(packs.MAX_ITEMS + 1)]
+    data["locales"] = dict.fromkeys(codes, "missing.json")
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match="locales has more than"):
+        load_pack(pack_dir)
+
+
+def test_only_the_files_of_the_pack_folder_count_in_a_zip(tmp_path):
+    archive = tmp_path / "finder.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
+        for path in sorted(EXAMPLE.rglob("*")):
+            if path.is_file():
+                name = "top/" + path.relative_to(EXAMPLE).as_posix()
+                out.write(path, name)
+                out.writestr("__MACOSX/" + name.rsplit("/", 1)[0] + "/._" + path.name, b"\0")
+        out.writestr("top/._vigie-pack.json", b"\0")
+        out.writestr("README", b"beside the pack")
+        out.writestr("toppy.md", b"beside the pack too")
+    pack = load_pack(archive)
+    assert pack.describe() == load_pack(EXAMPLE).describe()
+    files = packs._Zip(archive).files
+    assert "ME" not in files and "y.md" not in files and "README" not in files
+    assert not any(name.startswith(("__MACOSX", "._")) or "/._" in name for name in files)
+
+
+def test_a_missing_file_is_not_called_invalid_json(pack_dir):
+    data = manifest(pack_dir)
+    data["theme"] = "theme/missing.json"
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError) as caught:
+        load_pack(pack_dir)
+    assert "no such file in the pack" in str(caught.value)
+    assert "not valid JSON" not in str(caught.value)
+    (pack_dir / "theme" / "deep.json").write_text("[" * 100_000 + "]" * 100_000)
+    data["theme"] = "theme/deep.json"
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match="nested too deeply"):
+        load_pack(pack_dir)
+
+
 def test_a_zip_cannot_escape_or_explode(tmp_path):
     good = json.dumps({"pack_format": 1, "id": "z", "name": "Z"})
 
@@ -183,6 +421,9 @@ def test_a_zip_cannot_escape_or_explode(tmp_path):
     with pytest.raises(PackError, match="not a zip"):
         (tmp_path / "bad.zip").write_bytes(b"not a zip")
         load_pack(tmp_path / "bad.zip")
+    with pytest.raises(PackError, match="not a zip"):
+        (tmp_path / "torn.zip").write_bytes(make("whole.zip", []).read_bytes()[:-8])
+        load_pack(tmp_path / "torn.zip")
     assert load_pack(make("ok.zip", [])).id == "z"
 
 
@@ -214,7 +455,9 @@ def test_a_locale_keeps_its_placeholders_or_its_entry_is_dropped(pack_dir):
         ({"colors": {"accent": "#0f766e;}"}}, "#rrggbb"),
         ({"colors": {"background": "#000000"}}, "unknown color"),
         ({"fonts": {"body": "Arial; color: red"}}, "font name"),
-        ({"min_font_pt": 3}, "from 6 to 14"),
+        ({"min_font_pt": 3}, "from 7 to 12"),
+        ({"min_font_pt": 6}, "from 7 to 12"),
+        ({"min_font_pt": 13}, "from 7 to 12"),
         ({"footer": "two\nlines"}, "one line"),
         ({"logo": {"file": "theme/theme.json", "box": [0, 0, 10, 10]}}, "PNG"),
         ({"logo": {"file": "theme/logo.png", "box": [900, 0, 100, 10]}}, "on the 960 x 540"),
@@ -236,12 +479,78 @@ def test_a_template_must_be_a_powerpoint_file(tmp_path):
     with pytest.raises(ThemeError, match="not a PowerPoint file"):
         check_theme({"pptx": {"template": "t.pptx"}}, lambda path, limit: files[path])
     files = {"t.pptx": b"PK\x03\x04rest"}
+    with pytest.raises(ThemeError, match="not a PowerPoint file"):
+        check_theme({"pptx": {"template": "t.pptx"}}, lambda path, limit: files[path])
+    files = {"t.pptx": _package()}
     theme = check_theme(
         {"pptx": {"template": "t.pptx", "layout": "Title Only"}}, lambda p, n: files[p]
     )
     assert base64.b64decode(theme["pptx"]["template"]) == files["t.pptx"]
     assert theme["pptx"]["layout"] == "Title Only"
     assert default_theme()["pptx"]["template"] is None
+    assert check_theme({"min_font_pt": 12}, lambda p, n: b"")["min_font_pt"] == 12
+
+
+@pytest.mark.parametrize(
+    ("template", "message"),
+    [
+        (
+            _package(master=((REL + "image", "file://attacker.example/share/x.png", "External"),)),
+            "links to 'file://attacker.example/share/x.png', outside the file",
+        ),
+        (
+            _package(master=((REL + "hyperlink", "https://example.com/", "External"),)),
+            "outside the file",
+        ),
+        (
+            _package(
+                master=((REL + "oleObject", "../embeddings/oleObject1.bin", ""),),
+                parts={"ppt/embeddings/oleObject1.bin": "ole"},
+            ),
+            "uses oleObject",
+        ),
+        (
+            _package(
+                presentation=(
+                    (
+                        "http://schemas.microsoft.com/office/2006/relationships/vbaProject",
+                        "vbaProject.bin",
+                        "",
+                    ),
+                ),
+                parts={"ppt/vbaProject.bin": "vba"},
+            ),
+            "uses vbaProject",
+        ),
+        (
+            _package(
+                master=((REL + "image", "../embeddings/picture.png", ""),),
+                parts={"ppt/embeddings/picture.png": "png"},
+            ),
+            "is an embedded object",
+        ),
+        (
+            _package(
+                parts={
+                    "[Content_Types].xml": '<Types><Override ContentType="application/vnd.ms-'
+                    'powerpoint.presentation.macroEnabled.main+xml"/></Types>'
+                }
+            ),
+            "with macros",
+        ),
+    ],
+)
+def test_a_template_may_not_carry_links_objects_or_macros(template, message):
+    files = {"t.pptx": template}
+    with pytest.raises(ThemeError, match=re.escape(message)):
+        check_theme({"pptx": {"template": "t.pptx"}}, lambda path, limit: files[path])
+
+
+def test_what_a_template_drops_is_not_checked():
+    # The template's own slides are left out of every report: a link there is no matter.
+    template = _package(slide=((REL + "hyperlink", "https://example.com/", "External"),))
+    theme = check_theme({"pptx": {"template": "t.pptx"}}, lambda path, limit: template)
+    assert theme["pptx"]["template"]
 
 
 # --------------------------------------------------------------------------- the library

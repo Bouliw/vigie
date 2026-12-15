@@ -457,6 +457,90 @@ def test_a_template_with_slides_keeps_its_master_and_loses_its_slides(tmp_path, 
     assert len(pages) == 2 and "Example footer" in pages[0] and "2" in pages[1]
 
 
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+OLE_FRAME = (
+    '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="7" name="Object"/><p:cNvGraphicFramePr/>'
+    '<p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/>'
+    '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/'
+    '2006/ole"><p:oleObj r:id="rIdOle" progId="Package"><p:embed/></p:oleObj></a:graphicData>'
+    "</a:graphic></p:graphicFrame>"
+)
+LINKED_PICTURE = (
+    '<p:pic><p:nvPicPr><p:cNvPr id="8" name="Beacon"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+    '<p:blipFill><a:blip r:link="rIdBeacon"/></p:blipFill><p:spPr/></p:pic>'
+)
+
+
+def _active_template(deck: bytes) -> bytes:
+    """One of our decks with what a template may not carry: a picture linked to a share,
+    an embedded object, a macro project and a macro-enabled content type."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck)) as src, zipfile.ZipFile(out, "w") as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "ppt/slideMasters/slideMaster1.xml":
+                data = data.replace(
+                    b"</p:spTree>", (OLE_FRAME + LINKED_PICTURE).encode() + b"</p:spTree>", 1
+                )
+            if item.filename == "ppt/slideMasters/_rels/slideMaster1.xml.rels":
+                data = data.replace(
+                    b"</Relationships>",
+                    f'<Relationship Id="rIdOle" Type="{REL}oleObject" Target="../embeddings/'
+                    'oleObject1.bin"/><Relationship Id="rIdBeacon" Type="{REL}image" '
+                    'Target="file://attacker.example/share/x.png" TargetMode="External"/>'
+                    "</Relationships>".replace("{REL}", REL).encode(),
+                )
+            if item.filename == "ppt/_rels/presentation.xml.rels":
+                data = data.replace(
+                    b"</Relationships>",
+                    b'<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/'
+                    b'relationships/vbaProject" Target="vbaProject.bin"/></Relationships>',
+                )
+            if item.filename == "[Content_Types].xml":
+                data = data.replace(
+                    b"presentationml.presentation.main+xml",
+                    b"presentationml.presentation.main+xml_",
+                ).replace(
+                    b"application/vnd.openxmlformats-officedocument.presentationml.presentation."
+                    b"main+xml_",
+                    b"application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+                )
+                data = data.replace(
+                    b"</Types>",
+                    b'<Default Extension="bin" ContentType="application/vnd.openxmlformats-'
+                    b'officedocument.oleObject"/></Types>',
+                )
+            dst.writestr(item.filename, data, zipfile.ZIP_DEFLATED)
+        dst.writestr("ppt/embeddings/oleObject1.bin", b"\xd0\xcf\x11\xe0 an OLE object")
+        dst.writestr("ppt/vbaProject.bin", b"\xd0\xcf\x11\xe0 a macro project")
+    return out.getvalue()
+
+
+def test_a_template_loses_its_links_objects_and_macros(tmp_path, demo):
+    from vigie.packs.theme import ThemeError, check_template
+
+    html = demo[0]
+    plain = _build(tmp_path, html, {}, name="seed")
+    template = _active_template(plain.pptx)
+    with pytest.raises(ThemeError):
+        check_template(template)  # a pack with it does not load
+    # A theme that did not come through a pack, as a page edited by hand would hold.
+    report = _build(tmp_path, html, {}, theme=_template_theme(template, layout="Title Only"))
+    assert report.model["template"] is True
+    deck = _pptx(report.pptx)  # every relationship left resolves inside the deck
+    parts = deck["parts"]
+    assert not [n for n in deck["names"] if n.startswith("ppt/embeddings/") or "vbaProject" in n]
+    for name, data in parts.items():
+        if name.endswith(".rels"):
+            assert b"External" not in data and b"oleObject" not in data, name
+            assert b"vbaProject" not in data and b"attacker.example" not in data, name
+    master = parts["ppt/slideMasters/slideMaster1.xml"].decode()
+    assert "rIdOle" not in master and "rIdBeacon" not in master and "p:oleObj" not in master
+    assert 'name="Beacon"' in master  # the picture stays, without its link
+    types = parts["[Content_Types].xml"].decode()
+    assert "macroEnabled" not in types and "presentationml.presentation.main+xml" in types
+
+
 def _python_pptx_templates(folder: Path):
     pptx = pytest.importorskip("pptx")
     from pptx.util import Emu, Pt
