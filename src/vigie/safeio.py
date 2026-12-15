@@ -23,22 +23,28 @@ On the way out, :func:`csv_text` writes CSV that a spreadsheet opens without
 running anything: a cell that starts like a formula gets a leading single quote.
 And :func:`visible` shows text from someone else as it is: control characters and
 invisible or reordering characters become visible marks, never terminal escape
-sequences or reversed text.
+sequences or reversed text. :func:`write_text` writes a report or any other output
+through a new private file renamed over the old one, so that a symbolic link planted
+in an output folder is replaced, never followed.
 """
 
 from __future__ import annotations
 
 import codecs
+import contextlib
 import csv
 import io
 import json
+import os
 import re
+import tempfile
 import threading
 import zipfile
 import zlib
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, Any, BinaryIO
 from xml.etree import ElementTree
 
@@ -144,6 +150,29 @@ def visible(value: object, *, one_line: bool = False) -> str:
 def _mark(match: re.Match[str]) -> str:
     code = ord(match.group(0))
     return f"\\x{code:02x}" if code < 0x100 else f"<U+{code:04X}>"
+
+
+# --- Files written by Vigie -------------------------------------------------------------
+
+
+def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
+    """Write ``text`` to ``path`` in UTF-8, through a new private file renamed over it.
+
+    The new file gets a random name in the same folder, is opened exclusively and is
+    readable by its owner only (0600 outside Windows), then takes the place of ``path``
+    with :func:`os.replace`. A ``path`` that is a symbolic link (planted in a shared
+    output folder, pointing at ``~/.ssh/authorized_keys``) is replaced, its target
+    untouched; and a browser reloading the page never reads half a file.
+    """
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
+            stream.write(text)
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
 
 
 # --- Text and tables from someone else -------------------------------------------------

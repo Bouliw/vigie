@@ -175,6 +175,22 @@ about the machine, reads at most 512 KiB, and accepts only a plain version
 number. It downloads nothing, and the user or the machine can turn it off.
 Tests: `test_updates.py`.
 
+### 8. Files Vigie writes
+
+Reports hold the evidence of an incident. The analyst may write them into a
+folder someone else can write to: `-o` inside a collected evidence tree,
+`./vigie-report` under `/tmp`, a share.
+
+- `safeio.py:write_text` writes every report and output (`vigie analyze`,
+  `demo`, `assess`, `watch`, and the app's report folders and `recent.json`)
+  to a new file with a random name in the same folder, opened exclusively, then
+  renamed over the old one with `os.replace`. A symbolic link planted under an
+  output's name is replaced, its target untouched, and a browser reloading the
+  page never reads half a file.
+- Tests: `test_output_files.py` (links planted under every output name of
+  `analyze`, `assess`, `watch` and the app, pointing at the analyst's
+  `authorized_keys`).
+
 ## Accepted risks
 
 - **A model can still be wrong or steered.** Neutralizing the input lowers the

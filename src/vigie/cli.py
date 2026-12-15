@@ -852,7 +852,7 @@ def _write(
         )
         # Lone surrogates (a non UTF-8 file name, "\ud800" in JSON logs) cannot be
         # encoded: write them as escapes rather than fail halfway through a file.
-        path.write_text(text, encoding="utf-8", errors="backslashreplace")
+        safeio.write_text(path, text, errors="backslashreplace")
         written.append(path)
     return written
 
@@ -1126,7 +1126,7 @@ def _assess(args: argparse.Namespace) -> int:
     written = []
     if args.map:
         path = args.output / "questionnaire-mapped.csv"
-        path.write_text("\ufeff" + _mapped_csv(questionnaire, suggested), encoding="utf-8")
+        safeio.write_text(path, "\ufeff" + _mapped_csv(questionnaire, suggested))
         written.append(path)
         _mapping_summary(console, questionnaire, suggested)
     if args.map or args.links:
@@ -1136,7 +1136,7 @@ def _assess(args: argparse.Namespace) -> int:
             generated_by=f"Vigie {assessment.vigie_version}",
             digest=next((i.sha256 for i in trace.inputs if i.role == "questionnaire"), ""),
         )
-        path.write_text(json.dumps(library, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        safeio.write_text(path, json.dumps(library, indent=2, ensure_ascii=False) + "\n")
         written.append(path)
     for fmt in formats:
         path = args.output / f"assessment.{fmt}"
@@ -1146,7 +1146,7 @@ def _assess(args: argparse.Namespace) -> int:
             text = render(assessment, lang=lang, pack=pack)
         else:
             text = render(assessment) if fmt == "json" else render(assessment, lang=lang)
-        path.write_text(text, encoding="utf-8")
+        safeio.write_text(path, text)
         written.append(path)
     _assessment_summary(console, assessment, logs is not None)
     for path in written:

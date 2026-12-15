@@ -710,15 +710,14 @@ class Watcher:
         report.first_event, report.last_event = self.first_event, self.last_event
         report.watch_started = self.started
         report.refresh = self.refresh if live else 0
-        # Write next to the report and rename: a browser reloading never reads half a file.
+        # Written next to the report and renamed: a browser reloading never reads half a
+        # file, and a link planted under the report's name is replaced, never followed.
         self.report_path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.report_path.with_name(f".{self.report_path.name}.tmp")
-        partial.write_text(
+        safeio.write_text(
+            self.report_path,
             render_html(report, lang=self.lang, pack=self.pack),
-            encoding="utf-8",
             errors="backslashreplace",
         )
-        partial.replace(self.report_path)
         self._last_write = time.monotonic()
         self._events_changed = self._alerts_changed = False
 

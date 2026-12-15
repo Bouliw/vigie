@@ -66,6 +66,7 @@ from vigie.packs import Pack, template_values
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
+from vigie.safeio import write_text
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
 from vigie.updates import UpdateCheck
@@ -185,16 +186,14 @@ class Analysis:
             report = build_report(result, generated_at=datetime.now(UTC))
             folder = self.app.reports_dir / self.id
             folder.mkdir(parents=True, exist_ok=True)
-            target = folder / "report.html"
             # In the language of the app when the analysis started, as the page showed it.
             lang = source.get("lang") or self.app.lang()
             html = render_html(report, lang=lang, pack=self.app.pack)
-            target.write_text(html, encoding="utf-8", errors="backslashreplace")
+            write_text(folder / "report.html", html, errors="backslashreplace")
             # What a question asked from the report is answered from (see _ask).
-            (folder / "agent.json").write_text(json.dumps(agent_facts(report)), encoding="utf-8")
+            write_text(folder / "agent.json", json.dumps(agent_facts(report)))
             # The techniques of its alerts, for an assessment crossed with them (_assessment).
-            observed = observed_techniques(report.alerts)
-            (folder / "observed.json").write_text(json.dumps(observed), encoding="utf-8")
+            write_text(folder / "observed.json", json.dumps(observed_techniques(report.alerts)))
             entry = {
                 "id": self.id,
                 "label": source["label"],
@@ -370,9 +369,7 @@ class Recent:
 
     def _write(self, entries: list[dict[str, Any]]) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        partial = self.file.with_name(".recent.json.tmp")
-        partial.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8")
-        partial.replace(self.file)
+        write_text(self.file, json.dumps(entries, indent=1) + "\n")
 
 
 class Uploads:
