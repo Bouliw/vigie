@@ -288,8 +288,12 @@ class TestWorkflows:
         apps = yaml.safe_load(workflows["apps.yml"])
         call = apps[True]["workflow_call"]  # PyYAML reads the key "on" as True
         assert set(call["inputs"]) == {
-            "core-ref", "pack-artifact", "release", "test-signing", "windows-timestamp-url"
+            "core-ref", "pack-artifact", "release", "test-signing", "windows-timestamp-url",
+            "environment",
         }  # fmt: skip
+        # The two jobs that sign run in the caller's environment, when it names one.
+        for job_id in ("windows", "macos"):
+            assert apps["jobs"][job_id]["environment"] == "${{ inputs.environment }}"
         assert all(not secret["required"] for secret in call["secrets"].values())
         assert "test-signing" in apps[True]["workflow_dispatch"]["inputs"]
 

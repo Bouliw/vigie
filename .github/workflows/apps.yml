@@ -58,6 +58,13 @@ on:
         description: The RFC 3161 timestamp server of the Windows signatures made with a PFX
         type: string
         default: http://timestamp.digicert.com
+      environment:
+        description: >-
+          A deployment environment of the calling repository for the two jobs that sign: its
+          protection rules (required reviewers, allowed tags) apply, and its secrets are used
+          in place of the ones the caller passes. Empty: no environment.
+        type: string
+        default: ""
     secrets:
       MACOS_CERTIFICATE_P12:
         description: Developer ID Application certificate and its private key, .p12 in base64
@@ -211,6 +218,7 @@ jobs:
   windows:
     name: Windows app
     needs: plan
+    environment: ${{ inputs.environment }}  # empty unless a caller names one
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:
@@ -438,6 +446,7 @@ jobs:
   macos:
     name: macOS app
     needs: plan
+    environment: ${{ inputs.environment }}  # empty unless a caller names one
     runs-on: macos-latest
     timeout-minutes: 60  # notarization usually takes minutes, sometimes more
     permissions:

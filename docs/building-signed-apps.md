@@ -79,6 +79,7 @@ jobs:
     with:
       pack-artifact: vigie-pack
       release: ${{ github.ref_type == 'tag' }}
+      environment: signing  # holds the secrets below, with required reviewers
     secrets:
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -111,6 +112,7 @@ permissions than it has: without `release`, `contents: read` is enough.
 | `release` | `false` | Publish a release of the calling repository, named after the tag that started the run. |
 | `test-signing` | `false` | Sign with throwaway certificates made in the run (see below). |
 | `windows-timestamp-url` | `http://timestamp.digicert.com` | RFC 3161 server of the PFX signatures; use your certificate authority's. |
+| `environment` | none | A deployment environment of the calling repository for the two jobs that sign (see below). |
 
 The workflow has no outputs: the apps are the artifacts `Vigie-windows` and
 `Vigie-macos` of the run (zip, SBOM and, for a release, the attestation
@@ -120,6 +122,17 @@ artifact names would collide.
 ## Secrets
 
 All are optional; leave a group out to build without it.
+
+Keep them in a deployment environment rather than in the repository. A
+repository secret reaches any workflow that someone with write access pushes on
+a branch; an environment's secrets reach only the jobs that name it, after its
+protection rules: required reviewers, and the tags allowed to deploy (`v*`).
+Create the environment (Settings, Environments), put the secrets there, and
+pass its name as `environment`: the two jobs that sign then run in it, wait
+for its reviewers, and read its secrets in place of the ones in `secrets:`
+(which can stay, empty). A job that calls a reusable workflow cannot name an
+environment itself, so this input is the only way to give the signing jobs
+one.
 
 ### macOS: Developer ID and notarization
 
