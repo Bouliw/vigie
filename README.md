@@ -1004,6 +1004,8 @@ CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
 
 ## Limitations
 
+- Logs, questionnaires and model answers are treated as hostile input: what Vigie
+  protects and how is in the [threat model](docs/threat-model.md).
 - Vigie implements a subset of Sigma: no `base64`/`utf16` modifiers, no
   `fieldref`, no placeholders, correlation thresholds with `gt`/`gte` only.
   Rules using them are rejected with the reason.
