@@ -842,7 +842,7 @@ def _run(
 def _write(
     report: Report, output: Path, formats: list[str], lang: str = "en", pack: Pack | None = None
 ) -> list[Path]:
-    output.mkdir(parents=True, exist_ok=True)
+    safeio.private_dir(output)
     written = []
     for fmt in formats:
         path = output / f"report.{fmt}"
@@ -1122,7 +1122,7 @@ def _assess(args: argparse.Namespace) -> int:
         trace=trace,
     )
     assessment.suggested = suggested
-    args.output.mkdir(parents=True, exist_ok=True)
+    safeio.private_dir(args.output)
     written = []
     if args.map:
         path = args.output / "questionnaire-mapped.csv"

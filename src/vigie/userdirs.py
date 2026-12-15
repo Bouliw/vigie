@@ -23,6 +23,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from vigie.safeio import private_dir
+
 
 def data_dir(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
     env = os.environ if environ is None else environ
@@ -72,8 +74,7 @@ def save_config(changes: Mapping[str, Any]) -> None:
     """
     with _CONFIG_LOCK:
         config = {**load_config(), **changes}
-        folder = config_dir()
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = private_dir(config_dir(), tighten=True)  # the file itself is 0600 (mkstemp)
         handle, name = tempfile.mkstemp(dir=folder, prefix=".config.", suffix=".tmp")
         partial = Path(name)
         try:

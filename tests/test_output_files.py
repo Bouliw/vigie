@@ -8,6 +8,8 @@ write to (``-o`` inside a collected evidence tree, ``./vigie-report`` under
 
 import io
 import json
+import os
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -116,3 +118,102 @@ def no_browser(monkeypatch):
 def private_data(tmp_path, monkeypatch):
     monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("VIGIE_CONFIG_DIR", str(tmp_path / "config"))
+
+
+# --- Readable by the user only (SEC-08) --------------------------------------------------------
+
+posix = pytest.mark.skipif(os.name == "nt", reason="Windows folders take the rights of the profile")
+
+
+@pytest.fixture
+def shared_umask():
+    """The umask of most Linux distributions: what others may read unless Vigie says no."""
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@posix
+def test_reports_and_their_new_folders_are_private(tmp_path, shared_umask):
+    out = tmp_path / "new" / "reports"
+    logs = FIXTURES / "authlog" / "auth.log"
+    assert main(["analyze", str(logs), "-o", str(out), "--format", "md,html,json"]) == 0
+    assert mode(out) == mode(out.parent) == 0o700
+    assert {p.name: mode(p) for p in out.iterdir()} == {
+        "report.md": 0o600,
+        "report.html": 0o600,
+        "report.json": 0o600,
+    }
+    assessed = tmp_path / "assessed"
+    assert main(["assess", "--demo", "--map", "-o", str(assessed), "--no-open"]) == 0
+    assert mode(assessed) == 0o700
+    assert {mode(p) for p in assessed.iterdir()} == {0o600}
+
+
+@posix
+def test_an_output_folder_the_user_chose_keeps_its_rights(tmp_path, shared_umask):
+    out = tmp_path / "team"
+    out.mkdir(mode=0o755)
+    assert main(["analyze", str(FIXTURES / "authlog" / "auth.log"), "-o", str(out)]) == 0
+    assert mode(out) == 0o755
+    assert {mode(p) for p in out.iterdir()} == {0o600}
+
+
+@posix
+def test_the_watch_report_is_private(tmp_path, shared_umask):
+    log = tmp_path / "auth.log"
+    log.write_text("", encoding="utf-8")
+    report = tmp_path / "live" / "report.html"
+    Watcher(
+        [FileSource(log, "authlog")],
+        load_rules(RULES_DIR),
+        report,
+        notifier=lambda title, message: None,
+        out=io.StringIO(),
+    ).write_report(live=True)
+    assert mode(report.parent) == 0o700 and mode(report) == 0o600
+
+
+@posix
+def test_the_apps_data_folder_reports_and_log_are_private(tmp_path, shared_umask):
+    from vigie import standalone, userdirs
+    from vigie.ui import server
+
+    data = tmp_path / "data"
+    data.mkdir(mode=0o755)  # as Vigie 0.8 made it
+    (data / "app.log").write_text("Vigie is running at http://...\n", encoding="utf-8")
+    (data / "app.log").chmod(0o644)
+    app = server.App(opener=lambda url: None)
+    try:
+        assert app.reports_dir == data / "reports"
+        assert mode(data) == 0o700
+        analysis = server.Analysis(app, {"kind": "sample", "path": server.DEMO_LOGS})
+        analysis.source.update(label="Sample logs", year=server.DEMO_YEAR)
+        analysis.run()
+        folder = app.reports_dir / analysis.id
+        assert mode(app.reports_dir) == mode(folder) == 0o700
+        assert {p.name: mode(p) for p in folder.iterdir()} == {
+            "report.html": 0o600,
+            "agent.json": 0o600,
+            "observed.json": 0o600,
+        }
+        assert mode(app.reports_dir / "recent.json") == 0o600
+    finally:
+        app.close()
+    log = standalone.open_log()
+    log.close()
+    assert mode(data / "app.log") == 0o600
+    config = tmp_path / "config"
+    config.mkdir(mode=0o755)
+    userdirs.save_config({"update_check": False})
+    assert mode(config) == 0o700 and mode(config / "config.json") == 0o600
+
+
+def test_the_installer_makes_private_files():
+    text = (Path(__file__).parents[1] / "installer" / "install.sh").read_text(encoding="utf-8")
+    assert "\numask 077\n" in text
+    assert 'chmod 700 "$DATA"' in text and 'chmod 600 "$LOG"' in text

@@ -66,7 +66,7 @@ from vigie.packs import Pack, template_values
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
-from vigie.safeio import write_text
+from vigie.safeio import private_dir, write_text
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
 from vigie.updates import UpdateCheck
@@ -184,8 +184,7 @@ class Analysis:
             self.channel.emit("progress", {"stage": "start", "rules": rule_count(ruleset)})
             result = analyze(path, rules=ruleset, year=source.get("year"), progress=progress)
             report = build_report(result, generated_at=datetime.now(UTC))
-            folder = self.app.reports_dir / self.id
-            folder.mkdir(parents=True, exist_ok=True)
+            folder = private_dir(self.app.reports_dir / self.id)
             # In the language of the app when the analysis started, as the page showed it.
             lang = source.get("lang") or self.app.lang()
             html = render_html(report, lang=lang, pack=self.app.pack)
@@ -368,7 +367,7 @@ class Recent:
         return next((e for e in self.load() if e["id"] == report_id), None)
 
     def _write(self, entries: list[dict[str, Any]]) -> None:
-        self.folder.mkdir(parents=True, exist_ok=True)
+        private_dir(self.folder)
         write_text(self.file, json.dumps(entries, indent=1) + "\n")
 
 
@@ -444,7 +443,9 @@ class App:
     ) -> None:
         self.token = token or secrets.token_urlsafe(32)
         self.pack = pack
-        self.reports_dir = reports_dir or data_dir() / "reports"
+        # Reports hold evidence: Vigie's data folder is for the user only (0700), even
+        # when an earlier version made it readable by others.
+        self.reports_dir = reports_dir or private_dir(data_dir(), tighten=True) / "reports"
         self.temp_root = Path(tempfile.mkdtemp(prefix="vigie-ui-"))
         os.chmod(self.temp_root, 0o700)
         self.uploads = Uploads(self.temp_root)

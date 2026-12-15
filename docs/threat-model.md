@@ -187,9 +187,19 @@ folder someone else can write to: `-o` inside a collected evidence tree,
   renamed over the old one with `os.replace`. A symbolic link planted under an
   output's name is replaced, its target untouched, and a browser reloading the
   page never reads half a file.
+- `safeio.py:private_dir` makes every folder Vigie writes to with mode 0700,
+  and the new files are 0600: on a shared Linux machine with 0755 home
+  folders, other users cannot read reports, `agent.json`, `recent.json`,
+  `app.log` (`standalone.py:open_log`) or `config.json`. Vigie's data and
+  settings folders made 0755 by earlier versions are tightened to 0700 when the
+  app or the standalone program starts. An existing output folder the user
+  chose keeps its rights. The macOS and Linux installer runs under `umask 077`
+  and tightens its data folder and `install.log`. On Windows, these folders
+  inherit the rights of the user's profile.
 - Tests: `test_output_files.py` (links planted under every output name of
   `analyze`, `assess`, `watch` and the app, pointing at the analyst's
-  `authorized_keys`).
+  `authorized_keys`; the modes of reports, of the app's data folder, reports
+  and log, and of the settings, under a 022 umask).
 
 ## Accepted risks
 

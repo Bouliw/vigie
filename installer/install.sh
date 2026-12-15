@@ -3,6 +3,9 @@
 # its own Python environment in the user's data folder, the Vigie icon, then the app.
 # Running it again upgrades Vigie in place. Everything it does is written to install.log.
 set -u
+# What it makes is for this user only: install.log and the app it starts (reports, app
+# log) hold the names of the files analyzed and their evidence.
+umask 077
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/.." && pwd)"
@@ -73,6 +76,9 @@ fail() {
 
 main() {
     mkdir -p "$DATA" || { say "Vigie cannot write to $DATA."; exit 1; }
+    # Earlier versions made it readable by everyone (0755), with install.log in it (0644).
+    chmod 700 "$DATA" 2>/dev/null || true
+    touch "$LOG" && chmod 600 "$LOG" 2>/dev/null || true
     log ""
     log "=== $(date) install from $PROJECT"
 

@@ -25,7 +25,8 @@ And :func:`visible` shows text from someone else as it is: control characters an
 invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
 through a new private file renamed over the old one, so that a symbolic link planted
-in an output folder is replaced, never followed.
+in an output folder is replaced, never followed; :func:`private_dir` makes the folders
+outputs go to, readable by the user only.
 """
 
 from __future__ import annotations
@@ -153,6 +154,34 @@ def _mark(match: re.Match[str]) -> str:
 
 
 # --- Files written by Vigie -------------------------------------------------------------
+
+
+def private_dir(path: Path, *, tighten: bool = False) -> Path:
+    """``path``, made if missing, with the folders it needs, readable by the user only.
+
+    Each folder Vigie makes gets mode 0700, whatever the umask: on a shared machine
+    with 0755 home folders, other users cannot list or read reports, evidence or logs.
+    ``tighten`` also takes group and other rights away from an existing folder: for
+    Vigie's own data and settings folders, which earlier versions made 0755. A folder
+    the user chose and that exists (``-o .``) is left as it is. Modes mean nothing on
+    Windows, where these folders inherit the rights of the user's profile.
+    """
+    missing = []
+    folder = path
+    while not folder.exists() and folder != folder.parent:
+        missing.append(folder)
+        folder = folder.parent
+    for folder in reversed(missing):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        _chmod(folder, 0o700)  # mkdir's mode goes through the umask; 0700 is meant
+    if tighten and not missing and path.stat().st_mode & 0o077:
+        _chmod(path, 0o700)
+    return path
+
+
+def _chmod(path: Path, mode: int) -> None:
+    if os.name != "nt":
+        path.chmod(mode)
 
 
 def write_text(path: Path, text: str, *, errors: str = "strict") -> None:

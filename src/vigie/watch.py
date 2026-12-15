@@ -712,7 +712,7 @@ class Watcher:
         report.refresh = self.refresh if live else 0
         # Written next to the report and renamed: a browser reloading never reads half a
         # file, and a link planted under the report's name is replaced, never followed.
-        self.report_path.parent.mkdir(parents=True, exist_ok=True)
+        safeio.private_dir(self.report_path.parent)
         safeio.write_text(
             self.report_path,
             render_html(report, lang=self.lang, pack=self.pack),
