@@ -149,7 +149,9 @@ Vigie in place; **Uninstall Vigie** (`uninstall-linux.sh` on Linux) removes
 its environment and the icon, and keeps your reports. Vigie lives in
 `%LOCALAPPDATA%\Vigie` on Windows, `~/Library/Application Support/Vigie` on
 macOS and `~/.local/share/vigie` on Linux, with an `install.log` that says
-what the installer did.
+what the installer did. The installer downloads Vigie's dependencies from PyPI
+at the versions listed in `installer/requirements.txt`, and pip checks each
+file against the hash written there before installing it.
 
 ## Two ways to use it
 

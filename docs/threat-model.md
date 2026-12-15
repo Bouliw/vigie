@@ -220,6 +220,20 @@ would run with the user's rights.
   `test_windows_link_made_by_powershell`,
   `test_installers.py:test_bat_runs_its_script_with_bypass_for_this_run_only`.
 
+### 10. What the installers download
+
+- `installer/install.sh` and `installer/install.ps1` install Vigie's
+  dependencies and build backend from `installer/requirements.txt`, a universal
+  lock with the hashes of every file, at the versions CI tests (`dev.txt`), with
+  `pip install --require-hashes`. Then they build Vigie itself with
+  `--no-deps --no-build-isolation`: pip downloads nothing that is not pinned and
+  hashed. A new or tampered release of a dependency on PyPI is never installed.
+  The floors of `pyproject.toml` stay floors, for people who install Vigie with
+  their own packages.
+- Tests: `test_package.py:test_the_installer_lock_pins_with_hashes_what_ci_tests`,
+  `test_installers.py:test_installers_take_dependencies_only_from_the_hashed_lock`.
+  The full install runs with `VIGIE_TEST_INSTALLER=1`, and in CI on Windows.
+
 ## Accepted risks
 
 - **A model can still be wrong or steered.** Neutralizing the input lowers the
@@ -232,6 +246,10 @@ would run with the user's rights.
 - **The heuristics behind the warnings** (text aimed at a model, a dismissal,
   web addresses) can miss a new wording or flag a harmless one. They inform
   the analyst and decide nothing.
+- **A dependency without a wheel for the machine** (an uncommon platform or
+  Python) is built from its hashed source archive, and pip fetches the tools
+  that build it without pins. The platforms and Python versions people use get
+  wheels.
 - **Limits refuse some large legitimate files**, such as a workbook sheet over
   200,000 rows or a JSON line over 8 MiB. Each refusal or skipped line is named
   in an error or a warning, never silent.

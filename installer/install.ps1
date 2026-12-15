@@ -114,11 +114,16 @@ function Main {
 
     Step '3/4  Installing Vigie (this can take a minute)...'
     $pip = @('-m', 'pip', 'install', '--disable-pip-version-check')
-    if ((Invoke-Logged $VenvPython ($pip + @('--upgrade', $Project))) -ne 0) {
+    # Its dependencies and build backend at the versions CI tests, each file checked against
+    # its hash: a new or tampered release on PyPI is never installed.
+    $locked = Join-Path $PSScriptRoot 'requirements.txt'
+    if ((Invoke-Logged $VenvPython ($pip + @('--require-hashes', '-r', $locked))) -ne 0) {
         Fail 'Vigie could not be installed. Check the internet connection, then try again.'
     }
-    # The same version number from a newer download: install its files anyway.
-    if ((Invoke-Logged $VenvPython ($pip + @('--force-reinstall', '--no-deps', $Project))) -ne 0) {
+    # Then Vigie itself, built with that backend and nothing else from the internet. The same
+    # version number from a newer download: install its files anyway.
+    $own = @('--no-build-isolation', '--force-reinstall', '--no-deps', $Project)
+    if ((Invoke-Logged $VenvPython ($pip + $own)) -ne 0) {
         Fail 'Vigie could not be installed.'
     }
     $installed = & $VenvPython -c 'import vigie; print(vigie.__version__)'

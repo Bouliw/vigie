@@ -68,6 +68,31 @@ def test_the_locks_pin_the_build_backend_of_pyproject():
 
 
 @pytest.mark.skipif(not LOCKS.is_dir(), reason="needs the repository, not an sdist")
+def test_the_installer_lock_pins_with_hashes_what_ci_tests():
+    """The installers install installer/requirements.txt with --require-hashes: every
+    dependency of pyproject.toml and the build backend, at the versions of dev.txt."""
+    text = (ROOT / "installer" / "requirements.txt").read_text(encoding="utf-8")
+    pins = dict(re.findall(r"^([a-z0-9_.-]+)==(\S+)", text, flags=re.MULTILINE))
+    wanted = {Requirement(r).name.lower() for r in PROJECT["dependencies"]}
+    wanted |= {"setuptools", "markupsafe"}  # the build backend, and what Jinja2 needs
+    assert set(pins) == wanted
+    tested = dict(
+        re.findall(
+            r"^([a-z0-9_.-]+)==(\S+)",
+            (LOCKS / "dev.txt").read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+    )
+    assert {name: tested[name] for name in pins} == pins, "regenerate installer/requirements.txt"
+    (requirement,) = PYPROJECT["build-system"]["requires"]
+    assert pins["setuptools"] in Requirement(requirement).specifier
+    for block in re.split(r"\n(?=[a-z])", text.split("\n", 3)[3]):
+        assert "--hash=sha256:" in block, block
+    (command,) = (line for line in text.splitlines() if line.startswith("# Regenerate with:"))
+    assert "--generate-hashes" in command and "-c .github/requirements/dev.txt" in command
+
+
+@pytest.mark.skipif(not LOCKS.is_dir(), reason="needs the repository, not an sdist")
 def test_ci_tests_the_anthropic_floor_of_the_agent_extra():
     (requirement,) = (Requirement(r) for r in PROJECT["optional-dependencies"]["agent"])
     (floor,) = (spec.version for spec in requirement.specifier if spec.operator == ">=")

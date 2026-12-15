@@ -261,3 +261,21 @@ def test_uninstall_ps1():
     assert "Remove-Item -Recurse -Force $Venv" in text
     for opening, closing in ("{}", "()"):
         assert text.count(opening) == text.count(closing)
+
+
+# --- What the installers download ---------------------------------------------------------
+
+
+def test_installers_take_dependencies_only_from_the_hashed_lock():
+    """Dependencies and build backend come from installer/requirements.txt, each file checked
+    against its hash; Vigie itself is then built with no dependency and no isolated build
+    environment, so pip downloads nothing that is not pinned."""
+    sh = (ROOT / "installer" / "install.sh").read_text(encoding="utf-8")
+    assert '--require-hashes \\\n        -r "$HERE/requirements.txt"' in sh
+    assert '--no-deps \\\n        --no-build-isolation --force-reinstall "$PROJECT"' in sh
+    assert '--upgrade "$PROJECT"' not in sh
+    ps1 = (ROOT / "installer" / "install.ps1").read_text(encoding="ascii")
+    assert "$locked = Join-Path $PSScriptRoot 'requirements.txt'" in ps1
+    assert "@('--require-hashes', '-r', $locked)" in ps1
+    assert "@('--no-build-isolation', '--force-reinstall', '--no-deps', $Project)" in ps1
+    assert "'--upgrade'" not in ps1

@@ -40,3 +40,15 @@ updates:
     groups:
       ci:
         patterns: ["*"]
+  # The hash-pinned lock of the installers: the versions of dev.txt (a test checks), which
+  # this entry proposes in the same pull requests' month. Regenerate it with its uv command.
+  - package-ecosystem: pip
+    directory: /installer
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    groups:
+      installer:
+        patterns: ["*"]
