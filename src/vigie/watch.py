@@ -44,6 +44,7 @@ from vigie.sigma.engine import Evaluation, Stream, sort_alerts
 from vigie.sigma.loader import RuleSet
 from vigie.term import Console, printable, toast
 from vigie.timeutils import UTC
+from vigie.userdirs import windows_powershell, windows_program
 
 LOG_COMMAND = "/usr/bin/log"
 OSASCRIPT = "/usr/bin/osascript"
@@ -490,13 +491,7 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powersh
 def windows_wevtutil() -> str:
     """wevtutil of System32: Windows looks in the current folder before the PATH, and
     ``vigie watch --windows`` runs as an administrator."""
-    root = os.environ.get("SYSTEMROOT", r"C:\Windows")  # case-insensitive on Windows
-    return os.path.join(root, "System32", "wevtutil.exe")
-
-
-def windows_powershell() -> str:
-    root = os.environ.get("SYSTEMROOT", r"C:\Windows")  # case-insensitive on Windows
-    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    return windows_program("System32", "wevtutil.exe")
 
 
 def notify_windows(title: str, message: str) -> None:

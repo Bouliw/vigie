@@ -70,7 +70,7 @@ from vigie.safeio import private_dir, write_text
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
 from vigie.updates import UpdateCheck
-from vigie.userdirs import data_dir, load_config, save_config
+from vigie.userdirs import data_dir, load_config, save_config, windows_program
 from vigie.watch import FOLLOWED_FORMATS, FileSource, Source, Watcher, describe
 
 PREFERRED_PORT = 47731  # the same port each launch keeps the theme the user picked
@@ -582,7 +582,8 @@ def reveal_in_file_manager(path: Path) -> None:
     if sys.platform == "darwin":
         command = ["open", "-R", str(path)]
     elif sys.platform == "win32":
-        command = ["explorer", f"/select,{path}"]
+        # By its full path: a bare name is looked for in the current folder first.
+        command = [windows_program("explorer.exe"), f"/select,{path}"]
     else:
         command = ["xdg-open", str(path.parent)]
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

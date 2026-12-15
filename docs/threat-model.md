@@ -201,6 +201,25 @@ folder someone else can write to: `-o` inside a collected evidence tree,
   `authorized_keys`; the modes of reports, of the app's data folder, reports
   and log, and of the settings, under a 022 umask).
 
+### 9. Programs Vigie starts on Windows
+
+`cmd.exe` and `CreateProcess` look for a bare program name in the current
+folder (and the folder of the running program) before the PATH: a
+`powershell.exe` or `powershell.cmd` planted in a download or shared folder
+would run with the user's rights.
+
+- The installer `.bat` files run
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`.
+- `userdirs.py:windows_program` gives the full path under `%SystemRoot%` of
+  every Windows program Vigie starts: PowerShell for the desktop icon
+  (`shortcut.py`) and the Desktop lookup (`userdirs.py`), `explorer.exe` for
+  "Show in folder" (`ui/server.py:reveal_in_file_manager`), and `wevtutil` and
+  PowerShell for `vigie watch --windows` and its notifications (`watch.py`).
+  No subprocess uses a shell.
+- Tests: `test_shortcut.py:test_windows_programs_are_run_by_their_full_path`,
+  `test_windows_link_made_by_powershell`,
+  `test_installers.py:test_bat_runs_its_script_with_bypass_for_this_run_only`.
+
 ## Accepted risks
 
 - **A model can still be wrong or steered.** Neutralizing the input lowers the
