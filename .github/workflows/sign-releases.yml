@@ -1,25 +1,23 @@
-# Signs every file attached to a release with Sigstore (keyless, through this workflow's GitHub identity) and attaches
-# a FILE.sigstore.json bundle next to it. Runs when a release is published, from a release workflow, or by hand for
-# the given tags (the last five releases when none are given). Files that already have a bundle are skipped.
+# Signs the files attached to a release that have no Sigstore bundle yet (keyless, through this workflow's GitHub
+# identity) and attaches a FILE.sigstore.json next to each: files attached by hand, and the releases made before
+# apps.yml signed the zips it builds. Runs when a release is published by hand, and by hand from main for the given
+# tags (the last five releases when none are given).
 #
-# To check a download:
+# A bundle that is already there is checked, not trusted: if its file no longer matches it (the file was replaced
+# after it was signed), the job fails and names the file instead of signing the new bytes, which did not come from
+# CI. Check that file, then delete the stale bundle (gh release delete-asset TAG FILE.sigstore.json) and run this
+# workflow again to sign it.
+#
+# A signature made here says that the file was on the release when this job ran, not that CI built it (for that,
+# see the apps.yml identity in the README, "Check a download"). To check one:
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
-#     --certificate-identity-regexp '^https://github.com/Bouliw/vigie/' \
+#     --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(heads/main|tags/vX\.Y\.Z)$' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-#
-# Releases built since the build provenance was added also carry a FILE.intoto.jsonl. To check that a download was
-# built by this repository's release workflow (GitHub CLI 2.49 or later):
-#   gh attestation verify FILE --repo Bouliw/vigie
 name: Sign releases
 
 on:
   release:
     types: [published]
-  workflow_call:
-    inputs:
-      tags:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       tags:
@@ -32,11 +30,17 @@ permissions:
 
 jobs:
   sign:
+    name: Sign the release files
+    # By hand, from main only: no other branch signs the published files under this identity.
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write  # attach the bundles to the release
       id-token: write  # keyless signing with Sigstore
+    # The same group as the release job of apps.yml: never while it replaces the files.
+    concurrency:
+      group: release-${{ github.event.release.tag_name || inputs.tags || 'latest' }}
     steps:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
       - name: Sign the release files
@@ -49,20 +53,36 @@ jobs:
           if [ -z "$TAGS" ]; then
             TAGS=$(gh release list --exclude-drafts --limit 5 --json tagName --jq '.[].tagName')
           fi
+          repository=$(printf '%s' "$GH_REPO" | sed -e 's/[]\.[*^$()+?{}|]/\\&/g')
+          stale=0
           for tag in $TAGS; do
             dir="$RUNNER_TEMP/release-$tag"
             mkdir -p "$dir"
+            tag_re=$(printf '%s' "$tag" | sed -e 's/[]\.[*^$()+?{}|]/\\&/g')
+            # Who may have signed a file of this release: apps.yml on the tag (the zips CI built), or this
+            # workflow on the tag (a release published by hand, or the release workflow of older versions)
+            # or on main (by hand).
+            identity="^https://github\.com/$repository/\.github/workflows/(apps\.yml@refs/tags/$tag_re|sign-releases\.yml@refs/(tags/$tag_re|heads/main))$"
             names=$(gh release view "$tag" --json assets --jq '.assets[].name')
             while IFS= read -r name; do
               [ -n "$name" ] || continue
               case "$name" in *.sigstore.json|*.intoto.jsonl) continue ;; esac  # the provenance is a signed bundle already
+              gh release download "$tag" --pattern "$name" --dir "$dir" --clobber
               if grep -qxF "$name.sigstore.json" <<< "$names"; then
-                echo "$tag/$name: already signed"
+                gh release download "$tag" --pattern "$name.sigstore.json" --dir "$dir" --clobber
+                if cosign verify-blob "$dir/$name" --bundle "$dir/$name.sigstore.json" \
+                    --certificate-identity-regexp "$identity" \
+                    --certificate-oidc-issuer https://token.actions.githubusercontent.com; then
+                  echo "$tag/$name: already signed, and it matches its signature"
+                else
+                  echo "::error::$tag/$name does not match $name.sigstore.json: it changed after it was signed, or was signed elsewhere. Not signed again (see the top of sign-releases.yml)."
+                  stale=1
+                fi
                 continue
               fi
-              gh release download "$tag" --pattern "$name" --dir "$dir" --clobber
               cosign sign-blob --yes --bundle "$dir/$name.sigstore.json" "$dir/$name"
               gh release upload "$tag" "$dir/$name.sigstore.json"
               echo "$tag/$name: signed"
             done <<< "$names"
           done
+          exit "$stale"

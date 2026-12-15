@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:  # from apps.yml: a release waits for the whole suite on its commit
 
 permissions:
   contents: read

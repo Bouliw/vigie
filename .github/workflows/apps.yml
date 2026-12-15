@@ -3,8 +3,18 @@ name: Apps
 # The standalone apps, which need no Python: Vigie.exe for Windows and Vigie.app
 # for macOS (Apple silicon), built with PyInstaller from packaging/vigie.spec and
 # tried as a user would. A version tag also publishes them in a GitHub Release,
-# each with its build provenance (FILE.intoto.jsonl: the Sigstore bundle that
-# actions/attest-build-provenance makes in the job that builds the zip).
+# once the whole CI suite has passed on the tagged commit, which must be on main.
+# Each zip goes out with its build provenance (FILE.intoto.jsonl, made by
+# actions/attest-build-provenance) and its Sigstore signature (FILE.sigstore.json),
+# both made from the zip this run built, in the provenance job: the build jobs, which
+# run third-party build code, cannot mint an OIDC token or write attestations.
+#
+# To check a download of a release (README, "Check a download"):
+#   cosign verify-blob FILE --bundle FILE.sigstore.json \
+#     --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@refs/tags/vX.Y.Z \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#   gh attestation verify FILE --repo Bouliw/vigie \
+#     --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z
 
 on:
   push:
@@ -19,16 +29,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tests:
+    # The CI workflow (lint, tests on every Python and system, package checks), on the
+    # tagged commit: a release waits for it.
+    name: CI
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   windows:
     name: Windows app
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
-      attestations: write  # build provenance of the zip, for a release only
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -57,24 +75,10 @@ jobs:
         run: python -c "import shutil; shutil.make_archive('Vigie-windows', 'zip', 'dist', 'Vigie')"
       - name: Check the zip
         run: python packaging/check_zip.py Vigie-windows.zip
-      - name: Build provenance of the zip
-        # Only for a release (a version tag); other runs only build and try the app.
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        id: provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-path: Vigie-windows.zip
-      - name: Keep the provenance next to the zip
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
-        run: Copy-Item $env:PROVENANCE Vigie-windows.zip.intoto.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Vigie-windows
-          path: |
-            Vigie-windows.zip
-            Vigie-windows.zip.intoto.jsonl
+          path: Vigie-windows.zip
           compression-level: 0
           if-no-files-found: error
 
@@ -84,10 +88,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      attestations: write  # build provenance of the zip, for a release only
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -124,41 +128,90 @@ jobs:
         run: ditto -c -k --keepParent dist/Vigie.app Vigie-macos.zip
       - name: Check the zip
         run: python packaging/check_zip.py Vigie-macos.zip
-      - name: Build provenance of the zip
-        # Only for a release (a version tag); other runs only build and try the app.
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        id: provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-path: Vigie-macos.zip
-      - name: Keep the provenance next to the zip
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
-        run: cp "$PROVENANCE" Vigie-macos.zip.intoto.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Vigie-macos
-          path: |
-            Vigie-macos.zip
-            Vigie-macos.zip.intoto.jsonl
+          path: Vigie-macos.zip
           compression-level: 0
+          if-no-files-found: error
+
+  provenance:
+    # For a release only: build provenance and Sigstore signature of the two zips this run
+    # built. The only job that can mint an OIDC token; it runs no build code.
+    name: Provenance and signatures
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: write  # build provenance of the zips
+      id-token: write  # keyless signing (Sigstore) and the attestations
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: apps
+          merge-multiple: true
+      - name: Build provenance of the Windows zip
+        id: windows
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: apps/Vigie-windows.zip
+      - name: Build provenance of the macOS zip
+        id: macos
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: apps/Vigie-macos.zip
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Sign the zips and keep the bundles next to them
+        env:
+          WINDOWS_PROVENANCE: ${{ steps.windows.outputs.bundle-path }}
+          MACOS_PROVENANCE: ${{ steps.macos.outputs.bundle-path }}
+          IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          cp "$WINDOWS_PROVENANCE" apps/Vigie-windows.zip.intoto.jsonl
+          cp "$MACOS_PROVENANCE" apps/Vigie-macos.zip.intoto.jsonl
+          for zip in apps/Vigie-windows.zip apps/Vigie-macos.zip; do
+            cosign sign-blob --yes --bundle "$zip.sigstore.json" "$zip"
+            # The check users run (README): the exact identity of this workflow and tag.
+            cosign verify-blob "$zip" --bundle "$zip.sigstore.json" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: provenance
+          path: |
+            apps/*.intoto.jsonl
+            apps/*.sigstore.json
           if-no-files-found: error
 
   release:
     name: GitHub Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [tests, windows, macos, provenance]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: write  # create the release and attach the files
+    # sign-releases.yml uses the same group: it never runs on a release being replaced.
+    concurrency:
+      group: release-${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Check that the tag is the version of Vigie
+        with:
+          fetch-depth: 0  # to check that main holds the tagged commit
+          persist-credentials: false
+      - name: Check that the tag is the version of Vigie, on main
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/vigie/__init__.py)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "The tag $GITHUB_REF_NAME does not match Vigie's version, $version." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "The tag $GITHUB_REF_NAME is on a commit that is not on main." >&2
             exit 1
           fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -170,22 +223,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          # Each zip goes with the provenance and the signature made from it in this run:
+          # a re-run replaces all of them together, never a zip alone.
+          files=()
+          for app in Vigie-windows.zip Vigie-macos.zip; do
+            files+=("apps/$app" "apps/$app.intoto.jsonl" "apps/$app.sigstore.json")
+          done
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" apps/Vigie-windows.zip apps/Vigie-macos.zip \
-              apps/Vigie-windows.zip.intoto.jsonl apps/Vigie-macos.zip.intoto.jsonl --clobber
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" apps/Vigie-windows.zip apps/Vigie-macos.zip \
-              apps/Vigie-windows.zip.intoto.jsonl apps/Vigie-macos.zip.intoto.jsonl \
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
               --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
           fi
-
-  # Signs the two apps with Sigstore once they are attached to the release.
-  sign:
-    name: Sign the release
-    needs: release
-    permissions:
-      contents: write
-      id-token: write
-    uses: ./.github/workflows/sign-releases.yml
-    with:
-      tags: ${{ github.ref_name }}

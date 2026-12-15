@@ -69,6 +69,31 @@ Vigie starts in (on macOS, apps opened from the Finder take it from
 The Mac app runs on Apple silicon (M1 and later). On an Intel Mac, use the
 installer below, which needs Python.
 
+### Check a download (optional)
+
+Each zip of a release comes with two files made from that very zip by the
+release workflow of this repository, after the whole test suite passed on the
+tagged commit: `FILE.sigstore.json`, its Sigstore signature, and
+`FILE.intoto.jsonl`, its build provenance. To check them with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) or the
+[GitHub CLI](https://cli.github.com) (2.49 or later), write the version you
+downloaded in place of `vX.Y.Z`:
+
+```
+cosign verify-blob Vigie-windows.zip --bundle Vigie-windows.zip.sigstore.json \
+  --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify Vigie-windows.zip --repo Bouliw/vigie \
+  --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z
+```
+
+Both checks name the exact workflow and tag: a file signed by another
+workflow, branch or tag fails them. Releases up to 0.8.1 were signed after
+their upload, by `sign-releases.yml`: for those, give cosign
+`--certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(tags/vX\.Y\.Z|heads/main)$'`
+instead of `--certificate-identity`.
+
 ## Install without a terminal
 
 You need Python, then the installer of your system sets up everything else:
