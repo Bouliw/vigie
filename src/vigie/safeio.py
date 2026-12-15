@@ -24,10 +24,11 @@ running anything: a cell that starts like a formula gets a leading single quote.
 And :func:`visible` shows text from someone else as it is: control characters and
 invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
-through a new private file renamed over the old one, so that a symbolic link planted
-in an output folder is replaced, never followed; :func:`private_dir` makes the folders
-outputs go to, readable by the user only, and refuses one that someone else could change
-or replace, as a folder on its way that others may write to.
+(:func:`open_private` as a stream, while it is rendered) through a new private file
+renamed over the old one, so that a symbolic link planted in an output folder is
+replaced, never followed; :func:`private_dir` makes the folders outputs go to, readable
+by the user only, and refuses one that someone else could change or replace, as a
+folder on its way that others may write to.
 """
 
 from __future__ import annotations
@@ -417,24 +418,34 @@ def _new_file(path: Path) -> tuple[int, str]:
     raise FileExistsError(errno.EEXIST, "no free name for a new file", str(path.parent))
 
 
-def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
-    """Write ``text`` to ``path`` in UTF-8, through a new private file renamed over it.
+@contextlib.contextmanager
+def open_private(path: Path, *, errors: str = "strict") -> Iterator[IO[str]]:
+    """A text stream in UTF-8 whose content takes the place of ``path`` once complete.
 
-    The new file gets a random name in the same folder, is opened exclusively and is
-    readable by its owner only (0600 outside Windows), then takes the place of ``path``
-    with :func:`os.replace`. A ``path`` that is a symbolic link (planted in a shared
-    output folder, pointing at ``~/.ssh/authorized_keys``) is replaced, its target
-    untouched; and a browser reloading the page never reads half a file.
+    The stream writes a new file with a random name in the same folder, opened
+    exclusively and readable by its owner only (0600 outside Windows); when the block
+    ends without error, the file takes the place of ``path`` with :func:`os.replace`.
+    A ``path`` that is a symbolic link (planted in a shared output folder, pointing at
+    ``~/.ssh/authorized_keys``) is replaced, its target untouched; a browser reloading
+    the page never reads half a file; and a large report is written as it is rendered,
+    never held as one string. On error the new file is removed and ``path`` is left
+    as it was.
     """
     handle, name = _new_file(path)
     try:
         with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
-            stream.write(text)
+            yield stream
         os.replace(name, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(name)
         raise
+
+
+def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
+    """Write ``text`` to ``path`` through :func:`open_private`."""
+    with open_private(path, errors=errors) as stream:
+        stream.write(text)
 
 
 # --- Text and tables from someone else -------------------------------------------------

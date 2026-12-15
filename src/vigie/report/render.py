@@ -25,10 +25,10 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, TextIO
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
@@ -38,8 +38,9 @@ from vigie.attack import AttackMapping, default_attack_data
 from vigie.i18n import Texts, format_number, lookup
 from vigie.i18n.sources import related_fr
 from vigie.models import LEVELS, RuleMeta
+from vigie.owasp import OwaspMapping
 from vigie.packs import Pack, template_values
-from vigie.report.builder import AlertView, Report
+from vigie.report.builder import AlertView, EventView, Report
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
 
@@ -122,12 +123,31 @@ def _environment(autoescape: bool, lang: str = "en") -> Environment:
 
 
 def render_markdown(report: Report) -> str:
-    return _environment(autoescape=False).get_template("report.md.j2").render(report=report)
+    return "".join(_markdown_chunks(report))
 
 
 def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -> str:
     """The interactive report, written in ``lang`` ("en" or "fr"); it switches in the page.
     ``pack`` dresses it in an organization's colors, font and logo."""
+    return "".join(_html_chunks(report, lang=lang, pack=pack))
+
+
+def write_markdown(report: Report, out: TextIO) -> None:
+    """Write the Markdown report to ``out`` as it is rendered, without holding it all."""
+    _write_chunks(_markdown_chunks(report), out)
+
+
+def write_html(report: Report, out: TextIO, *, lang: str = "en", pack: Pack | None = None) -> None:
+    """Write the HTML report to ``out`` as it is rendered, without holding it all
+    (the text of :func:`render_html`)."""
+    _write_chunks(_html_chunks(report, lang=lang, pack=pack), out)
+
+
+def _markdown_chunks(report: Report) -> Iterator[str]:
+    return _environment(autoescape=False).get_template("report.md.j2").generate(report=report)
+
+
+def _html_chunks(report: Report, *, lang: str, pack: Pack | None) -> Iterator[str]:
     texts = Texts(lang, ("common", "glossary", "report"))
     view = html_view(report)
     # The popovers show these names and summaries: embed their French for the page's script.
@@ -143,7 +163,7 @@ def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -
         texts.use_source(tactic["id"], "summary")
     attack, atlas = default_attack_data(), default_atlas_data()
     template = _environment(autoescape=True, lang=texts.lang).get_template("report.html.j2")
-    return template.render(
+    return template.generate(
         report=report,
         view=view,
         tr=_late_texts(texts),
@@ -153,6 +173,17 @@ def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -
         **template_values(pack),
         **texts.globals(),
     )
+
+
+def _write_chunks(chunks: Iterable[str], out: TextIO, size: int = 1 << 16) -> None:
+    # Templates yield many small strings: write them in batches.
+    batch: list[str] = []
+    for chunk in chunks:
+        batch.append(chunk)
+        if len(batch) >= size:
+            out.write("".join(batch))
+            batch.clear()
+    out.write("".join(batch))
 
 
 def _has_text(key: str) -> bool:
@@ -353,15 +384,55 @@ def safe_url(value: str) -> str | None:
     return value if re.match(r"^https?://[^\s\"'<>]+$", value) else None
 
 
+# Lists written one item at a time, so a large report is never held as one string.
+_STREAMED = frozenset({"alerts", "timeline"})
+
+
 def render_json(report: Report) -> str:
-    return json.dumps(to_dict(report), indent=2, ensure_ascii=False) + "\n"
+    return "".join(_json_chunks(report))
+
+
+def write_json(report: Report, out: TextIO) -> None:
+    """Write the JSON report to ``out`` piece by piece: the text of :func:`render_json`."""
+    for chunk in _json_chunks(report):
+        out.write(chunk)
 
 
 def to_dict(report: Report) -> dict[str, Any]:
     """A plain, JSON-ready view of the report (datetimes as ISO 8601 UTC strings)."""
-    data = _plain(report)
-    data["alert_count"] = report.alert_count
-    return data
+    plain = _Plain()
+    return {name: plain.convert(value) for name, value in _json_fields(report)}
+
+
+def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
+    for f in dataclasses.fields(report):
+        yield f.name, getattr(report, f.name)
+    yield "alert_count", report.alert_count
+
+
+def _json_chunks(report: Report) -> Iterator[str]:
+    """``json.dumps(to_dict(report), indent=2)``, produced one top-level item at a time.
+
+    Each piece goes through the fast one-shot encoder, re-indented for its depth: JSON
+    text has no raw line break inside a string, so shifting every line is safe.
+    """
+    plain = _Plain()
+    yield "{"
+    for index, (name, value) in enumerate(_json_fields(report)):
+        yield ("," if index else "") + "\n  " + _dumps(name) + ": "
+        if name in _STREAMED and value:
+            yield "["
+            for position, item in enumerate(value):
+                text = _dumps(plain.convert(item)).replace("\n", "\n    ")
+                yield ("," if position else "") + "\n    " + text
+            yield "\n  ]"
+        else:
+            yield _dumps(plain.convert(value)).replace("\n", "\n  ")
+    yield "\n}\n"
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -380,19 +451,78 @@ def rule_path(path: str) -> str:
         return Path(path).name
 
 
-def _plain(value: Any) -> Any:
-    if isinstance(value, RuleMeta):
-        return {**_fields(value), "path": rule_path(value.path)}
-    if isinstance(value, datetime):
-        return value.isoformat().replace("+00:00", "Z")
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _fields(value)
-    if isinstance(value, dict):
-        return {str(key): _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    return value
+class _Plain:
+    """Turns report values into JSON-ready ones: dataclasses into dicts, datetimes into text.
+
+    Alerts and events, the bulk of a large report, are converted field by field; a
+    rule and its framework mappings are shared by every alert of the rule, so each
+    is converted once.
+    """
+
+    _SHARED = (RuleMeta, AttackMapping, OwaspMapping)
+    _names: ClassVar[dict[type, tuple[str, ...]]] = {}
+
+    def __init__(self) -> None:
+        self._shared: dict[int, Any] = {}
+
+    def convert(self, value: Any) -> Any:
+        if value is None or isinstance(value, (str, int, float)):
+            return value
+        if isinstance(value, datetime):
+            return _iso(value)
+        if isinstance(value, EventView):
+            return self._event(value)
+        if isinstance(value, AlertView):
+            return self._alert(value)
+        if isinstance(value, self._SHARED):
+            found = self._shared.get(id(value))
+            if found is None:
+                found = self._shared[id(value)] = self._dataclass(value)
+                if isinstance(value, RuleMeta):
+                    found["path"] = rule_path(value.path)
+            return found
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return self._dataclass(value)
+        if isinstance(value, dict):
+            return {str(key): self.convert(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.convert(item) for item in value]
+        return value
+
+    def _dataclass(self, value: Any) -> dict[str, Any]:
+        names = self._names.get(type(value))
+        if names is None:
+            names = self._names[type(value)] = tuple(f.name for f in dataclasses.fields(value))
+        return {name: self.convert(getattr(value, name)) for name in names}
+
+    def _event(self, event: EventView) -> dict[str, Any]:
+        # The fields of EventView, in order (a test checks they stay in step).
+        return {
+            "timestamp": _iso(event.timestamp),
+            "source": event.source,
+            "event_id": event.event_id,
+            "host": event.host,
+            "origin": event.origin,
+            "summary": event.summary,
+            "alert_titles": list(event.alert_titles),
+            "level": event.level,
+        }
+
+    def _alert(self, alert: AlertView) -> dict[str, Any]:
+        # The fields of AlertView, in order (a test checks they stay in step).
+        return {
+            "rule": self.convert(alert.rule),
+            "attack": self.convert(alert.attack),
+            "atlas": self.convert(alert.atlas),
+            "owasp": self.convert(alert.owasp),
+            "first_seen": _iso(alert.first_seen),
+            "last_seen": _iso(alert.last_seen),
+            "hosts": list(alert.hosts),
+            "group": {str(key): self.convert(item) for key, item in alert.group.items()},
+            "event_count": alert.event_count,
+            "evidence": [self._event(event) for event in alert.evidence],
+        }
 
 
-def _fields(value: Any) -> dict[str, Any]:
-    return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+def _iso(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")

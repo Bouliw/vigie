@@ -58,7 +58,7 @@ from vigie.models import LEVELS
 from vigie.packs import Pack, PackError, find_pack
 from vigie.parsers import unifiedlog
 from vigie.report.builder import Report, build_report
-from vigie.report.render import render_html, render_json, render_markdown
+from vigie.report.render import write_html, write_json, write_markdown
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.term import (
@@ -89,7 +89,7 @@ from vigie.watch import (
     windows_wevtutil,
 )
 
-RENDERERS = {"html": render_html, "md": render_markdown, "json": render_json}
+RENDERERS = {"html": write_html, "md": write_markdown, "json": write_json}
 EXIT_USAGE = 2
 DEFAULT_TIMELINE_LIMIT = 5000
 DEFAULT_REFRESH = 5
@@ -877,13 +877,15 @@ def _write(
     written = []
     for fmt in formats:
         path = output / f"report.{fmt}"
-        # The HTML page is written in the chosen language; Markdown and JSON stay in English.
-        text = (
-            render_html(report, lang=lang, pack=pack) if fmt == "html" else RENDERERS[fmt](report)
-        )
         # Lone surrogates (a non UTF-8 file name, "\ud800" in JSON logs) cannot be
         # encoded: write them as escapes rather than fail halfway through a file.
-        safeio.write_text(path, text, errors="backslashreplace")
+        # Written as it is rendered, so a large report is never held as one string.
+        with safeio.open_private(path, errors="backslashreplace") as handle:
+            # The HTML page is written in the chosen language; Markdown and JSON stay in English.
+            if fmt == "html":
+                write_html(report, handle, lang=lang, pack=pack)
+            else:
+                RENDERERS[fmt](report, handle)
         written.append(path)
     return written
 

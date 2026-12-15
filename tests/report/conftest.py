@@ -115,3 +115,25 @@ def atlas_rule(tmp_path):
     path.parent.mkdir()
     path.write_text(ATLAS_RULE, encoding="utf-8")
     return path
+
+
+BRUTE_FORCE_SOURCES = {"203.0.113.66": 60, "198.51.100.7": 20, "192.0.2.10": 10}  # failures each
+
+
+@pytest.fixture
+def brute_forces(tmp_path):
+    """A SYNTHETIC auth.log: bursts of failed root logins from three addresses.
+
+    "SSH Brute Force" fires once per 10 failures: 6, 2 and 1 alerts, 90 events in all.
+    """
+    lines = []
+    for minute, (address, count) in zip((0, 10, 20), BRUTE_FORCE_SOURCES.items(), strict=True):
+        lines += [
+            f"Mar 10 09:{minute + i // 60:02d}:{i % 60:02d} web01 sshd[1]: "
+            f"Failed password for root from {address} port {4000 + i} ssh2"
+            for i in range(count)
+        ]
+    folder = tmp_path / "brute-forces"
+    folder.mkdir()
+    (folder / "auth.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return analyze(folder, year=2024)
