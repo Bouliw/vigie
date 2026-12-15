@@ -48,7 +48,6 @@ OSASCRIPT = "/usr/bin/osascript"
 JOURNALCTL = "journalctl"
 JOURNAL_GROUPS = frozenset({"systemd-journal", "adm", "wheel"})
 NOTIFY_SEND = "notify-send"
-WEVTUTIL = "wevtutil"  # run from System32 (windows_wevtutil), never looked up in the current folder
 # The channels the shipped Windows rules read (Sysmon only where it is installed).
 WINDOWS_CHANNELS = ("Security", "System", "Microsoft-Windows-Sysmon/Operational")
 WINDOWS_PAGE = 32  # records asked for at each poll of a Windows channel

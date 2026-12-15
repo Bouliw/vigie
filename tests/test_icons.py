@@ -2,6 +2,7 @@
 
 import importlib.util
 import struct
+import zlib
 from pathlib import Path
 
 from vigie.icons import ICONS_DIR
@@ -40,9 +41,22 @@ def read_icns(data):
     return chunks
 
 
+def solid_png(size, rgba):
+    """A one-color PNG, written with zlib only, to feed the packers."""
+    row = b"\x00" + bytes(rgba) * size
+    raw = zlib.compress(row * size)
+
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+
+
 def test_packers_round_trip():
     script = load_build_script()
-    images = {16: script.solid_png(16, (1, 2, 3, 255)), 256: script.solid_png(256, (0, 0, 0, 0))}
+    images = {16: solid_png(16, (1, 2, 3, 255)), 256: solid_png(256, (0, 0, 0, 0))}
     entries = read_ico(script.pack_ico(images))
     assert [(w, h, planes, bits) for w, h, planes, bits, _ in entries] == [
         (16, 16, 1, 32),

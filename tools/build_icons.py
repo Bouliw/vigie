@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import struct
 import sys
-import zlib
 from pathlib import Path
 
 ICONS = Path(__file__).resolve().parent.parent / "src" / "vigie" / "icons"
@@ -117,19 +116,6 @@ def pack_icns(chunks: list[tuple[str, bytes]]) -> bytes:
         kind.encode("ascii") + struct.pack(">I", 8 + len(data)) + data for kind, data in chunks
     )
     return b"icns" + struct.pack(">I", 8 + len(body)) + body
-
-
-def solid_png(size: int, rgba: tuple[int, int, int, int]) -> bytes:
-    """A one-color PNG, written with zlib only (for tests of the packers)."""
-    row = b"\x00" + bytes(rgba) * size
-    raw = zlib.compress(row * size)
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(kind + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
 
 
 if __name__ == "__main__":
