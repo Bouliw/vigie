@@ -2,6 +2,7 @@
 no field of version 1 can disappear without a test failing."""
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -413,3 +414,11 @@ def test_schemas_are_shipped_as_package_data():
     assert '"vigie.schemas" = ["*.schema.json"]' in pyproject
     shipped = Path(schemas.__file__).parent
     assert {path.name for path in shipped.glob("*.schema.json")} == set(schemas.FILES.values())
+
+
+def test_vigie_mcp_without_the_extra_says_how_to_install_it(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "mcp", None)
+    monkeypatch.setitem(sys.modules, "mcp.server", None)
+    assert main(["mcp"]) == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and 'pip install "vigie[mcp]"' in err

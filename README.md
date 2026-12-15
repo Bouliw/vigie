@@ -191,6 +191,9 @@ known limits written down).
   got (the stages of an attack the alerts reach, the furthest one, the order
   they were first seen in), technique and OWASP coverage, alerts with their
   rule, author and evidence, timeline, and what was read, skipped or rejected.
+- **Serves AI agents** with `vigie mcp`, an MCP server whose tools assess a
+  questionnaire, explain a MITRE id in its context and map controls to mitigations,
+  offline and read-only. See [Use it from an AI agent (MCP)](#use-it-from-an-ai-agent-mcp).
 - **Assesses a maturity level**: from a questionnaire of security controls
   (CSV, Excel or JSON, or the generic one shipped with Vigie), it shows the
   ATT&CK and ATLAS techniques the maturity leaves facilitated, the easiest path
@@ -385,6 +388,73 @@ The page and `--format md,json` compute the same results, checked by the tests.
 techniques, not a probability of attack, and a real attack does not go
 through every stage: read it with the people who know the systems.
 
+## Use it from an AI agent (MCP)
+
+`vigie mcp` serves the assessment to AI agents over the
+[Model Context Protocol](https://modelcontextprotocol.io): an agent can evaluate a
+maturity questionnaire, explain a MITRE technique, mitigation or tactic in the context
+of that assessment, and map controls written in plain words to MITRE mitigations. It
+needs the official MCP SDK, an optional extra:
+
+```bash
+pip install "vigie[mcp]"          # from a clone: pip install ".[mcp]"
+vigie mcp --allow-dir ~/audits    # run by the MCP client, not by hand
+```
+
+The server speaks over stdin and stdout, and an MCP client starts it. Most clients
+take a configuration of this form (the absolute path of `vigie` if it is not on the
+client's `PATH`):
+
+```json
+{
+  "mcpServers": {
+    "vigie": {
+      "command": "vigie",
+      "args": ["mcp", "--allow-dir", "/path/to/questionnaires"]
+    }
+  }
+}
+```
+
+It implements the protocol revision 2026-07-28 (stateless: every call carries all it
+needs), and the earlier revisions through their initialize handshake for older
+clients. Every tool has an input schema, an output schema and a structured result,
+plus two text blocks for clients that only read text: a one-paragraph summary, then
+the same result as JSON.
+
+| Tool | What it does |
+|---|---|
+| `assess` | Evaluates a questionnaire given inline (`controls`: id, title, domain, mitigations, techniques, maturity as a number or a rating in words, notes) or as a file (`path`, under an `--allow-dir` folder), with `rule`, `sector`, `groups`, `ai_offense`, `scale` and `map` as for `vigie assess`. Returns the exposure index per knowledge base, the counts by status, where the easiest path is blocked, the path, the priorities, the blind spots and the warnings (`vigie-assessment-summary/1`), or with `"detail": "full"` the whole `vigie-assessment/1` document |
+| `explain` | For an ATT&CK or ATLAS technique, sub-technique, mitigation or tactic id: its name, link, MITRE summary, stages, and the mitigations of a technique or the techniques a mitigation counters. With controls or a path, also its status, which controls implement which mitigations at which level, and one paragraph on why it has that status under the rule, written from the data (no language model) |
+| `map_controls` | For control wordings (strings, or `{id, text}`), up to three proposed mitigations each with the words they rest on, and a note that it is a reading aid to check |
+| `questionnaire_template` | The generic questionnaire, one control per MITRE mitigation, to fill in |
+| `threat_profiles` | The sectors and ATT&CK groups usable in `sector` and `groups`, with a search filter and pages |
+
+The JSON Schemas of the JSON outputs are resources: `vigie://schemas/assessment-1`,
+`vigie://schemas/assessment-summary-1` and `vigie://schemas/report-1`. See
+[JSON output](docs/json-output.md).
+
+**Security.** An agent can be steered by text it read somewhere else (prompt
+injection), so the server treats its arguments as untrusted data:
+
+- Every argument is checked against the tool's input schema before anything runs;
+  unknown arguments are refused and sizes are capped (1000 controls, 2000 characters
+  per text, 4000 per wording to map).
+- No file is read unless you allow a folder with `--allow-dir DIR` (repeatable). A
+  path is resolved, links included, before it is checked, so a link cannot lead
+  outside; only regular `.csv`, `.xlsx` and `.json` files up to 20 MB are read, as
+  `vigie assess` reads them. The tool descriptions name the allowed folders, so that
+  the agent knows where to look.
+- No network, no file written, no shell or subprocess, no language model, no telemetry
+  (the SDK's OpenTelemetry spans are turned off). The tools compute from their inputs
+  and the MITRE data and rules shipped with Vigie.
+- Errors say what to fix without quoting a file's content. Results hold data computed
+  by Vigie, MITRE text, and the questionnaire's own titles, ratings and warnings: an
+  agent should read those as data.
+
+Only stdio is offered: an HTTP endpoint without authentication would let any program
+of the machine read the allowed folders through it.
+
 ## Installation
 
 Without a terminal, see [Install without a terminal](#install-without-a-terminal).
@@ -399,6 +469,7 @@ pip install .
 ```
 
 Runtime dependencies: `evtx` (EVTX decoding, Rust wheels), `PyYAML` and `Jinja2`.
+`vigie mcp` needs the `mcp` extra (`pip install ".[mcp]"`, the MCP SDK 2.x).
 
 ## Usage
 
@@ -978,7 +1049,7 @@ Why Vigie exists anyway:
 ## Tests
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 pytest
 ruff check . && ruff format --check .
 ```
@@ -1003,6 +1074,11 @@ ruff check . && ruff format --check .
   the wording, baseline, threat profile, AI-augmented attacks) validated against the
   shipped schemas, and a frozen list of the paths of version 1 that fails if a field
   disappears.
+- **MCP server**: every tool called through the official MCP client, in process in
+  both protocol eras and over stdio, results checked against their output schemas;
+  the folder sandbox (outside paths, links that escape, pipes, files over 20 MB),
+  the caps, and errors that never quote a file. They are skipped without the `mcp`
+  extra.
 - **App and installers**: the app server's token, Host check and size limits,
   analyses and a watch through its API, the desktop icon on each system (with
   the system calls mocked), and the shell installer run in a temporary home.
@@ -1073,7 +1149,7 @@ CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 ruff check . && ruff format --check .
 pytest
 ```

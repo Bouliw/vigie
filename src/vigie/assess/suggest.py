@@ -189,3 +189,20 @@ def map_questionnaire(
         if not any(f"control {control_id} maps to no " in warning for control_id in done)
     ]
     return replace(questionnaire, controls=controls, warnings=warnings), report
+
+
+def proposals(mapped: list[Mapped]) -> dict[str, list[dict[str, Any]]]:
+    """What ``map_questionnaire`` proposed, by control id, as the assessment keeps it."""
+    return {
+        item.control.id: [
+            {
+                "mitigation": s.mitigation,
+                "score": s.score,
+                "confidence": s.confidence,
+                "terms": list(s.terms),
+            }
+            for s in item.suggestions
+        ]
+        for item in mapped
+        if item.suggestions
+    }
