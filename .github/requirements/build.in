@@ -1,0 +1,4 @@
+# The build backend of pyproject.toml ([build-system] requires), locked with its hashes in
+# dev.txt and apps.txt: CI builds Vigie with --no-build-isolation, so pip does not fetch an
+# unpinned setuptools of its own. Keep it within the bound of pyproject.toml (a test checks).
+setuptools>=84.2.1,<85

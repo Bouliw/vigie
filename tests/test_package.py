@@ -5,7 +5,9 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
 from packaging.licenses import canonicalize_license_expression
+from packaging.requirements import Requirement
 
 import vigie
 
@@ -17,6 +19,7 @@ else:  # pytest depends on tomli before 3.11
 ROOT = Path(__file__).parent.parent
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 PROJECT = PYPROJECT["project"]
+LOCKS = ROOT / ".github" / "requirements"
 
 
 def test_package_exposes_version():
@@ -46,6 +49,21 @@ def test_license_is_an_spdx_expression_with_its_files():
 def test_the_build_backend_is_bounded():
     (requirement,) = PYPROJECT["build-system"]["requires"]
     assert re.fullmatch(r"setuptools>=[\d.]+,<\d+", requirement)
+
+
+@pytest.mark.skipif(not LOCKS.is_dir(), reason="needs the repository, not an sdist")
+def test_the_locks_pin_the_build_backend_of_pyproject():
+    """CI builds with --no-build-isolation, with the setuptools of the hash-pinned locks:
+    they must stay within the bound pyproject.toml gives (Dependabot bumps the locks)."""
+    (requirement,) = PYPROJECT["build-system"]["requires"]
+    build_in = (LOCKS / "build.in").read_text(encoding="utf-8").splitlines()
+    assert [line for line in build_in if line and not line.startswith("#")] == [requirement]
+    specifier = Requirement(requirement).specifier
+    for lock in ("dev.txt", "apps.txt"):
+        text = (LOCKS / lock).read_text(encoding="utf-8")
+        pins = re.findall(r"^setuptools==(\S+) ", text, flags=re.MULTILINE)
+        assert len(pins) == 1 and pins[0] in specifier, (lock, pins, requirement)
+        assert "build.in" in text.splitlines()[1], f"{lock}: regenerate it with build.in"
 
 
 def test_every_data_file_is_packaged():

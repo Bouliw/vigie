@@ -1,5 +1,5 @@
-# Vigie's dependencies and the dev tools (tests, lint), pinned with their hashes.
-# Regenerate with: uv pip compile --universal --generate-hashes --python-version 3.10 pyproject.toml --extra dev -o .github/requirements/dev.txt
+# Vigie's dependencies, the dev tools (tests, lint) and the build backend, pinned with their hashes.
+# Regenerate with: uv pip compile --universal --generate-hashes --python-version 3.10 pyproject.toml .github/requirements/build.in --extra dev -o .github/requirements/dev.txt
 colorama==0.4.6 ; sys_platform == 'win32' \
     --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \
     --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
@@ -551,6 +551,10 @@ ruff==0.17.6 \
     --hash=sha256:fb589e032806bb942e4fb526f30b80a1a64112147ed9f1d38cc3de2e255b6f45 \
     --hash=sha256:fd661702202a89c00a4c9d0339008805fa5876bfa1c57e165495c2e62230dfbf
     # via vigie (pyproject.toml)
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+    # via -r .github/requirements/build.in
 tomli==2.5.0 ; python_full_version < '3.11' \
     --hash=sha256:069435bd5480429b98c5e5afb02ab21c219b6f0064680671c6dc0d46817346ea \
     --hash=sha256:0dc598040da8d42cf20f0be588ed7004f46db12a0ac6c32e03a59dccedaaadcd \

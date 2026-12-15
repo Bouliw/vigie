@@ -36,7 +36,8 @@ jobs:
         shell: bash
         run: |
           pip install --require-hashes -r .github/requirements/apps.txt
-          pip wheel --no-deps -w wheelhouse .
+          # The build backend comes from apps.txt, with its hashes (no isolated build).
+          pip wheel --no-deps --no-build-isolation -w wheelhouse .
           pip install --no-deps wheelhouse/*.whl
       - name: Build Vigie.exe
         run: pyinstaller --noconfirm --clean packaging/vigie.spec
@@ -94,7 +95,8 @@ jobs:
         shell: bash
         run: |
           pip install --require-hashes -r .github/requirements/apps.txt
-          pip wheel --no-deps -w wheelhouse .
+          # The build backend comes from apps.txt, with its hashes (no isolated build).
+          pip wheel --no-deps --no-build-isolation -w wheelhouse .
           pip install --no-deps wheelhouse/*.whl
       - name: Build Vigie.app
         run: pyinstaller --noconfirm --clean packaging/vigie.spec

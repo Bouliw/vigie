@@ -37,7 +37,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install --require-hashes -r .github/requirements/dev.txt
-      - run: pip install --no-deps -e .
+      # The build backend comes from dev.txt, with its hashes (no isolated build).
+      - run: pip install --no-deps --no-build-isolation -e .
       - run: pytest --cov=vigie --cov-report=term-missing
 
   windows:
@@ -50,7 +51,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install --require-hashes -r .github/requirements/dev.txt
-      - run: pip install --no-deps -e .
+      # The build backend comes from dev.txt, with its hashes (no isolated build).
+      - run: pip install --no-deps --no-build-isolation -e .
       - run: pytest
       - name: Install with installer\install.ps1
         shell: powershell
