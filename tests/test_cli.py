@@ -1,3 +1,4 @@
+import gc
 import io
 import json
 import os
@@ -464,3 +465,24 @@ def test_all_alerts(tmp_path, capsys):
     for folder in (grouped, every):
         data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
         assert data["alert_count"] == len(data["alerts"]) == 30
+
+
+def test_analyze_pauses_the_garbage_collector(logs, tmp_path, monkeypatch):
+    """The cyclic collector is off while an analysis runs, and on again afterwards."""
+    seen = []
+    run = cli._run
+
+    def spy(*args, **kwargs):
+        seen.append(gc.isenabled())
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run", spy)
+    assert main(["analyze", str(logs), "-o", str(tmp_path / "out"), "--format", "json"]) == 0
+    assert seen == [False] and gc.isenabled()
+
+    def broken(*args, **kwargs):
+        raise cli.UsageError("stop")
+
+    monkeypatch.setattr(cli, "_run", broken)
+    assert main(["analyze", str(logs), "-o", str(tmp_path / "out")]) == 2
+    assert gc.isenabled()

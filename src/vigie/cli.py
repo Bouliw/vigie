@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import shutil
@@ -10,7 +11,8 @@ import sys
 import tempfile
 import time
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
@@ -762,18 +764,19 @@ def _analyze(args: argparse.Namespace) -> int:
     ruleset = _load_ruleset(args.rules, console)
 
     _header(console, f"analyzing {args.logs}")
-    report, elapsed = _run(
-        console,
-        args.logs,
-        ruleset,
-        year=args.year,
-        tz=tz,
-        min_level=args.min_level,
-        full_timeline=args.full_timeline,
-        timeline_limit=args.timeline_limit,
-        cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
-    )
-    written = _write(report, args.output, formats, lang, pack)
+    with _collector_paused():
+        report, elapsed = _run(
+            console,
+            args.logs,
+            ruleset,
+            year=args.year,
+            tz=tz,
+            min_level=args.min_level,
+            full_timeline=args.full_timeline,
+            timeline_limit=args.timeline_limit,
+            cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
+        )
+        written = _write(report, args.output, formats, lang, pack)
     _summary(
         console,
         report,
@@ -829,6 +832,24 @@ def _demo(args: argparse.Namespace) -> int:
         tip=None,
     )
     return 0
+
+
+@contextmanager
+def _collector_paused() -> Iterator[None]:
+    """Pause the cyclic garbage collector for one batch analysis.
+
+    An analysis builds millions of objects that live until it ends (events, alerts,
+    report views) and hold no reference cycle, so reference counting frees them;
+    the collector only walked them again and again, for about a fifth of the CPU
+    time on large inputs, with the same peak memory. It runs again afterwards.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def _check_output(output: Path) -> None:
