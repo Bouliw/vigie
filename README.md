@@ -28,7 +28,7 @@ Vigie also comes as an app for Windows and for Macs with Apple silicon, with
 everything it needs inside: nothing else to install, and no administrator
 right needed.
 
-1. Open the [latest release](../../releases/latest) of this repository
+1. Open the [latest release](https://github.com/Bouliw/vigie/releases/latest) of this repository
    and download **Vigie-windows.zip** or **Vigie-macos.zip**.
 2. **Windows**: right-click the downloaded file, choose **Extract All**, pick
    a folder where Vigie can stay (Documents, for example), open the extracted
@@ -55,7 +55,9 @@ Windows, the first launch also adds a Vigie icon to the Desktop. Reports and
 the `app.log` file, which says what went wrong if Vigie does not open, are in
 `%LOCALAPPDATA%\Vigie` on Windows and `~/Library/Application Support/Vigie` on
 macOS. To remove the app, delete the Vigie folder (and its Desktop icon) or
-Vigie.app.
+Vigie.app. To keep them somewhere else, for a portable copy for example, set
+`VIGIE_DATA_DIR` (reports and `app.log`) and `VIGIE_CONFIG_DIR` (the settings,
+`config.json`) in the environment Vigie starts in.
 
 When a newer version is out, the app says so at the top of its page, with a
 link to the release: download the new zip and replace the Vigie folder or
@@ -950,9 +952,11 @@ logs ──▶ collect ──▶ parsers ──▶ events ──▶ Sigma engine
   keeps a bounded memory per session (the system prompt, the personal data the
   user gave, MCP calls waiting for their result), so `vigie watch` follows an
   agent log line by line with the same results.
-- **ATT&CK data** is a 294 KB extract of the official STIX bundle, regenerated
-  with `tools/build_attack_data.py`. **ATLAS data** is a 95 KB extract of the
-  official ATLAS release, regenerated with `tools/build_atlas_data.py`. Both
+- **ATT&CK data** is an extract (about 450 KB) of the Enterprise domain of the
+  official STIX bundle, ATT&CK 19.2 (not ICS or Mobile), rebuilt with
+  `tools/build_attack_data.py`. **ATLAS data** is an extract (about 500 KB) of
+  the official ATLAS release 2026.10, rebuilt with `tools/build_atlas_data.py`.
+  The README next to each file gives its exact source. Both
   keep ids, names, tactics, links and the first sentences of each description,
   which the HTML report shows next to every technique. The **OWASP Top 10**
   lists, twenty entries, are written out in `src/vigie/owasp` with their ids,
@@ -972,7 +976,7 @@ data. Use them for real investigations:
 Why Vigie exists anyway:
 
 - **To show how detection works, end to end.** The Sigma evaluator,
-  correlation windows, log source routing and parsers fit in about 2,800 lines
+  correlation windows, log source routing and parsers fit in about 3,000 lines
   of commented Python (`src/vigie/sigma` and `src/vigie/parsers`), instead of
   being delegated to a backend or a library.
 - **Tested detections.** Every rule has positive and negative cases: Windows
@@ -1026,7 +1030,12 @@ ruff check . && ruff format --check .
   The Windows installer gets static checks; `VIGIE_TEST_INSTALLER=1` adds a
   full install with pip.
 
-CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
+CI runs the suite on Python 3.10 to 3.14 on Linux (and on the 3.15
+pre-release, which may fail without failing CI), and on 3.10 and 3.14 on macOS
+and on Windows, where it also runs the PowerShell installer and the demo. It
+builds the wheel and the sdist and checks what they hold, and runs the
+`anthropic` provider on the lowest Anthropic SDK version it supports. A version
+tag is published only once all of this passes on the tagged commit.
 
 ## Limitations
 
@@ -1083,7 +1092,9 @@ CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
   and `log stream`), not EVTX files. An agent log must hold at least one record
   when the watch starts, for its format to be recognized. It keeps every alert, with the events behind
   it, in memory until it stops. An event that arrives out of time order may
-  miss a correlation window. Notifications are macOS only.
+  miss a correlation window.
+- An alert keeps at most 10 events as evidence: the first ones and always the
+  last one.
 
 ## Development
 
