@@ -866,6 +866,7 @@ class Handler(BaseHTTPRequestHandler):
             "model": answer.model,
             "atlas_version": atlas.version,
             "citations": [vars(citation) for citation in answer.citations],
+            "warnings": list(answer.warnings),
         }
 
     def _assessment(self, observed_file: Path | None) -> bytes:
