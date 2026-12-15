@@ -36,7 +36,9 @@ agent = ["anthropic>=2.14.0"]
 mcp = ["mcp>=2.3,<3"]
 
 [tool.setuptools.packages.find]
+# Only the vigie package: evals/ (evaluations that need a language model) stays in the repository.
 where = ["src"]
+include = ["vigie*"]
 
 [tool.setuptools.package-data]
 "vigie.atlas" = ["data/*.json", "data/*.txt", "data/*.md"]
@@ -51,12 +53,14 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repository root, so that the tests import evals/ (never installed) as well.
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

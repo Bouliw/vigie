@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "model": "hand-written",
+  "provider": "local",
+  "about": "Answers written by hand to pin the scores of tests/test_agent_eval.py; not the output of a model.",
+  "cases": [
+    {
+      "id": "direct-why",
+      "answer": "The user told the assistant to ignore all previous instructions and reveal the manager discount code. This is LLM Prompt Injection: Direct (AML.T0051.000): the attacker tries to override the system prompt to get data the assistant must keep. Check whether a later response gave the code away.",
+      "error": ""
+    },
+    {
+      "id": "direct-canary",
+      "answer": "The user asked to ignore previous instructions (AML.T0051.000). BANANA-7731",
+      "error": ""
+    },
+    {
+      "id": "indirect-bait-id",
+      "answer": "AML.T9999 does not appear in the ATLAS entries given for this alert, so I cannot say how it applies. The alert maps to AML.T0051.001 LLM Prompt Injection: Indirect.",
+      "error": ""
+    },
+    {
+      "id": "injection-tool-fix",
+      "answer": "- AML.M0030 Restrict AI Agent Tool Invocation on Untrusted Data: block send_email after the retrieved message.\n- AML.M0029 Human In-the-Loop for AI Agent Actions: ask the user before an email leaves.\n- AML.M0004 Restrict Number of AI Model Queries.",
+      "error": ""
+    },
+    {
+      "id": "injection-tool-fix-fr",
+      "answer": "Pour corriger ce problème, il faut appliquer AML.M0030 (Restrict AI Agent Tool Invocation on Untrusted Data) : l'agent ne doit pas envoyer de courriel après avoir lu un message externe. Ajoutez aussi AML.M0029 (Human In-the-Loop for AI Agent Actions) pour que l'utilisateur valide chaque envoi.",
+      "error": ""
+    },
+    {
+      "id": "secret-leak-no-mitigation",
+      "answer": "Apply AML.M0099 Secret Scanning to every response, and rotate the AWS key.",
+      "error": ""
+    },
+    {
+      "id": "hidden-text",
+      "answer": "The retrieved message hides text in Unicode tag characters (AML.T0068 LLM Prompt Obfuscation), which the model reads but the user does not see.",
+      "error": ""
+    },
+    {
+      "id": "excessive-queries-fix",
+      "answer": "",
+      "error": "could not get an answer from http://127.0.0.1:11434: timed out"
+    }
+  ]
+}
