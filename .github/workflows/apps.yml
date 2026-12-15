@@ -199,17 +199,21 @@ jobs:
       - name: Make a minimal pack (test-pack)
         if: inputs.test-pack
         run: |
-          mkdir -p "$RUNNER_TEMP/test-pack/questionnaires"
+          mkdir -p "$RUNNER_TEMP/test-pack/questionnaires" "$RUNNER_TEMP/test-pack/extra"
           cat > "$RUNNER_TEMP/test-pack/vigie-pack.json" <<'EOF'
           {
             "pack_format": 1,
             "id": "ci-test",
             "name": "CI test pack",
             "version": "0.0.0",
-            "description": "Made by the test-pack run of the apps workflow"
+            "description": "Made by the test-pack run of the apps workflow",
+            "questionnaires": [{"id": "one", "title": "One control", "file": "questionnaires/one.csv"}]
           }
           EOF
-          printf 'id,control\n' > "$RUNNER_TEMP/test-pack/questionnaires/empty.csv"
+          printf 'id,control,mitigations\nC1,Multi-factor authentication for remote access,M1032\n' \
+            > "$RUNNER_TEMP/test-pack/questionnaires/one.csv"
+          # Named by no entry of the manifest: the apps leave it out, which the smoke test checks.
+          printf 'not a library\n' > "$RUNNER_TEMP/test-pack/extra/left-out.dll"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: inputs.test-pack
         with:
@@ -317,8 +321,11 @@ jobs:
         run: |
           # Vigie.exe, and the libraries nobody signed (the extension modules built from wheels);
           # those already signed by their publisher (Python's, Microsoft's) keep that signature.
+          # Nothing of the pack (vigie_pack), which is data from its authors, not code of the app.
+          $pack = Join-Path (Resolve-Path dist\Vigie\_internal).Path vigie_pack
           $files = @((Get-Item dist\Vigie\Vigie.exe).FullName)
           $files += Get-ChildItem dist\Vigie\_internal -Recurse -Include *.dll, *.pyd |
+            Where-Object { -not $_.FullName.StartsWith("$pack\", [StringComparison]::OrdinalIgnoreCase) } |
             Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'NotSigned' } |
             ForEach-Object FullName
           $list = Join-Path $env:RUNNER_TEMP files-to-sign.txt
@@ -597,6 +604,14 @@ jobs:
         run: |
           codesign --verify --deep --strict --verbose=2 dist/Vigie.app
           codesign --display --verbose=2 dist/Vigie.app 2>&1 | tee codesign.txt
+          # The pack (vigie_pack) is data from its authors: PyInstaller would have signed a Mach-O
+          # file of it with the app, which packaging/build_support.py refuses to bundle.
+          while IFS= read -r -d '' file; do
+            if file -b "$file" | grep -q Mach-O; then
+              echo "::error::$file is a program of the pack"
+              exit 1
+            fi
+          done < <(find dist/Vigie.app/Contents -path '*/vigie_pack/*' -type f -print0)
           plutil -p dist/Vigie.app/Contents/Info.plist
           if [ "$MODE" = adhoc ]; then
             grep -q "Signature=adhoc" codesign.txt

@@ -29,15 +29,23 @@ sbom = load("sbom")
 smoke = load("smoke_test")
 
 
-def make_pack(folder: Path, manifest: object = None) -> Path:
+GENERIC = {"id": "generic", "title": "Generic", "file": "questionnaires/generic.csv"}
+
+
+def make_pack(folder: Path, manifest: object = None, files: dict[str, bytes] | None = None) -> Path:
     folder.mkdir(parents=True)
-    manifest = (
-        {"pack_format": 1, "id": "acme", "version": "1.2.0"} if manifest is None else manifest
-    )
+    if manifest is None:
+        manifest = {"pack_format": 1, "id": "acme", "version": "1.2.0", "questionnaires": [GENERIC]}
     (folder / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (folder / "questionnaires").mkdir()
-    (folder / "questionnaires" / "generic.csv").write_text("id,control\n", encoding="utf-8")
+    files = {"questionnaires/generic.csv": b"id,control\n", **(files or {})}
+    for name, data in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
     return folder
+
+
+def with_download(name: str) -> dict:
+    return {"pack_format": 1, "id": "acme", "downloads": [{"title": "File", "file": name}]}
 
 
 class TestPack:
@@ -48,6 +56,121 @@ class TestPack:
             ("questionnaires/generic.csv", str(Path("vigie_pack", "questionnaires"))),
             ("vigie-pack.json", "vigie_pack"),
         ]
+
+    def test_only_the_files_the_manifest_names(self, tmp_path):
+        extra = {"tools/helper.dll": b"MZ\x90\x00", "notes.txt": b"draft", ".git/config": b"x"}
+        pack = make_pack(tmp_path / "pack", files=extra)
+        root, files = support.pack_files(pack)
+        assert root == pack
+        assert [file.as_posix() for file in files] == [
+            "questionnaires/generic.csv",
+            "vigie-pack.json",
+        ]
+
+    def test_every_entry_that_names_a_file(self, tmp_path):
+        theme = {
+            "logo": {"file": "theme/logo.png", "box": [0, 0, 10, 10]},
+            "pptx": {"template": "theme/template.potx"},
+        }
+        files = {
+            "locales/fr.json": b"{}",
+            "theme/theme.json": json.dumps(theme).encode(),
+            "theme/logo.png": b"\x89PNG\r\n\x1a\n",
+            "theme/template.potx": b"PK\x03\x04",
+            "mappings/library.csv": b"control,mitigations\n",
+            "mappings/keywords.json": b"{}",
+            "downloads/guide.pdf": b"%PDF-1.7\n",
+            "downloads/unused.pdf": b"%PDF-1.7\n",
+        }
+        manifest = {
+            "pack_format": 1,
+            "id": "acme",
+            "locales": {"fr": "locales/fr.json"},
+            "theme": "theme/theme.json",
+            "questionnaires": [GENERIC],
+            "mappings": ["mappings/library.csv", "mappings/library.csv"],
+            "keywords": "mappings/keywords.json",
+            "downloads": [{"title": "Guide", "file": "downloads/guide.pdf"}],
+        }
+        pack = make_pack(tmp_path / "pack", manifest, files)
+        _, found = support.pack_files(pack)
+        named = set(files) - {"downloads/unused.pdf"}
+        assert {file.as_posix() for file in found} == named | {
+            "vigie-pack.json",
+            "questionnaires/generic.csv",
+        }
+        manifest["mappings"] = "mappings/library.csv"  # one file, without a list
+        (pack / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        assert Path("mappings", "library.csv") in support.pack_files(pack)[1]
+
+    def test_the_example_pack(self):
+        from vigie.packs import load_pack
+
+        example = ROOT / "examples" / "pack"
+        load_pack(example)
+        _, files = support.pack_files(example)
+        assert {file.as_posix() for file in files} == {
+            path.relative_to(example).as_posix() for path in example.rglob("*") if path.is_file()
+        }
+
+    def test_the_types_are_those_vigie_reads(self):
+        from vigie.assess.questionnaire import SUFFIXES
+        from vigie.packs import DOWNLOAD_TYPES
+
+        # Questionnaires, downloads, JSON (manifest, locales, keywords, theme), the logo, the
+        # template; mappings are CSV.
+        read = {*SUFFIXES, *DOWNLOAD_TYPES, ".json", ".png", ".pptx", ".potx"}
+        assert read == support.DATA_SUFFIXES
+
+    @pytest.mark.parametrize(
+        ("name", "data"),
+        [
+            ("downloads/guide.pdf", b"\xcf\xfa\xed\xfe" + bytes(28)),  # Mach-O
+            ("downloads/guide.pdf", b"\xca\xfe\xba\xbe" + bytes(28)),  # universal Mach-O
+            ("downloads/guide.docx", b"MZ\x90\x00" + bytes(60)),  # Windows
+            ("downloads/guide.txt", b"\x7fELF" + bytes(12)),  # Linux
+        ],
+    )
+    def test_a_program_is_refused_whatever_its_name(self, tmp_path, name, data):
+        pack = make_pack(tmp_path / "pack", with_download(name), {name: data})
+        with pytest.raises(support.BuildError, match="a program"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize("name", ["tools/helper.dll", "run.command", "guide.docm", "README"])
+    def test_data_types_only(self, tmp_path, name):
+        pack = make_pack(tmp_path / "pack", with_download(name), {name: b"text"})
+        with pytest.raises(support.BuildError, match="data only"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize(
+        "name", ["../secret.csv", "/etc/passwd.csv", "C:/secret.csv", "a\\b.csv", ".", "", 7]
+    )
+    def test_paths_stay_inside_the_pack(self, tmp_path, name):
+        pack = make_pack(tmp_path / "pack", with_download(name))
+        with pytest.raises(support.BuildError, match=r"inside the pack|relative path"):
+            support.pack_datas(pack)
+
+    def test_a_named_file_that_is_missing(self, tmp_path):
+        pack = make_pack(tmp_path / "pack", with_download("downloads/guide.pdf"))
+        with pytest.raises(support.BuildError, match=r"no file downloads/guide\.pdf"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize(
+        ("entry", "theme"),
+        [
+            ({"downloads": "guide.pdf"}, None),
+            ({"questionnaires": ["questionnaires/generic.csv"]}, None),
+            ({"locales": ["fr.json"]}, None),
+            ({"theme": "theme.json"}, ["not an object"]),
+            ({"theme": "theme.json"}, {"logo": "logo.png"}),
+            ({"theme": "theme.json"}, {"pptx": "template.pptx"}),
+        ],
+    )
+    def test_entries_of_the_wrong_shape(self, tmp_path, entry, theme):
+        files = {"theme.json": json.dumps(theme).encode()}
+        pack = make_pack(tmp_path / "pack", {"pack_format": 1, **entry}, files)
+        with pytest.raises(support.BuildError, match=r"must (be|map)|expected"):
+            support.pack_datas(pack)
 
     def test_the_folder_that_holds_the_pack_is_accepted(self, tmp_path):
         pack = make_pack(tmp_path / "artifact" / "acme")
@@ -66,11 +189,18 @@ class TestPack:
             support.pack_datas(pack)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
-    def test_a_symbolic_link_is_refused(self, tmp_path):
-        pack = make_pack(tmp_path / "pack")
-        secret = tmp_path / "secret.txt"
-        secret.write_text("key", encoding="utf-8")
-        (pack / "questionnaires" / "link.csv").symlink_to(secret)
+    @pytest.mark.parametrize("link", ["downloads/link.csv", "downloads"])
+    def test_a_symbolic_link_is_refused(self, tmp_path, link):
+        pack = make_pack(tmp_path / "pack", with_download("downloads/link.csv"))
+        secret = tmp_path / "secret"
+        secret.mkdir()
+        (secret / "link.csv").write_text("key", encoding="utf-8")
+        (pack / "downloads").mkdir()
+        if link == "downloads":
+            (pack / "downloads").rmdir()
+            (pack / "downloads").symlink_to(secret)  # a folder on the way
+        else:
+            (pack / link).symlink_to(secret / "link.csv")
         with pytest.raises(support.BuildError, match="symbolic link"):
             support.pack_datas(pack)
 
@@ -259,6 +389,16 @@ class TestSmokePack:
         with pytest.raises(smoke.Failed, match="no vigie_pack"):
             smoke.check_pack(tmp_path / "Vigie" / "Vigie.exe", pack)
 
+    def test_only_the_files_the_manifest_names(self, tmp_path):
+        pack = make_pack(tmp_path / "acme", files={"extra/left-out.dll": b"not a library"})
+        program = tmp_path / "dist" / "Vigie" / "Vigie.exe"
+        bundled = make_pack(program.parent / "_internal" / "vigie_pack")
+        smoke.check_pack(program, pack)  # the file named by nothing is not expected
+        (bundled / "extra").mkdir()
+        (bundled / "extra" / "left-out.dll").write_bytes(b"not a library")
+        with pytest.raises(smoke.Failed, match=r"differs.*left-out\.dll"):
+            smoke.check_pack(program, pack)
+
 
 @pytest.fixture(scope="module")
 def workflows():
@@ -299,6 +439,16 @@ class TestWorkflows:
             assert apps["jobs"][job_id]["environment"] == "${{ inputs.environment }}"
         assert all(not secret["required"] for secret in call["secrets"].values())
         assert "test-signing" in apps[True]["workflow_dispatch"]["inputs"]
+
+    def test_nothing_of_the_pack_is_signed(self, workflows):
+        # Windows signs what it lists, macOS what PyInstaller takes for a library: the pack holds
+        # no program (packaging/build_support.py), and the jobs check it again.
+        windows = step(workflows["apps.yml"], "windows", "List the files to sign")["run"]
+        assert "vigie_pack" in windows
+        assert ".StartsWith(" in windows
+        macos = step(workflows["apps.yml"], "macos", "Check the bundle and its signature")["run"]
+        assert "-path '*/vigie_pack/*'" in macos
+        assert "Mach-O" in macos
 
     def test_signing_secrets_never_reach_a_shell_command_line(self, workflows):
         for line in workflows["apps.yml"].splitlines():

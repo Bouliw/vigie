@@ -6,12 +6,14 @@
 It runs the demo, starts the app and analyzes the sample logs through it as the
 page does. --shortcut checks the desktop icon the first run adds on Windows;
 --double-click opens the macOS app twice, the way the Finder does; --pack DIR
-checks that the app carries the pack built into it (VIGIE_BUNDLE_PACK), file for file.
+checks that the app carries the pack built into it (VIGIE_BUNDLE_PACK) file for file: the
+files its manifest names, and no other.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -135,22 +137,33 @@ def pack_files(folder: Path) -> dict[str, bytes]:
     }
 
 
+def build_support():
+    """packaging/build_support.py, which chooses the files of a pack that the spec bundles."""
+    found = importlib.util.spec_from_file_location(
+        "build_support", Path(__file__).with_name("build_support.py")
+    )
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
 def check_pack(program: Path, pack: Path) -> None:
     step("the app carries the pack it was built with")
-    if not (pack / "vigie-pack.json").is_file():
-        children = [child for child in pack.iterdir() if child.is_dir()]
-        if len(children) == 1:
-            pack = children[0]  # the spec accepts the folder that holds the pack too
+    try:
+        root, files = build_support().pack_files(pack)
+    except ValueError as exc:
+        raise Failed(f"the pack {pack}: {exc}") from exc
     bundled = bundled_pack(program)
     if not (bundled / "vigie-pack.json").is_file():
         raise Failed(f"no {BUNDLED_PACK}/vigie-pack.json in the app")
-    expected, found = pack_files(pack), pack_files(bundled)
+    expected = {file.as_posix(): (root / file).read_bytes() for file in files}
+    found = pack_files(bundled)
     if expected != found:
         differ = sorted(set(expected) ^ set(found)) or [
             name for name in expected if expected[name] != found[name]
         ]
-        raise Failed(f"the bundled pack differs from {pack}: {', '.join(differ[:10])}")
-    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files of {pack.name}")
+        raise Failed(f"the bundled pack differs from {root}: {', '.join(differ[:10])}")
+    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files that {root.name} names")
 
 
 def check_demo(program: Path, work: Path, env: dict[str, str]) -> None:

@@ -66,7 +66,10 @@ if pack is not None:
         load_pack(support.find_pack(pack))
     pack_datas = support.pack_datas(pack)
     datas += pack_datas
-    print(f"Bundling the pack {pack} as {support.BUNDLED_PACK}/: {len(pack_datas)} files")
+    print(
+        f"Bundling the pack {pack} as {support.BUNDLED_PACK}/: "
+        f"the {len(pack_datas)} files its manifest names"
+    )
 signing = support.signing_options(
     os.environ, sys.platform, ROOT / "packaging" / "entitlements.plist"
 )
