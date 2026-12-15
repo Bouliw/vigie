@@ -384,32 +384,67 @@ _CD_ENTRY = 400  # bytes allowed per entry of the central directory (46 plus nam
 _CHUNK = 64 * 1024
 
 
+_END = b"PK\x05\x06"  # end of central directory record: 22 bytes, then its comment
+_END64_LOCATOR = b"PK\x06\x07"  # 20 bytes, right before the end record
+_END64 = b"PK\x06\x06"  # ZIP64 end of central directory record: 56 bytes
+
+
 def check_zip_directory(handle: BinaryIO, max_entries: int) -> None:
     """Refuse an archive with too many entries, before :mod:`zipfile` reads its index.
 
     The count and the size of the central directory come from the end-of-archive record
-    (and its ZIP64 form). Without that record the file is left for :mod:`zipfile` to
-    refuse as not being an archive.
+    and its ZIP64 form. :mod:`zipfile` takes the record that ends the file when there is
+    one, else the last one it finds; then a ZIP64 record, whenever a locator sits right
+    before the end record, at the place the locator gives or right before the locator.
+    Every record it could take that way is read here (a copy of the signature inside the
+    record's own fields, or a comment, cannot hide the real one), and the largest count
+    decides. Without any record the file is left for :mod:`zipfile` to refuse.
     """
     handle.seek(0, io.SEEK_END)
     size = handle.tell()
-    tail_size = min(size, 22 + 65_535 + 20)  # the record, its comment, the ZIP64 locator
-    handle.seek(size - tail_size)
-    tail = handle.read(tail_size)
-    end = tail.rfind(b"PK\x05\x06")
-    if end < 0 or len(tail) - end < 22:
-        return
-    entries = int.from_bytes(tail[end + 10 : end + 12], "little")
-    directory = int.from_bytes(tail[end + 12 : end + 16], "little")
-    locator = tail.rfind(b"PK\x06\x07", 0, end)
-    if (entries == 0xFFFF or directory == 0xFFFFFFFF) and locator >= 0:
-        handle.seek(int.from_bytes(tail[locator + 8 : locator + 16], "little"))
-        record = handle.read(56)
-        if record[:4] == b"PK\x06\x06" and len(record) == 56:
-            entries = int.from_bytes(record[32:40], "little")
-            directory = int.from_bytes(record[40:48], "little")
-    if entries > max_entries or directory > max_entries * _CD_ENTRY:
-        raise LimitError(f"the archive holds more than {max_entries:,} files")
+    start = max(0, size - (22 + 65_535))  # the record and the longest comment
+    handle.seek(start)
+    tail = handle.read(size - start)
+    ends = []
+    position = tail.rfind(_END)
+    while position >= 0:
+        comment = int.from_bytes(tail[position + 20 : position + 22], "little")
+        last = not ends
+        if len(tail) - position >= 22 and (
+            last or position == len(tail) - 22 or position + 22 + comment == len(tail)
+        ):
+            ends.append(position)
+        position = tail.rfind(_END, 0, position)
+    for position in ends:
+        record = tail[position : position + 22]
+        entries = int.from_bytes(record[10:12], "little")
+        directory = int.from_bytes(record[12:16], "little")
+        found64 = _zip64_counts(handle, start + position)
+        if found64:  # zipfile then uses the ZIP64 counts, whatever the record says
+            entries = max(count for count, _ in found64)
+            directory = max(size for _, size in found64)
+        if entries > max_entries or directory > max_entries * _CD_ENTRY:
+            raise LimitError(f"the archive holds more than {max_entries:,} files")
+
+
+def _zip64_counts(handle: BinaryIO, end: int) -> list[tuple[int, int]]:
+    """Entry counts and directory sizes of the ZIP64 records :mod:`zipfile` could read for
+    the end record at ``end``: at the offset its locator gives, and right before it."""
+    if end < 20:
+        return []
+    handle.seek(end - 20)
+    locator = handle.read(20)
+    if locator[:4] != _END64_LOCATOR:
+        return []
+    found = []
+    for place in {int.from_bytes(locator[8:16], "little"), end - 20 - 56}:
+        if 0 <= place <= end - 20 - 56:
+            handle.seek(place)
+            record = handle.read(56)
+            if record[:4] == _END64:
+                entries = int.from_bytes(record[32:40], "little")
+                found.append((entries, int.from_bytes(record[40:48], "little")))
+    return found
 
 
 def open_zip(source: bytes | BinaryIO, *, max_entries: int) -> zipfile.ZipFile:
