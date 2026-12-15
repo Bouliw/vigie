@@ -367,26 +367,40 @@ WEB_ADDRESS = re.compile(
 )
 
 
-def warnings_for(answer: str, alert: AlertFacts | None) -> tuple[str, ...]:
-    """What the reader should know before trusting ``answer`` about ``alert``."""
+# What the reader should know before trusting an answer, by code: the pages translate the
+# code ("report.ask.warn.<code>"), the terminal prints the text.
+WARNINGS = {
+    "injection": (
+        "Events of this alert hold text aimed at a language model (instructions, fake "
+        "tags or roles, hidden characters): the answer may have been steered by them."
+    ),
+    "dismissal": (
+        "The answer calls the alert harmless, a false positive or a test, or uses those "
+        "words: a model's answer never closes an alert. Check the events yourself."
+    ),
+    "links": (
+        "The answer holds web addresses or link syntax. They are shown as plain text: "
+        "do not open them unless you trust where they lead."
+    ),
+}
+
+
+def warning_codes(answer: str, alert: AlertFacts | None) -> tuple[str, ...]:
+    """The codes of :data:`WARNINGS` that apply to ``answer`` about ``alert``."""
     found = []
     events = alert.events[:MAX_EVENTS] if alert is not None else ()
     if any(AIMED_AT_MODEL.search(event) or INVISIBLE.search(event) for event in events):
-        found.append(
-            "Events of this alert hold text aimed at a language model (instructions, fake "
-            "tags or roles, hidden characters): the answer may have been steered by them."
-        )
+        found.append("injection")
     if DISMISSAL.search(answer):
-        found.append(
-            "The answer calls the alert harmless, a false positive or a test, or uses those "
-            "words: a model's answer never closes an alert. Check the events yourself."
-        )
+        found.append("dismissal")
     if WEB_ADDRESS.search(answer):
-        found.append(
-            "The answer holds web addresses or link syntax. They are shown as plain text: "
-            "do not open them unless you trust where they lead."
-        )
+        found.append("links")
     return tuple(found)
+
+
+def warnings_for(answer: str, alert: AlertFacts | None) -> tuple[str, ...]:
+    """What the reader should know before trusting ``answer`` about ``alert``."""
+    return tuple(WARNINGS[code] for code in warning_codes(answer, alert))
 
 
 def _within(

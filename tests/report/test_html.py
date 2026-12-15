@@ -13,7 +13,7 @@ from vigie.report.builder import build_report
 from vigie.report.render import duration, html_view, number, render_html, safe_url
 from vigie.rules import RULES_DIR
 
-from .conftest import FIXTURES, GENERATED_AT
+from .conftest import FIXTURES, GENERATED_AT, visible_text
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
 # SVG elements the template writes self-closed.
@@ -162,12 +162,25 @@ def test_explanations_are_in_the_page(auth_report):
     data = json.loads(data)
     brute = data["techniques"]["T1110.001"]
     assert brute["name"] == "Brute Force: Password Guessing"
+    # Each part of the name, for its French: "Force brute : Devinette de mots de passe".
+    assert (brute["parent"], brute["parent_name"], brute["own"]) == (
+        "T1110",
+        "Brute Force",
+        "Password Guessing",
+    )
     assert brute["summary"].startswith("Adversaries with no prior knowledge")
-    assert brute["tactics"] == ["Credential Access"]
+    assert brute["tactics"] == [["TA0006", "Credential Access"]]
     assert data["tactics"]["TA0006"]["summary"] == (
         "The adversary is trying to steal account names and passwords."
     )
-    assert set(data["help"]) >= {"high", "events", "files", "rules", "alerts"}
+    # The "?" buttons explain each number with the texts of the catalog, in both languages.
+    (texts,) = [text for attrs, text in page.scripts if attrs.get("id") == "vigie-i18n"]
+    texts = json.loads(texts)
+    for key in ("high", "events", "files", "rules", "alerts"):
+        assert page.find("button", data_help=key)
+        for lang in ("en", "fr"):
+            assert texts[lang][f"report.help.{key}.body"]
+            assert texts[lang][f"report.help.{key}.title"]
     # Chips link to the technique's entry, which explains it without JavaScript too.
     chips = page.find("a", class_="chip")
     assert chips and all(c["href"] == "#t-" + c["data-technique"].replace(".", "-") for c in chips)
@@ -254,7 +267,7 @@ def test_empty_report_has_no_toolbar(analysis_of):
     page = parse(render_html(report))
     assert not page.find(id="toolbar")
     assert page.errors == []
-    assert "No alert at level low or above." in render_html(report)
+    assert "No event read" in visible_text(render_html(report))
 
 
 def test_hostile_log_content_stays_text(tmp_path):

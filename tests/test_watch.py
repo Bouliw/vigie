@@ -176,9 +176,10 @@ def test_live_and_final_report(tmp_path, auth_log):
     watcher.update_report()
     html = watcher.report_path.read_text(encoding="utf-8")
     assert '<meta http-equiv="refresh" content="7">' in html
-    assert "<strong>Live</strong>" in html
+    assert 'id="live"' in html and ">Live</button></strong>" in html
     assert "SSH Brute Force" in html
-    assert '<span class="n" data-count="10">10</span> <span class="l">events analyzed' in html
+    assert '<span class="n" data-count="10">10</span> <span class="l">' in html
+    assert ">events analyzed</span>" in html
     watcher.write_report(live=False)
     html = watcher.report_path.read_text(encoding="utf-8")
     assert "http-equiv" not in html

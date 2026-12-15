@@ -1,0 +1,178 @@
+{% raw %}
+// Shared by the app, the report and the assessment: the language menu and the glossary
+// ("term" buttons that explain a technical word in plain language).
+var VigieShared = (function () {
+  "use strict";
+  var doc = document;
+  var T = VigieI18n.t;
+  var hoverable = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+
+  // ---- Language menu ----
+  function langMenu(onChange) {
+    var btn = doc.getElementById("lang-btn");
+    var panel = doc.getElementById("lang-panel");
+    if (!btn || !panel) { return; }
+    var inputs = function (name) { return Array.prototype.slice.call(panel.querySelectorAll('input[name="' + name + '"]')); };
+    function sync() {
+      var code = doc.getElementById("lang-code");
+      if (code) { code.textContent = VigieI18n.lang().toUpperCase(); }
+      inputs("vigie-lang").forEach(function (i) { i.checked = i.value === VigieI18n.lang(); });
+      inputs("vigie-sources").forEach(function (i) { i.checked = i.value === VigieI18n.sources(); });
+    }
+    function open() {
+      sync();
+      panel.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      var first = panel.querySelector("input:checked") || panel.querySelector("input");
+      if (first) { first.focus(); }
+    }
+    function close(back) {
+      if (panel.hidden) { return; }
+      panel.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      if (back) { btn.focus(); }
+    }
+    btn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (panel.hidden) { open(); } else { close(true); }
+    });
+    doc.addEventListener("click", function (event) {
+      if (!panel.hidden && !panel.contains(event.target) && event.target !== btn) { close(false); }
+    });
+    panel.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); }
+    });
+    panel.addEventListener("focusout", function (event) {
+      if (event.relatedTarget && !panel.contains(event.relatedTarget) && event.relatedTarget !== btn) { close(false); }
+    });
+    panel.addEventListener("change", function () {
+      var lang = (inputs("vigie-lang").filter(function (i) { return i.checked; })[0] || {}).value;
+      var sources = (inputs("vigie-sources").filter(function (i) { return i.checked; })[0] || {}).value;
+      VigieI18n.set(lang, sources);
+      if (onChange) { onChange(VigieI18n.lang(), VigieI18n.sources()); }
+    });
+    doc.addEventListener("vigie:lang", sync);
+    sync();
+  }
+
+  // ---- Glossary ----
+  var tip = null;
+  var owner = null;
+  var pinned = false;
+  var showTimer = 0;
+  var hideTimer = 0;
+  var counter = 0;
+
+  function known(key) { return VigieI18n.has("glossary." + key + ".def"); }
+  // A button around a technical word; its definition opens on hover, focus or tap.
+  function term(key, label) {
+    var b = doc.createElement("button");
+    b.type = "button";
+    b.className = "term";
+    b.setAttribute("data-term", key);
+    b.setAttribute("aria-expanded", "false");
+    b.textContent = label === undefined ? T("glossary." + key + ".term") : label;
+    return b;
+  }
+  function place() {
+    if (!tip || !owner) { return; }
+    var r = owner.getBoundingClientRect();
+    var w = tip.offsetWidth, h = tip.offsetHeight, margin = 10;
+    var left = Math.min(Math.max(margin, r.left + r.width / 2 - w / 2), window.innerWidth - w - margin);
+    var below = r.bottom + 10 + h < window.innerHeight || r.top < h + 16;
+    var top = below ? r.bottom + 10 : r.top - h - 10;
+    tip.style.left = (left + window.scrollX) + "px";
+    tip.style.top = (top + window.scrollY) + "px";
+    tip.setAttribute("data-side", below ? "below" : "above");
+    tip.style.setProperty("--ax", Math.max(14, Math.min(w - 14, r.left + r.width / 2 - left)) + "px");
+  }
+  function show(el, pin) {
+    clearTimeout(hideTimer);
+    var key = el.getAttribute("data-term");
+    if (!known(key)) { return; }
+    if (owner === el) { pinned = pinned || pin; return; }
+    hide();
+    owner = el;
+    pinned = !!pin;
+    tip = doc.createElement("div");
+    tip.className = "term-tip";
+    tip.setAttribute("role", "tooltip");
+    tip.id = "term-tip-" + (++counter);
+    var title = doc.createElement("b");
+    title.textContent = T("glossary." + key + ".term");
+    var body = doc.createElement("span");
+    body.textContent = T("glossary." + key + ".def");
+    tip.appendChild(title);
+    tip.appendChild(body);
+    tip.addEventListener("mouseenter", function () { clearTimeout(hideTimer); });
+    tip.addEventListener("mouseleave", function () { if (!pinned) { hideSoon(); } });
+    doc.body.appendChild(tip);
+    el.setAttribute("aria-expanded", "true");
+    el.setAttribute("aria-describedby", tip.id);
+    place();
+  }
+  function hide() {
+    clearTimeout(showTimer);
+    if (!owner) { return; }
+    owner.setAttribute("aria-expanded", "false");
+    owner.removeAttribute("aria-describedby");
+    if (tip && tip.parentNode) { tip.parentNode.removeChild(tip); }
+    tip = null; owner = null; pinned = false;
+  }
+  function hideSoon() { clearTimeout(hideTimer); hideTimer = setTimeout(hide, 160); }
+
+  doc.addEventListener("click", function (event) {
+    var el = event.target.closest && event.target.closest(".term[data-term]");
+    if (el) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (owner === el && pinned) { hide(); } else { show(el, true); }
+      return;
+    }
+    if (owner && tip && !tip.contains(event.target)) { hide(); }
+  }, true);
+  if (hoverable) {
+    doc.addEventListener("mouseover", function (event) {
+      var el = event.target.closest && event.target.closest(".term[data-term]");
+      if (!el || pinned) { return; }
+      clearTimeout(showTimer);
+      clearTimeout(hideTimer);
+      showTimer = setTimeout(function () { show(el, false); }, owner ? 40 : 220);
+    });
+    doc.addEventListener("mouseout", function (event) {
+      var el = event.target.closest && event.target.closest(".term[data-term]");
+      if (!el) { return; }
+      clearTimeout(showTimer);
+      if (owner === el && !pinned && !(event.relatedTarget && tip && tip.contains(event.relatedTarget))) { hideSoon(); }
+    });
+  }
+  doc.addEventListener("focusin", function (event) {
+    var el = event.target.closest && event.target.closest(".term[data-term]");
+    if (el) {
+      var keyboard = false;
+      try { keyboard = el.matches(":focus-visible"); } catch (e) { keyboard = true; }
+      if (keyboard) { show(el, false); }
+    } else if (owner && !(tip && tip.contains(event.target))) {
+      hide();
+    }
+  });
+  doc.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && owner) {
+      var back = owner;
+      hide();
+      if (doc.activeElement === back || back.contains(doc.activeElement)) { back.focus(); }
+      event.stopPropagation();
+    }
+  }, true);
+  window.addEventListener("resize", function () { if (owner) { place(); } });
+  window.addEventListener("scroll", function () { if (owner) { if (pinned) { place(); } else { hide(); } } }, true);
+  doc.addEventListener("vigie:lang", function () {
+    hide();
+    Array.prototype.forEach.call(doc.querySelectorAll(".term[data-term][data-term-auto]"), function (el) {
+      el.textContent = T("glossary." + el.getAttribute("data-term") + ".term");
+    });
+  });
+
+  return { langMenu: langMenu, term: term, known: known, hideTerm: hide };
+})();
+{% endraw %}

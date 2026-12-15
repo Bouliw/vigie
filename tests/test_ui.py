@@ -564,3 +564,71 @@ def test_questions_are_few_at_a_time_and_failures_stay_quiet(app, monkeypatch):
     facts_file.unlink()
     response, body = request(app, "POST", url, sent)
     assert response.status == 404 and "analyze again" in json.loads(body)["error"]
+
+
+# --- Language, guided tour and the page's texts ------------------------------------------
+
+
+def test_settings_start_empty_and_are_kept(app):
+    response, body = request(app, "GET", "/api/settings")
+    assert response.status == 200
+    assert json.loads(body) == {"lang": None, "sources": "en", "tour_seen": False}
+    response, body = request(
+        app, "PUT", "/api/settings", {"lang": "fr", "sources": "fr", "tour_seen": True}
+    )
+    assert response.status == 200
+    assert json.loads(body) == {"lang": "fr", "sources": "fr", "tour_seen": True}
+    _, body = request(app, "GET", "/api/settings")
+    assert json.loads(body)["lang"] == "fr"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"lang": "de"}, {"lang": 3}, {"sources": "es"}, {"tour_seen": "yes"}],
+)
+def test_settings_are_checked(app, change):
+    response, body = request(app, "PUT", "/api/settings", change)
+    assert response.status == 400
+    assert json.loads(body)["error"]
+
+
+def test_settings_need_the_header(app):
+    response, _ = request(app, "PUT", "/api/settings", {"lang": "fr"}, token=None, cookie=TOKEN)
+    assert response.status == 403
+
+
+def test_the_page_speaks_the_browser_language_until_one_is_chosen(app):
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
+    assert b'<html lang="fr"' in body
+    assert "Déposez ici des fichiers de journaux ou un dossier".encode() in body
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "de-DE,es;q=0.5"})
+    assert b'<html lang="en"' in body
+    request(app, "PUT", "/api/settings", {"lang": "en"})
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "fr-FR"})
+    assert b'<html lang="en"' in body
+
+
+def test_the_page_offers_the_tour_until_it_was_seen(app):
+    _, body = request(app, "GET", "/")
+    catalog = json.loads(body.split(b'id="vigie-i18n">', 1)[1].split(b"</script>", 1)[0])
+    assert catalog["tour_seen"] is False
+    assert catalog["fr"]["tour.welcome.start"] == "Voir la visite"
+    assert b'id="welcome"' in body and b'id="tour-start"' in body
+    request(app, "PUT", "/api/settings", {"tour_seen": True})
+    _, body = request(app, "GET", "/")
+    catalog = json.loads(body.split(b'id="vigie-i18n">', 1)[1].split(b"</script>", 1)[0])
+    assert catalog["tour_seen"] is True
+
+
+def test_errors_name_their_text(app, tmp_path):
+    missing = str(tmp_path / "no")
+    response, body = request(app, "POST", "/api/analyses", {"source": "path", "path": missing})
+    data = json.loads(body)
+    assert response.status == 400
+    assert data["code"] == "app.err.nothing_at" and data["args"] == {"path": missing}
+    response, body = request(app, "POST", "/api/analyses", {"source": "path", "path": " "})
+    assert json.loads(body)["code"] == "app.err.type_path"
+    response, body = request(app, "GET", "/reports/20260101-000000-abcdef/report.html")
+    assert response.status == 404
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample", "sector": "moon"})
+    assert response.status == 400 and "unknown example" in json.loads(body)["error"]

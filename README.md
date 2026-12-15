@@ -162,7 +162,7 @@ ATT&CK and ATLAS, on its own or crossed with the alerts of a report. Your logs
 never leave your computer; the app's only request out is the daily question to
 GitHub about the latest version number, which you can turn off.
 
-![The Vigie app: drop logs, or try the sample logs; recent analyses below](docs/ui-home.png)
+![The Vigie app: drop logs or type a path, or try one of the examples; recent analyses below](docs/ui-home.png)
 
 ![An analysis in progress: files read, events, rules run](docs/ui-progress.png)
 
@@ -177,6 +177,68 @@ terminal, and says so; `vigie shortcut --remove` removes it for good, and
 Vigie is small enough to read in an afternoon, and built with the care a
 detection tool needs (every rule tested with positive and negative cases,
 known limits written down).
+
+## Guided tour, French and English, help on every word
+
+**A guided tour.** The first time the app opens, it offers a three-minute tour
+(*Take the tour* or *Skip*). Fifteen steps go from the home screen to a report
+and on to the maturity assessment, each one lighting a part of the app and
+saying what it is for; the tour opens the sample logs and the assessment by
+itself. *Previous*, *Next* and *Exit* (or the arrow keys and Esc) move through
+it, a counter says where you are, and the *Guided tour* button at the top starts
+it again from the beginning. It needs no network and no library: it is part of
+the page.
+
+![The guided tour of the app](docs/tour.gif)
+
+**French and English.** The app, the report and the assessment page are written
+in both languages and switch in place from the globe menu; the app starts in
+the browser's language and remembers the choice. Reports and assessment pages
+written in a terminal take `--lang fr` (English by default) and switch too. The
+texts that come from MITRE ATT&CK, MITRE ATLAS and the detection rules stay in
+English, as their authors wrote them; the same menu shows them in French on
+request. MITRE publishes ATT&CK and ATLAS in English only: the French versions
+of their names, summaries and descriptions are translations made for Vigie
+([`src/vigie/i18n/sources/`](src/vigie/i18n/sources)), and the English original
+is the reference.
+
+**Help on every word.** Technical words (detection rule, kill chain, exposure
+index, prompt injection…) are dotted: hover, focus or tap one for a plain
+explanation, in either language.
+
+**Examples by sector.** Besides the sample logs, the app offers three fictitious
+organizations to explore: a bank, a hospital and a manufacturer, each with its
+logs and a maturity questionnaire already answered.
+
+**Brand packs.** An organization can dress the app, the reports and the
+assessment pages in its own colors, font and logo, in light and dark mode,
+without touching Vigie. A pack is a folder with a `pack.json` and the logo
+files it names:
+
+```json
+{
+  "name": "Example Corp",
+  "light": {"accent": "#0b5fff", "paper": "#f6f6f6", "ink": "#000000"},
+  "dark": {"accent": "#7fb0ff", "paper": "#0b1a33", "ink": "#ffffff"},
+  "font": "\"Example Sans\", \"Segoe UI\", Arial, sans-serif",
+  "logo": "logo.svg",
+  "logo_dark": "logo-white.svg",
+  "lang": "fr"
+}
+```
+
+Every key is optional; `light` and `dark` override the color tokens of the
+pages by name ([`_tokens.css.j2`](src/vigie/report/templates/_tokens.css.j2)).
+`vigie ui`, `analyze`, `demo`, `watch` and `assess` take `--pack PATH`; without
+it, Vigie looks at `VIGIE_PACK`, then at a `pack` folder in its data folder.
+Vigie ships none. A pack is data, never code: every value is checked (colors
+only, font names only, logos shown as images, 256 KB at most) and contrasts
+below 4.5:1 are reported when it is loaded.
+
+**Accessibility.** The app, the tour, the report and the assessment aim at
+WCAG 2.1 AA: keyboard throughout, visible focus, a screen reader told where
+it is, reflow down to 320 pixels, reduced motion respected. How it is checked,
+and what is left: [`docs/accessibility.md`](docs/accessibility.md).
 
 ## What it does
 
@@ -238,7 +300,10 @@ vigie demo
 
 `vigie demo` analyzes the sample logs shipped with Vigie (synthetic AI agent
 logs and a Linux auth.log), writes the HTML report to a temporary folder and
-opens it in your browser. On your own logs: `vigie analyze ./logs --open`.
+opens it in your browser. `vigie demo --example bank` (or `health`,
+`industry`) tells one day of a fictitious bank, hospital or manufacturer
+instead, see [`src/vigie/demo/README.md`](src/vigie/demo/README.md). On your
+own logs: `vigie analyze ./logs --open`.
 
 ## Report preview
 
@@ -268,6 +333,7 @@ from the synthetic agent logs of `tests/fixtures/agentlog`.
 
 ```bash
 vigie assess --demo                      # a sample organization, crossed with the sample logs
+vigie assess --demo health               # a fictitious hospital, under its sector's threat profile
 vigie assess --template answers.csv      # the generic questionnaire, to fill in
 vigie assess answers.csv                 # your answers: CSV, Excel (.xlsx) or JSON
 vigie assess answers.xlsx --logs ./logs  # crossed with the alerts of these logs
@@ -458,7 +524,8 @@ path. When the output is piped, when `NO_COLOR` is set or with `--plain`, it
 prints the three plain lines above instead, unchanged, for scripts.
 
 `vigie demo` runs the same analysis on the bundled sample logs (`-o DIR` to
-choose the folder, `--no-open` to skip the browser). `vigie ui` opens the app
+choose the folder, `--no-open` to skip the browser, `--example bank`,
+`health` or `industry` for the logs of a sector example). `vigie ui` opens the app
 (`--port N`, `--no-open`); it listens on 127.0.0.1 only, with a token made at
 each launch, and stops on Ctrl-C or a few minutes after its last page is
 closed. `vigie shortcut` adds the app's icon (`--remove` to take it away,
@@ -471,7 +538,9 @@ too.
 (`--no-open` to skip it); `--logs PATH` crosses the assessment with the
 alerts of those logs, `--scale N` sets the top of the maturity scale,
 `--title` the page's title, `--template FILE` writes the generic
-questionnaire (`.csv` or `.json`) and `--demo` tries it on a sample.
+questionnaire (`.csv` or `.json`) and `--demo` tries it on a sample
+(`--demo bank`, `health` or `industry`: that example's answers, logs and
+threat profile).
 `--map` proposes MITRE mitigations for controls that name none,
 `--sector NAME` and `--group NAME` set a threat profile, `--ai-offense` keeps
 the ATLAS techniques of attacks augmented by AI, `--rule weakest` judges each
@@ -1029,13 +1098,22 @@ ruff check . && ruff format --check .
   the system calls mocked), and the shell installer run in a temporary home.
   The Windows installer gets static checks; `VIGIE_TEST_INSTALLER=1` adds a
   full install with pip.
+- **Browser tests** (`tests/browser/`, with Playwright and Chrome): the
+  guided tour from the first launch to the last step, in both languages, by
+  keyboard, on a phone-sized screen and in dark mode, with no request leaving
+  the computer; and an accessibility audit (WCAG 2.1 AA, axe-core) of the app,
+  the tour, the report and the assessment.
+- **Texts**: `python tools/check_texts.py` checks that both languages have the
+  same texts, placeholders and plurals, and French spacing.
 
 CI runs the suite on Python 3.10 to 3.14 on Linux (and on the 3.15
 pre-release, which may fail without failing CI), and on 3.10 and 3.14 on macOS
 and on Windows, where it also runs the PowerShell installer and the demo. It
 builds the wheel and the sdist and checks what they hold, and runs the
-`anthropic` provider on the lowest Anthropic SDK version it supports. A version
-tag is published only once all of this passes on the tagged commit.
+`anthropic` provider on the lowest Anthropic SDK version it supports. The
+browser tests (the guided tour and an accessibility audit) run on Linux in
+Google Chrome. A version tag is published only once all of this passes on the
+tagged commit.
 
 ## Limitations
 

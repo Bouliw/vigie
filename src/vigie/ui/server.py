@@ -52,21 +52,24 @@ from vigie import __version__
 from vigie.analysis import analyze
 from vigie.assess import questionnaire as questionnaires
 from vigie.assess.engine import assess, detection_of, observed_techniques
+from vigie.assess.knowledge import default_knowledge
 from vigie.assess.render import render_html as render_assessment
 from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import technique_context
 from vigie.attack import default_attack_data
 from vigie.collect import detect_format
-from vigie.demo import DEMO_LOGS, DEMO_YEAR
+from vigie.demo import demo_for
+from vigie.i18n import LANGS, Texts, normalize_lang
 from vigie.icons import ICONS_DIR
 from vigie.models import LEVELS
+from vigie.packs import Pack, template_values
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
 from vigie.updates import UpdateCheck
-from vigie.userdirs import data_dir
+from vigie.userdirs import data_dir, load_config, save_config
 from vigie.watch import FOLLOWED_FORMATS, FileSource, Source, Watcher, describe
 
 PREFERRED_PORT = 47731  # the same port each launch keeps the theme the user picked
@@ -99,9 +102,26 @@ TOKEN_ID = re.compile(r"^[0-9a-f]{24}$")
 
 
 class HTTPError(Exception):
-    def __init__(self, status: HTTPStatus, message: str) -> None:
+    """An error for the page: ``code`` names its text in the app's catalog (vigie/i18n)."""
+
+    def __init__(
+        self,
+        status: HTTPStatus,
+        message: str,
+        code: str | None = None,
+        args: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
+        self.text_args = args or {}  # not "args": Exception keeps its message there
+
+    def payload(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"error": str(self)}
+        if self.code:
+            data["code"] = self.code
+            data["args"] = self.text_args
+        return data
 
 
 # --- Jobs: an analysis, or a watch, publishing events to the page ------------------
@@ -166,7 +186,8 @@ class Analysis:
             folder = self.app.reports_dir / self.id
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / "report.html"
-            target.write_text(render_html(report), encoding="utf-8", errors="backslashreplace")
+            html = render_html(report, lang=self.app.lang(), pack=self.app.pack)
+            target.write_text(html, encoding="utf-8", errors="backslashreplace")
             # What a question asked from the report is answered from (see _ask).
             (folder / "agent.json").write_text(json.dumps(agent_facts(report)), encoding="utf-8")
             # The techniques of its alerts, for an assessment crossed with them (_assessment).
@@ -176,6 +197,8 @@ class Analysis:
                 "id": self.id,
                 "label": source["label"],
                 "kind": source["kind"],
+                "demo": source.get("demo", ""),
+                "version": __version__,
                 "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "events": report.event_count,
                 "files": len(report.files),
@@ -194,7 +217,7 @@ class Analysis:
             self.app.recent.add(entry)
             outcome = ("done", entry)
         except Exception as exc:  # the page must hear about any failure
-            outcome = ("failed", {"message": friendly_error(exc)})
+            outcome = ("failed", friendly_error(exc))
         # The uploaded copies are not needed any more: the report holds the evidence.
         if source.get("upload"):
             self.app.uploads.discard(source["upload"])
@@ -262,7 +285,7 @@ class WatchSession:
                 )
                 self.stopped.wait(1.0)
         except Exception as exc:
-            self.channel.emit("failed", {"message": friendly_error(exc)})
+            self.channel.emit("failed", friendly_error(exc))
         finally:
             for source in watcher.sources:
                 with contextlib.suppress(Exception):
@@ -382,7 +405,9 @@ class Uploads:
         with self._lock:
             entry = self._sets[upload_id]
             if entry["files"] >= MAX_UPLOAD_FILES:
-                raise HTTPError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too many files")
+                raise HTTPError(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "too many files", "app.err.too_many"
+                )
             entry["files"] += 1
             entry["names"].append("/".join(parts))
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -414,8 +439,10 @@ class App:
         opener: Callable[[str], Any] = webbrowser.open,
         reveal: Callable[[Path], Any] | None = None,
         updates: UpdateCheck | None = None,
+        pack: Pack | None = None,
     ) -> None:
         self.token = token or secrets.token_urlsafe(32)
+        self.pack = pack
         self.reports_dir = reports_dir or data_dir() / "reports"
         self.temp_root = Path(tempfile.mkdtemp(prefix="vigie-ui-"))
         os.chmod(self.temp_root, 0o700)
@@ -448,15 +475,64 @@ class App:
     def idle(self) -> bool:
         return time.monotonic() - self.last_seen > self.idle_timeout
 
-    def page(self) -> str:
+    def settings(self) -> dict[str, Any]:
+        """The app's settings kept in config.json: language, MITRE texts, tour seen."""
+        config = load_config()
+        lang = normalize_lang(config.get("lang"))
+        return {
+            "lang": lang,
+            "sources": "fr" if config.get("sources") == "fr" else "en",
+            "tour_seen": config.get("tour_seen") is True,
+        }
+
+    def save_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
+        kept: dict[str, Any] = {}
+        if "lang" in changes:
+            lang = normalize_lang(changes["lang"])
+            if lang is None:
+                raise HTTPError(HTTPStatus.BAD_REQUEST, f"lang must be one of {', '.join(LANGS)}")
+            kept["lang"] = lang
+        if "sources" in changes:
+            if changes["sources"] not in ("en", "fr"):
+                raise HTTPError(HTTPStatus.BAD_REQUEST, "sources must be en or fr")
+            kept["sources"] = changes["sources"]
+        if "tour_seen" in changes:
+            if not isinstance(changes["tour_seen"], bool):
+                raise HTTPError(HTTPStatus.BAD_REQUEST, "tour_seen must be true or false")
+            kept["tour_seen"] = changes["tour_seen"]
+        if kept:
+            # A settings folder that cannot be written: the page keeps its own copy.
+            with contextlib.suppress(OSError):
+                save_config(kept)
+        return {**self.settings(), **kept}
+
+    def lang(self, accept: str = "") -> str:
+        """The language the pages are written in: the one chosen, or the browser's."""
+        chosen = self.settings()["lang"]
+        if chosen:
+            return chosen
+        if self.pack and self.pack.lang:
+            return self.pack.lang
+        for part in accept.split(","):
+            lang = normalize_lang(part.split(";")[0])
+            if lang:
+                return lang
+        return "en"
+
+    def page(self, accept_language: str = "") -> str:
         icon = (ICONS_DIR / "vigie.svg").read_text(encoding="utf-8")
-        return self.templates.get_template("app.html.j2").render(
+        texts = Texts(self.lang(accept_language), ("common", "glossary", "app", "tour"))
+        template = self.templates.get_template("app.html.j2")
+        return template.render(
             token=self.token,
             max_upload=MAX_UPLOAD,
             version=__version__,
             rules=rule_count(self.ruleset()),
             platform=sys.platform,
             favicon="data:image/svg+xml," + _url_quote(icon),
+            tour_seen=self.settings()["tour_seen"],
+            **template_values(self.pack),
+            **texts.globals(),
         )
 
     def close(self) -> None:
@@ -475,12 +551,27 @@ def new_report_id() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
 
 
-def friendly_error(exc: Exception) -> str:
+def friendly_error(exc: Exception) -> dict[str, Any]:
+    """What the page shows when an analysis or a watch fails: a message and its text key."""
     if isinstance(exc, FileNotFoundError):
-        return f"Vigie could not find {exc.filename or exc}."
+        path = str(exc.filename or exc)
+        return {
+            "message": f"Vigie could not find {path}.",
+            "code": "app.err.not_found",
+            "args": {"path": path},
+        }
     if isinstance(exc, PermissionError):
-        return f"Vigie is not allowed to read {exc.filename or 'this file'}."
-    return f"The analysis stopped: {exc}"
+        path = str(exc.filename or "this file")
+        return {
+            "message": f"Vigie is not allowed to read {path}.",
+            "code": "app.err.not_allowed",
+            "args": {"path": path},
+        }
+    return {
+        "message": f"The analysis stopped: {exc}",
+        "code": "app.err.stopped",
+        "args": {"detail": str(exc)},
+    }
 
 
 def reveal_in_file_manager(path: Path) -> None:
@@ -548,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app.touch()
             self._route(method, url.path)
         except HTTPError as exc:
-            self._send_json({"error": str(exc)}, exc.status)
+            self._send_json(exc.payload(), exc.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -556,7 +647,8 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         parts = [unquote(part) for part in path.strip("/").split("/")] if path != "/" else []
         if method == "GET" and not parts:
-            self._send(app.page().encode("utf-8"), "text/html; charset=utf-8", page=True)
+            page = app.page(self.headers.get("Accept-Language") or "")
+            self._send(page.encode("utf-8"), "text/html; charset=utf-8", page=True)
         elif method == "GET" and parts == ["api", "state"]:
             self._send_json(
                 {
@@ -570,6 +662,10 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                 }
             )
+        elif method == "GET" and parts == ["api", "settings"]:
+            self._send_json(app.settings())
+        elif method == "PUT" and parts == ["api", "settings"]:
+            self._send_json(app.save_settings(self._read_json()))
         elif method == "GET" and parts == ["api", "update"]:
             self._send_json(app.updates.state())
         elif method == "PUT" and parts == ["api", "update"]:
@@ -604,8 +700,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(self._assessment(None), "text/html; charset=utf-8", report=True)
         elif method == "GET" and len(parts) == 3 and parts[0] == "reports":
             if parts[2] == "assessment.html":
-                report = self._report_file(parts[1])
-                body = self._assessment(report.with_name("observed.json"))
+                body = self._assessment(parts[1])
                 self._send(body, "text/html; charset=utf-8", report=True)
                 return
             if parts[2] != "report.html":
@@ -743,8 +838,18 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         kind = body.get("source")
         if kind == "sample":
-            source = {"kind": "sample", "path": DEMO_LOGS, "year": DEMO_YEAR}
-            source["label"] = "Sample logs"
+            sector = str(body.get("sector") or "")
+            try:
+                demo = demo_for(sector)
+            except KeyError as exc:
+                raise HTTPError(HTTPStatus.BAD_REQUEST, f"unknown example {sector!r}") from exc
+            source = {
+                "kind": "sample",
+                "path": demo.logs,
+                "year": demo.year,
+                "demo": demo.key,
+                "label": demo.label,
+            }
         elif kind == "upload":
             upload_id = str(body.get("upload", ""))
             folder = app.uploads.folder(upload_id) if TOKEN_ID.match(upload_id) else None
@@ -758,10 +863,19 @@ class Handler(BaseHTTPRequestHandler):
         elif kind == "path":
             text = str(body.get("path", "")).strip().strip('"')
             if not text:
-                raise HTTPError(HTTPStatus.BAD_REQUEST, "type the path of a log file or folder")
+                raise HTTPError(
+                    HTTPStatus.BAD_REQUEST,
+                    "type the path of a log file or folder",
+                    "app.err.type_path",
+                )
             path = Path(os.path.expanduser(text))
             if not path.exists():
-                raise HTTPError(HTTPStatus.BAD_REQUEST, f"nothing at {path}")
+                raise HTTPError(
+                    HTTPStatus.BAD_REQUEST,
+                    f"nothing at {path}",
+                    "app.err.nothing_at",
+                    {"path": str(path)},
+                )
             source = {"kind": "path", "path": path, "label": str(path)}
         else:
             raise HTTPError(HTTPStatus.BAD_REQUEST, "unknown source")
@@ -773,16 +887,26 @@ class Handler(BaseHTTPRequestHandler):
     def _start_watch(self, body: dict[str, Any]) -> None:
         text = str(body.get("path", "")).strip().strip('"')
         if not text:
-            raise HTTPError(HTTPStatus.BAD_REQUEST, "type the path of a log file or folder")
+            raise HTTPError(
+                HTTPStatus.BAD_REQUEST,
+                "type the path of a log file or folder",
+                "app.err.type_watch",
+            )
         path = Path(os.path.expanduser(text))
         if not path.exists():
-            raise HTTPError(HTTPStatus.BAD_REQUEST, f"nothing at {path}")
+            raise HTTPError(
+                HTTPStatus.BAD_REQUEST,
+                f"nothing at {path}",
+                "app.err.nothing_at",
+                {"path": str(path)},
+            )
         files = followable(path)
         if not files:
             raise HTTPError(
                 HTTPStatus.BAD_REQUEST,
                 "no log Vigie can follow there: watch follows auth.log files, macOS unified "
                 "log exports (.ndjson) and AI agent logs (JSON Lines)",
+                "app.err.no_followable",
             )
         session = WatchSession(self.app, files, str(path))
         self.app.watches[session.id] = session
@@ -869,19 +993,31 @@ class Handler(BaseHTTPRequestHandler):
             "atlas_version": atlas.version,
             "citations": [vars(citation) for citation in answer.citations],
             "warnings": list(answer.warnings),
+            # The same warnings as codes, for the page to show in its language.
+            "warning_codes": [
+                code for code, text in agent.WARNINGS.items() if text in answer.warnings
+            ],
         }
 
-    def _assessment(self, observed_file: Path | None) -> bytes:
-        """The assessment page on the generic questionnaire, crossed with a report's alerts.
+    def _assessment(self, report_id: str | None) -> bytes:
+        """The assessment page, crossed with a report's alerts when one is named.
 
-        Answers are given in the page and stay there: the page imports and exports them
-        itself, so nothing about the assessment is stored by the app.
+        The page of an example comes answered with the example's questionnaire and its threat
+        profile; otherwise it opens on the generic questionnaire, unanswered. Answers are
+        given in the page and stay there: the page imports and exports them itself, so
+        nothing about the assessment is stored by the app.
         """
         observed: dict[str, int] = {}
-        if observed_file is not None:
+        entry: dict[str, Any] | None = None
+        if report_id is not None:
+            report = self._report_file(report_id)
+            entry = self.app.recent.get(report_id)
+            observed_file = report.with_name("observed.json")
             if not observed_file.is_file():
                 raise HTTPError(
-                    HTTPStatus.NOT_FOUND, "this report was made before Vigie 0.6: analyze again"
+                    HTTPStatus.NOT_FOUND,
+                    "this report was made before Vigie 0.6: analyze again",
+                    "app.err.old_report",
                 )
             try:
                 data = json.loads(observed_file.read_text(encoding="utf-8"))
@@ -890,25 +1026,36 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(
                     HTTPStatus.NOT_FOUND,
                     "the observations of this report cannot be read: analyze again",
+                    "app.err.old_report",
                 ) from exc
         questionnaire = questionnaires.generic()
+        knowledge = default_knowledge()
+        profile = None
+        if entry and entry.get("kind") == "sample":
+            demo = demo_for(entry.get("demo") or "")
+            questionnaire = questionnaires.load(demo.assessment)
+            questionnaire.title = demo.title
+            if demo.sector:
+                profile = knowledge.profile(demo.sector)
         ruleset = self.app.ruleset()
         rules = [*ruleset.detections, *ruleset.correlations]
         detection = detection_of(rules, (default_attack_data(), default_atlas_data()))
         result = assess(
             questionnaire,
+            knowledge,
             observed=observed,
+            profile=profile,
             detection=detection,
             detection_source=f"the {len(rules)} detection rules shipped with Vigie",
         )
-        return render_assessment(result).encode("utf-8")
+        return render_assessment(result, lang=self.app.lang(), pack=self.app.pack).encode("utf-8")
 
     def _report_file(self, report_id: str) -> Path:
         if not REPORT_ID.match(report_id) or self.app.recent.get(report_id) is None:
-            raise HTTPError(HTTPStatus.NOT_FOUND, "unknown report")
+            raise HTTPError(HTTPStatus.NOT_FOUND, "unknown report", "app.err.report_gone")
         path = self.app.reports_dir / report_id / "report.html"
         if not path.is_file():
-            raise HTTPError(HTTPStatus.NOT_FOUND, "the report file is gone")
+            raise HTTPError(HTTPStatus.NOT_FOUND, "the report file is gone", "app.err.report_gone")
         return path
 
     # Responses ----------------------------------------------------------------------
@@ -1018,10 +1165,11 @@ def serve(
     open_browser: bool = True,
     say: Callable[[str], None] | None = None,
     idle_timeout: float = IDLE_TIMEOUT,
+    pack: Pack | None = None,
 ) -> int:
     """Run the app until Ctrl-C or until no page has checked in for ``idle_timeout`` seconds."""
     say = say or _say
-    app = App(idle_timeout=idle_timeout)
+    app = App(idle_timeout=idle_timeout, pack=pack)
     server = bind(app, port)
     url = f"http://127.0.0.1:{app.port}/?token={app.token}"
 

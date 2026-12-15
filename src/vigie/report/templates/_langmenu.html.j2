@@ -1,0 +1,20 @@
+<div class="langmenu js-only">
+  <button type="button" class="btn btn-quiet lang-btn" id="lang-btn" aria-haspopup="true" aria-expanded="false" aria-controls="lang-panel" {{ ta(title="common.lang.button") }}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 3.8 5.5 3.8 9s-1.2 6.5-3.8 9M12 3C9.4 5.5 8.2 8.5 8.2 12s1.2 6.5 3.8 9"/></svg><span class="lang-code" id="lang-code" aria-hidden="true">{{ page_lang | upper }}</span><span class="visually-hidden">{{ t("common.lang.button") }}</span></button>
+  <div class="lang-panel" id="lang-panel" hidden>
+    <fieldset>
+      <legend>{{ t("common.lang.interface") }}</legend>
+      <div class="opts">
+        <label lang="en"><input type="radio" name="vigie-lang" value="en"> English</label>
+        <label lang="fr"><input type="radio" name="vigie-lang" value="fr"> Français</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>{{ t("common.lang.sources") }}</legend>
+      <div class="opts">
+        <label><input type="radio" name="vigie-sources" value="en"> {{ t("common.lang.sources_en") }}</label>
+        <label><input type="radio" name="vigie-sources" value="fr"> {{ t("common.lang.sources_fr") }}</label>
+      </div>
+      <p class="note">{{ t("common.lang.sources_note") }}</p>
+    </fieldset>
+  </div>
+</div>

@@ -1,0 +1,43 @@
+Sep 22 06:58:01 rgw01 CRON[2211]: pam_unix(cron:session): session opened for user root(uid=0) by (uid=0)
+Sep 22 06:58:01 rgw01 CRON[2211]: pam_unix(cron:session): session closed for user root
+Sep 22 07:12:40 rgw01 sshd[2290]: Accepted publickey for netops from 10.40.1.15 port 52144 ssh2: ED25519 SHA256:Xb4mQ2rT9vLk7pWc1nZe8yHd3sFa6gJu0oRiVt5KqNw
+Sep 22 07:12:40 rgw01 sshd[2290]: pam_unix(sshd:session): session opened for user netops(uid=1001) by (uid=0)
+Sep 22 07:13:05 rgw01 sudo:   netops : TTY=pts/0 ; PWD=/home/netops ; USER=root ; COMMAND=/usr/bin/systemctl status openvpn-server@vendors
+Sep 22 07:13:05 rgw01 sudo: pam_unix(sudo:session): session opened for user root(uid=0) by netops(uid=1001)
+Sep 22 07:13:06 rgw01 sudo: pam_unix(sudo:session): session closed for user root
+Sep 22 07:20:11 rgw01 sshd[2290]: pam_unix(sshd:session): session closed for user netops
+Sep 22 08:02:17 rgw01 sshd[2412]: Failed password for vendor_hvac from 198.51.100.140 port 61022 ssh2
+Sep 22 08:02:25 rgw01 sshd[2412]: Accepted password for vendor_hvac from 198.51.100.140 port 61022 ssh2
+Sep 22 08:02:25 rgw01 sshd[2412]: pam_unix(sshd:session): session opened for user vendor_hvac(uid=2003) by (uid=0)
+Sep 22 08:31:48 rgw01 sshd[2412]: pam_unix(sshd:session): session closed for user vendor_hvac
+Sep 22 10:17:01 rgw01 CRON[2788]: pam_unix(cron:session): session opened for user root(uid=0) by (uid=0)
+Sep 22 10:17:01 rgw01 CRON[2788]: pam_unix(cron:session): session closed for user root
+Sep 22 13:41:02 rgw01 sshd[3101]: Invalid user admin from 198.51.100.61 port 40112
+Sep 22 13:41:04 rgw01 sshd[3101]: Failed password for invalid user admin from 198.51.100.61 port 40112 ssh2
+Sep 22 13:41:09 rgw01 sshd[3104]: Invalid user operator from 198.51.100.61 port 40136
+Sep 22 13:41:11 rgw01 sshd[3104]: Failed password for invalid user operator from 198.51.100.61 port 40136 ssh2
+Sep 22 13:41:16 rgw01 sshd[3107]: Invalid user scada from 198.51.100.61 port 40160
+Sep 22 13:41:18 rgw01 sshd[3107]: Failed password for invalid user scada from 198.51.100.61 port 40160 ssh2
+Sep 22 13:41:23 rgw01 sshd[3110]: Invalid user maint from 198.51.100.61 port 40184
+Sep 22 13:41:25 rgw01 sshd[3110]: Failed password for invalid user maint from 198.51.100.61 port 40184 ssh2
+Sep 22 13:41:30 rgw01 sshd[3113]: Invalid user engineer from 198.51.100.61 port 40208
+Sep 22 13:41:32 rgw01 sshd[3113]: Failed password for invalid user engineer from 198.51.100.61 port 40208 ssh2
+Sep 22 13:41:37 rgw01 sshd[3116]: Failed password for vendor_plc from 198.51.100.61 port 40232 ssh2
+Sep 22 13:41:42 rgw01 sshd[3119]: Failed password for vendor_plc from 198.51.100.61 port 40256 ssh2
+Sep 22 13:41:47 rgw01 sshd[3122]: Invalid user support from 198.51.100.61 port 40280
+Sep 22 13:41:49 rgw01 sshd[3122]: Failed password for invalid user support from 198.51.100.61 port 40280 ssh2
+Sep 22 13:41:54 rgw01 sshd[3125]: Failed password for vendor_plc from 198.51.100.61 port 40304 ssh2
+Sep 22 13:41:59 rgw01 sshd[3128]: Failed password for vendor_robot from 198.51.100.61 port 40328 ssh2
+Sep 22 13:42:04 rgw01 sshd[3131]: Failed password for vendor_plc from 198.51.100.61 port 40352 ssh2
+Sep 22 13:42:09 rgw01 sshd[3134]: Failed password for vendor_robot from 198.51.100.61 port 40376 ssh2
+Sep 22 13:43:31 rgw01 sshd[3149]: Accepted password for vendor_plc from 198.51.100.61 port 40502 ssh2
+Sep 22 13:43:31 rgw01 sshd[3149]: pam_unix(sshd:session): session opened for user vendor_plc(uid=2007) by (uid=0)
+Sep 22 13:45:02 rgw01 sudo: pam_unix(sudo:auth): authentication failure; logname=vendor_plc uid=2007 euid=0 tty=/dev/pts/1 ruser=vendor_plc rhost=  user=vendor_plc
+Sep 22 13:45:14 rgw01 sudo: vendor_plc : 3 incorrect password attempts ; TTY=pts/1 ; PWD=/home/vendor_plc ; USER=root ; COMMAND=/bin/bash
+Sep 22 13:47:26 rgw01 sudo: vendor_plc : TTY=pts/1 ; PWD=/home/vendor_plc ; USER=root ; COMMAND=/usr/sbin/useradd -m -s /bin/bash sysmaint
+Sep 22 13:47:26 rgw01 sudo: pam_unix(sudo:session): session opened for user root(uid=0) by vendor_plc(uid=2007)
+Sep 22 13:47:26 rgw01 useradd[3188]: new group: name=sysmaint, GID=2011
+Sep 22 13:47:26 rgw01 useradd[3188]: new user: name=sysmaint, UID=2011, GID=2011, home=/home/sysmaint, shell=/bin/bash, from=/dev/pts/1
+Sep 22 13:47:27 rgw01 sudo: pam_unix(sudo:session): session closed for user root
+Sep 22 13:47:40 rgw01 passwd[3191]: pam_unix(passwd:chauthtok): password changed for sysmaint
+Sep 22 14:31:09 rgw01 sshd[3149]: pam_unix(sshd:session): session closed for user vendor_plc

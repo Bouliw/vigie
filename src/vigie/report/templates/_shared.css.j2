@@ -1,0 +1,50 @@
+{% raw %}
+/* Shared by the app, the report and the assessment: the language menu and the glossary. */
+.langmenu { position: relative; }
+.framed .langmenu { display: none; }
+.lang-btn { gap: 6px; padding: 0 10px; font-weight: 650; font-size: 13.5px; letter-spacing: .02em; }
+.lang-btn .icon { width: 17px; height: 17px; }
+.lang-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 70; width: min(320px, calc(100vw - 24px));
+  padding: 14px 16px 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: var(--shadow-lift); animation: lang-in .22s var(--ease-out) both; }
+@keyframes lang-in { from { opacity: 0; transform: translateY(-6px) scale(.98); } to { opacity: 1; transform: none; } }
+.lang-panel fieldset { border: 0; margin: 0 0 10px; padding: 0; }
+.lang-panel legend { padding: 0; margin: 0 0 6px; font-size: 12.5px; font-weight: 700; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .06em; }
+.lang-panel .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lang-panel label { position: relative; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 10px;
+  border: 1px solid var(--line-strong); border-radius: 10px; font-size: 14px; cursor: pointer; line-height: 1.25; }
+.lang-panel label:hover { border-color: var(--ink-2); }
+.lang-panel input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); flex: none; }
+.lang-panel label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.lang-panel label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lang-panel .note { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
+/* A technical word that explains itself: hover, focus or tap it. */
+.term { display: inline; padding: 0; margin: 0; border: 0; background: none; font: inherit; color: inherit;
+  text-align: inherit; cursor: help; text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent);
+  text-decoration-thickness: 1.5px; text-underline-offset: .22em; border-radius: 3px; }
+.term:hover, .term[aria-expanded="true"] { text-decoration-color: var(--accent); text-decoration-style: solid; color: var(--accent); }
+.term-tip { position: absolute; z-index: 80; width: min(340px, calc(100vw - 24px)); padding: 12px 14px 13px;
+  background: var(--ink); color: var(--paper); border-radius: 12px; box-shadow: var(--shadow-lift);
+  font-size: 13.5px; line-height: 1.5; text-align: left; font-weight: 400; letter-spacing: 0; text-transform: none;
+  pointer-events: auto; animation: tip-in .16s var(--ease-out) both; }
+.term-tip b { display: block; font-size: 14px; margin-bottom: 3px; color: var(--paper); }
+.term-tip::after { content: ""; position: absolute; left: var(--ax, 50%); width: 10px; height: 10px; background: var(--ink);
+  transform: translateX(-50%) rotate(45deg); border-radius: 2px; }
+.term-tip[data-side="below"]::after { top: -4px; }
+.term-tip[data-side="above"]::after { bottom: -4px; }
+@keyframes tip-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .lang-panel, .term-tip { animation: none; } }
+@media print { .langmenu, .term-tip { display: none !important; } .term { text-decoration: none; } }
+/* A brand pack's logo, then a thin rule, then Vigie */
+.pack-brand { display: inline-flex; align-items: center; padding-right: 14px; margin-right: 4px; border-right: 1px solid var(--line-strong); }
+.pack-logo { height: 22px; width: auto; max-width: 150px; object-fit: contain; }
+.pack-logo-dark { display: none; }
+:root[data-theme="dark"] .pack-logo-light { display: none; }
+:root[data-theme="dark"] .pack-logo-dark { display: inline; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pack-logo-light { display: none; }
+  :root:not([data-theme="light"]) .pack-logo-dark { display: inline; }
+}
+{% endraw %}

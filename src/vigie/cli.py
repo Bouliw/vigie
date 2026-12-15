@@ -36,8 +36,10 @@ from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import render_text, technique_context
 from vigie.attack import default_attack_data
 from vigie.collect import detect_format
-from vigie.demo import DEMO_ASSESSMENT, DEMO_LOGS, DEMO_YEAR
+from vigie.demo import DEMO_LOGS, DEMO_YEAR, DEMOS, Demo, demo_for
+from vigie.i18n import LANGS
 from vigie.models import LEVELS
+from vigie.packs import Pack, PackError, find_pack
 from vigie.parsers import unifiedlog
 from vigie.report.builder import Report, build_report
 from vigie.report.render import render_html, render_json, render_markdown
@@ -77,10 +79,12 @@ EXAMPLES = """\
 examples:
   vigie ui                            open the Vigie app in the browser
   vigie demo                          try Vigie on sample logs, opens the report
+  vigie demo --example health         the same on a fictitious hospital (or bank, industry)
   vigie analyze ./logs --open         analyze a folder of logs and open the report
   vigie watch /var/log/auth.log       follow a log as it is written
   vigie watch --journald              follow the systemd journal of this Linux machine
   vigie assess                        rate your controls, see the attack paths they leave open
+  vigie assess --demo bank            a fictitious bank's answers, crossed with its logs
   vigie assess answers.xlsx --logs ./logs   assess a questionnaire, crossed with the alerts
   vigie assess controls.xlsx --map --sector healthcare   your own controls, mapped for you
   vigie rules                         list the detection rules
@@ -207,6 +211,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--open", action="store_true", help="open the HTML report in the browser when done"
     )
+    _report_lang_argument(run)
     _plain_argument(run)
     run.set_defaults(handler=_analyze)
 
@@ -214,7 +219,8 @@ def _parser() -> argparse.ArgumentParser:
         "demo",
         help="try Vigie on sample logs and open the report",
         description="Analyze the sample logs shipped with Vigie (synthetic AI agent logs and a "
-        "Linux auth.log), write the HTML report and open it in the browser.",
+        "Linux auth.log), or with --example the logs of one day at a fictitious bank, hospital "
+        "or manufacturer, write the HTML report and open it in the browser.",
     )
     demo.add_argument(
         "-o",
@@ -225,6 +231,14 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument(
         "--no-open", action="store_true", help="write the report without opening the browser"
     )
+    demo.add_argument(
+        "--example",
+        choices=[key for key in DEMOS if key],
+        help="analyze a sector example instead of the sample logs: bank (phishing, a hijacked "
+        "account and a payment agent), health (ransomware moving from a workstation to the "
+        "servers) or industry (a supplier's remote access abused)",
+    )
+    _report_lang_argument(demo)
     _plain_argument(demo)
     demo.set_defaults(handler=_demo)
 
@@ -293,6 +307,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     _rules_argument(watch)
     _tz_argument(watch)
+    _report_lang_argument(watch)
     _plain_argument(watch)
     watch.set_defaults(handler=_watch)
 
@@ -305,6 +320,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     app.add_argument("--port", type=int, help="port to listen on (default: a free one)")
     app.add_argument("--no-open", action="store_true", help="do not open the browser")
+    _pack_argument(app)
     app.set_defaults(handler=_ui)
 
     evaluate = commands.add_parser(
@@ -333,9 +349,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--demo",
-        action="store_true",
+        nargs="?",
+        const="",
+        metavar="EXAMPLE",
         help="try it on a sample: the generic questionnaire answered for a fictitious "
-        "organization, crossed with the sample logs of vigie demo",
+        "organization, crossed with the sample logs of vigie demo; or, with bank, health or "
+        "industry, the answers, logs and threat profile of that sector example",
     )
     evaluate.add_argument(
         "--template",
@@ -413,6 +432,15 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--no-open", action="store_true", help="do not open the page in the browser"
     )
+    evaluate.add_argument(
+        "--lang",
+        choices=LANGS,
+        default="en",
+        help="language the page and the Markdown summary are written in, en or fr "
+        "(default: en); the page can switch language itself, MITRE texts stay in English "
+        "unless asked for in French on the page",
+    )
+    _pack_argument(evaluate)
     _plain_argument(evaluate)
     evaluate.set_defaults(handler=_assess)
 
@@ -516,6 +544,26 @@ def _plain_argument(parser: argparse.ArgumentParser) -> None:
         "--plain",
         action="store_true",
         help="plain text output, without colors or animation (as when piped; NO_COLOR too)",
+    )
+
+
+def _report_lang_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--lang",
+        choices=LANGS,
+        default="en",
+        help="language the HTML report is written in, en or fr (default: en); "
+        "the page can switch language itself",
+    )
+    _pack_argument(parser)
+
+
+def _pack_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pack",
+        metavar="PATH",
+        help="brand pack (a folder with a pack.json): colors, font and logo of the pages; "
+        "default: $VIGIE_PACK, or a pack folder in Vigie's data folder",
     )
 
 
@@ -640,7 +688,7 @@ def _analyze(args: argparse.Namespace) -> int:
         full_timeline=args.full_timeline,
         timeline_limit=args.timeline_limit,
     )
-    written = _write(report, args.output, formats)
+    written = _write(report, args.output, formats, args.lang, _pack(args.pack))
     _summary(
         console,
         report,
@@ -664,27 +712,31 @@ def _demo(args: argparse.Namespace) -> int:
     output = args.output or Path(tempfile.mkdtemp(prefix="vigie-demo-")).resolve()
     _check_output(output)
     ruleset = _load_ruleset(None, console)
+    example = demo_for(args.example)
     intro = "the sample logs shipped with Vigie: synthetic AI agent logs and a Linux auth.log"
+    if example.key:
+        place = example.title.removesuffix(" (demo)").lower()
+        intro = f"the synthetic logs of the {example.key} example, one day at a {place}"
     if console.fancy:
         _header(console, f"demo on {intro}")
     else:
         print(f"Analyzing {intro}.")
     report, elapsed = _run(
         console,
-        DEMO_LOGS,
+        example.logs,
         ruleset,
-        year=DEMO_YEAR,
+        year=example.year,
         tz=UTC,
         min_level="low",
         full_timeline=False,
         timeline_limit=DEFAULT_TIMELINE_LIMIT,
     )
-    written = _write(report, output, ["html"])
+    written = _write(report, output, ["html"], args.lang, _pack(args.pack))
     _summary(
         console,
         report,
         written,
-        source=DEMO_LOGS,
+        source=example.logs,
         min_level="low",
         timeline_limit=DEFAULT_TIMELINE_LIMIT,
         elapsed=elapsed,
@@ -736,14 +788,20 @@ def _run(
     return report, time.monotonic() - started
 
 
-def _write(report: Report, output: Path, formats: list[str]) -> list[Path]:
+def _write(
+    report: Report, output: Path, formats: list[str], lang: str = "en", pack: Pack | None = None
+) -> list[Path]:
     output.mkdir(parents=True, exist_ok=True)
     written = []
     for fmt in formats:
         path = output / f"report.{fmt}"
+        # The HTML page is written in the chosen language; Markdown and JSON stay in English.
+        text = (
+            render_html(report, lang=lang, pack=pack) if fmt == "html" else RENDERERS[fmt](report)
+        )
         # Lone surrogates (a non UTF-8 file name, "\ud800" in JSON logs) cannot be
         # encoded: write them as escapes rather than fail halfway through a file.
-        path.write_text(RENDERERS[fmt](report), encoding="utf-8", errors="backslashreplace")
+        path.write_text(text, encoding="utf-8", errors="backslashreplace")
         written.append(path)
     return written
 
@@ -867,11 +925,16 @@ def _assess(args: argparse.Namespace) -> int:
         return _write_template(console, args.template)
     formats = _formats(args.format)
     _check_output(args.output)
+    pack = _pack(args.pack)
     logs, year = args.logs, None
-    if args.demo:
+    example = None
+    if args.demo is not None:  # "" for the generic sample, else a sector example
         if args.answers or args.logs:
             raise UsageError("--demo uses its own answers and logs", "drop ANSWERS and --logs")
-        args.answers, logs, year = DEMO_ASSESSMENT, DEMO_LOGS, DEMO_YEAR
+        example = _example(args.demo)
+        args.answers, logs, year = example.assessment, example.logs, example.year
+        if example.sector and not (args.sector or args.group):
+            args.sector = example.sector
     try:
         if args.answers:
             questionnaire = questionnaires.load(args.answers, scale=scale, unmapped_ok=args.map)
@@ -919,8 +982,8 @@ def _assess(args: argparse.Namespace) -> int:
                     }
                     for s in item.suggestions
                 ]
-    if args.demo:
-        questionnaire.title = "Sample organization (demo)"
+    if example:
+        questionnaire.title = example.title
     if args.title:
         questionnaire.title = args.title
     observed: dict[str, int] = {}
@@ -935,7 +998,13 @@ def _assess(args: argparse.Namespace) -> int:
         else f"the {len(rules)} detection rules shipped with Vigie"
     )
     if logs:
-        _header(console, f"analyzing {logs}" if not args.demo else "analyzing the sample logs")
+        if example is None:
+            what = f"analyzing {logs}"
+        elif example.key:
+            what = f"analyzing the logs of the {example.key} example"
+        else:
+            what = "analyzing the sample logs"
+        _header(console, what)
         report, _ = _run(
             console,
             logs,
@@ -967,7 +1036,13 @@ def _assess(args: argparse.Namespace) -> int:
         _mapping_summary(console, questionnaire, suggested)
     for fmt in formats:
         path = args.output / f"assessment.{fmt}"
-        path.write_text(ASSESS_RENDERERS[fmt](assessment), encoding="utf-8")
+        # The page and the summary are written in the chosen language; the JSON is data.
+        render = ASSESS_RENDERERS[fmt]
+        if fmt == "html":
+            text = render(assessment, lang=args.lang, pack=pack)
+        else:
+            text = render(assessment) if fmt == "json" else render(assessment, lang=args.lang)
+        path.write_text(text, encoding="utf-8")
         written.append(path)
     _assessment_summary(console, assessment, logs is not None)
     for path in written:
@@ -975,6 +1050,19 @@ def _assess(args: argparse.Namespace) -> int:
     if "html" in formats and not args.no_open:
         _browse(console, args.output / "assessment.html")
     return 0
+
+
+def _example(key: str) -> Demo:
+    """The example ``--demo`` names: "" for the generic sample, else a sector example."""
+    try:
+        return demo_for(key)
+    except KeyError:
+        names = ", ".join(name for name in DEMOS if name)
+        raise UsageError(
+            f"unknown example {key!r}",
+            f"--demo takes no value for the generic sample, or one of: {names}; "
+            "it brings its own answers and logs",
+        ) from None
 
 
 def _scale(value: int) -> int:
@@ -1175,6 +1263,8 @@ def _watch(args: argparse.Namespace) -> int:
         refresh=args.refresh,
         notifier=notifier or (lambda title, message: None),
         console=console,
+        lang=args.lang,
+        pack=_pack(args.pack),
     )
     names = [str(path) for path in args.files]
     if args.windows:
@@ -1241,13 +1331,25 @@ def _ui(args: argparse.Namespace) -> int:
 
     if args.port is not None and not 0 < args.port < 65536:
         raise UsageError(f"--port expects a port number from 1 to 65535, got {args.port}")
+    pack = _pack(args.pack)
     try:
-        return serve(port=args.port, open_browser=not args.no_open)
+        return serve(port=args.port, open_browser=not args.no_open, pack=pack)
     except OSError as exc:
         raise UsageError(
             f"cannot listen on port {args.port}: {exc.strerror or exc}",
             "pick another port, or leave --port out to use a free one",
         ) from exc
+
+
+def _pack(path: str | None) -> Pack | None:
+    """The brand pack to apply, from --pack, $VIGIE_PACK or the data folder."""
+    try:
+        pack = find_pack(path)
+    except PackError as exc:
+        raise UsageError(f"brand pack: {exc}", "see the pack section of the README") from exc
+    for warning in pack.warnings if pack else []:
+        print(f"warning: brand pack: {warning}", file=sys.stderr)
+    return pack
 
 
 def _shortcut(args: argparse.Namespace) -> int:

@@ -1,0 +1,555 @@
+{% raw %}
+// The guided tour: a dozen steps from the home screen to the assessment, each one
+// highlighting a part of the app and saying what it is for. No library: a dimmed layer
+// with a hole over the part explained, and a dialog the keyboard can drive.
+var VigieTour = (function () {
+  "use strict";
+  var doc = document;
+  var T = VigieI18n.t;
+  var App = window.VigieApp;
+  var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, reduced ? Math.min(ms, 30) : ms); }); };
+
+  // ---- Where things are -------------------------------------------------------
+  function frame(id) { return doc.getElementById(id); }
+  function frameDoc(id) {
+    var f = frame(id);
+    try { return f && f.contentDocument && f.contentDocument.readyState !== "loading" ? f.contentDocument : null; } catch (e) { return null; }
+  }
+  function inFrame(id, selector) {
+    return function () {
+      var d = frameDoc(id);
+      var el = d && d.querySelector(selector);
+      return el ? { el: el, frame: frame(id) } : null;
+    };
+  }
+  function here(selector) {
+    return function () { var el = doc.querySelector(selector); return el ? { el: el } : null; };
+  }
+  // Polls until the part of the page exists (a frame loading, a view rendering).
+  function find(getter, timeout) {
+    var until = Date.now() + (timeout || 6000);
+    return new Promise(function (resolve) {
+      (function poll() {
+        var found = getter ? getter() : null;
+        if (found && visible(found)) { resolve(found); return; }
+        if (Date.now() > until) { resolve(null); return; }
+        setTimeout(poll, 80);
+      })();
+    });
+  }
+  function visible(found) {
+    var r = found.el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function clickIn(id, selector) {
+    var d = frameDoc(id);
+    var el = d && d.querySelector(selector);
+    if (el) { el.click(); }
+    return !!el;
+  }
+  // Scrolls the part into a place that leaves room for the bubble next to it.
+  // The height of the bars a page keeps at its top when scrolled (the report's toolbar,
+  // the assessment's menu), so that a part is not brought under them.
+  var stickyCache = typeof WeakMap === "function" ? new WeakMap() : null;
+  function stickyHeight(view) {
+    var d = view.document;
+    var list = stickyCache && stickyCache.get(d);
+    if (!list) {
+      list = Array.prototype.filter.call(d.querySelectorAll("body *"), function (el) {
+        var style = view.getComputedStyle(el);
+        return (style.position === "sticky" || style.position === "fixed") && parseFloat(style.top) <= 8;
+      });
+      if (stickyCache) { stickyCache.set(d, list); }
+    }
+    var most = 0;
+    list.forEach(function (el) {
+      var h = el.offsetHeight;
+      if (h && h < view.innerHeight / 3 && el.getClientRects().length) { most = Math.max(most, h + (parseFloat(view.getComputedStyle(el).top) || 0)); }
+    });
+    return most;
+  }
+  function scrollTo(found, side, popHeight) {
+    var view = found.frame ? found.frame.contentWindow : window;
+    var el = found.el;
+    var r = el.getBoundingClientRect();
+    var top = r.top, height = r.height;
+    if (found.extra) {
+      found.extra.forEach(function (other) {
+        var o = other.getBoundingClientRect();
+        if (o.width && o.height) { var bottom = Math.max(top + height, o.bottom); top = Math.min(top, o.top); height = bottom - top; }
+      });
+    }
+    var vh = window.innerHeight;
+    var small = window.innerWidth <= 640;
+    // What the part can use, in the app's viewport: below the app's top bar, or the frame.
+    var fr = found.frame ? found.frame.getBoundingClientRect() : null;
+    var bar = doc.querySelector(".topbar");
+    var barBottom = bar ? bar.getBoundingClientRect().bottom : 64;
+    var areaTop = fr ? Math.max(fr.top, barBottom) + stickyHeight(view) + 12 : barBottom + 12;
+    var areaBottom = small ? vh * 0.46 : vh - 12;
+    var appTop = (fr ? fr.top : 0) + top;
+    var wanted;
+    var stacked = (side === "bottom" || side === "top") && !small;
+    if (stacked && height + popHeight + 48 <= areaBottom - areaTop) {
+      var block = height + popHeight + 48;
+      var blockTop = areaTop + Math.max(0, (areaBottom - areaTop - block) / 2);
+      wanted = side === "bottom" ? blockTop : blockTop + popHeight + 48;
+    } else if (height <= areaBottom - areaTop) {
+      wanted = small ? areaTop : areaTop + (areaBottom - areaTop - height) / 2;
+    } else {
+      wanted = areaTop;
+    }
+    var delta = appTop - wanted;
+    if (Math.abs(delta) > 2) { view.scrollBy({ top: delta, behavior: reduced ? "auto" : "smooth" }); }
+  }
+  // The rectangle to light, in the app's viewport: the element, inside its frame if any.
+  function rectOf(found) {
+    var r = found.el.getBoundingClientRect();
+    var box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    if (found.extra) {
+      found.extra.forEach(function (other) {
+        var o = other.getBoundingClientRect();
+        if (o.width && o.height) {
+          box.left = Math.min(box.left, o.left); box.top = Math.min(box.top, o.top);
+          box.right = Math.max(box.right, o.right); box.bottom = Math.max(box.bottom, o.bottom);
+        }
+      });
+    }
+    if (found.frame) {
+      var f = found.frame.getBoundingClientRect();
+      box = { left: box.left + f.left, top: box.top + f.top, right: box.right + f.left, bottom: box.bottom + f.top };
+      box.left = Math.max(box.left, f.left); box.top = Math.max(box.top, f.top);
+      box.right = Math.min(box.right, f.right); box.bottom = Math.min(box.bottom, f.bottom);
+    }
+    box.left = Math.max(box.left, 4); box.top = Math.max(box.top, 4);
+    box.right = Math.min(box.right, window.innerWidth - 4); box.bottom = Math.min(box.bottom, window.innerHeight - 4);
+    box.width = Math.max(0, box.right - box.left); box.height = Math.max(0, box.bottom - box.top);
+    return box;
+  }
+
+  // ---- The steps --------------------------------------------------------------
+  var report = null; // the example report the tour opened
+  function toHome() { return App.go("#/").then(function () { return wait(120); }); }
+  function toReport() {
+    if (report && App.hasReport(report.id)) { return App.go("#/report/" + report.id).then(function () { return find(inFrame("report-frame", ".verdict")); }); }
+    return Promise.resolve();
+  }
+  function toAssessment() {
+    if (!report) { return Promise.resolve(); }
+    return App.go("#/assess/" + report.id).then(function () { return find(inFrame("assess-frame", "#chain-list .node")); });
+  }
+  function firstCard() {
+    var d = frameDoc("report-frame");
+    if (!d) { return null; }
+    return d.querySelector(".card.sev-critical") || d.querySelector(".card.sev-high") || d.querySelector(".card");
+  }
+  function openCard(open) {
+    var card = firstCard();
+    var why = card && card.querySelector(".why");
+    if (why && (why.getAttribute("aria-expanded") === "true") !== open) { why.click(); }
+  }
+  function easiestStage() {
+    var d = frameDoc("assess-frame");
+    if (!d) { return null; }
+    return d.querySelector("#chain-list .node.on-path.f-facilitated") || d.querySelector("#chain-list .node.on-path") || d.querySelector("#chain-list .node");
+  }
+  function closeDrawer() {
+    var d = frameDoc("assess-frame");
+    var drawer = d && d.getElementById("drawer");
+    if (drawer && !drawer.hidden) { clickIn("assess-frame", "#drawer-close"); }
+  }
+
+  var STEPS = [
+    { key: "intro", center: true, enter: toHome },
+    { key: "tabs", enter: toHome, target: here("#tabs"), side: "bottom" },
+    { key: "drop", enter: toHome, target: here("#drop"), side: "bottom" },
+    {
+      key: "examples", enter: toHome, target: here("#examples"), side: "top", next: "tour.examples.next",
+      // Opens the example the rest of the tour walks through, unless this run already did.
+      advance: function () {
+        if (report && App.hasReport(report.id)) { return Promise.resolve(); }
+        var known = App.exampleReport("");
+        if (known) { report = known; return Promise.resolve(); }
+        busy(T("tour.analyzing"));
+        lightProgress();
+        return App.runExample("").then(function (entry) { report = entry; });
+      }
+    },
+    {
+      key: "verdict", enter: toReport, side: "bottom",
+      target: function () {
+        var found = inFrame("report-frame", ".verdict h1")();
+        var d = frameDoc("report-frame");
+        if (found && d) { found.extra = [d.querySelector(".verdict .severity")].filter(Boolean); }
+        return found;
+      }
+    },
+    { key: "chain", enter: toReport, target: inFrame("report-frame", ".verdict .coverage"), side: "bottom" },
+    {
+      key: "alert", side: "top",
+      enter: function () { return toReport().then(function () { openCard(true); return wait(420); }); },
+      leave: function (next) { if (next !== "terms") { openCard(false); } },
+      target: function () { var card = firstCard(); return card ? { el: card.querySelector(".card-head") || card, frame: frame("report-frame"), extra: [card.querySelector(".c-evid")].filter(Boolean) } : null; }
+    },
+    {
+      key: "terms", side: "bottom",
+      enter: function () { return toReport().then(function () { openCard(false); }); },
+      target: function () {
+        var card = firstCard();
+        var chips = card && card.querySelector(".chips");
+        return chips ? { el: chips, frame: frame("report-frame") } : null;
+      }
+    },
+    {
+      key: "bridge", enter: toReport, target: here("#assess-report"), side: "bottom", next: "tour.bridge.next",
+      advance: function () { busy(T("tour.working")); return toAssessment(); }
+    },
+    { key: "exposure", enter: toAssessment, target: inFrame("assess-frame", "#gauges"), side: "left" },
+    {
+      key: "path", enter: function () { return toAssessment().then(closeDrawer); }, side: "top",
+      target: function () {
+        var found = inFrame("assess-frame", "#chain-list")();
+        var d = frameDoc("assess-frame");
+        if (found && d) { found.extra = [d.getElementById("path-verdict")].filter(Boolean); }
+        return found;
+      }
+    },
+    {
+      key: "why", side: "left",
+      enter: function () {
+        return toAssessment().then(function () {
+          var d = frameDoc("assess-frame");
+          var drawer = d && d.getElementById("drawer");
+          if (drawer && drawer.hidden) { var node = easiestStage(); if (node) { node.click(); } }
+          return wait(380);
+        });
+      },
+      leave: closeDrawer,
+      target: inFrame("assess-frame", "#drawer")
+    },
+    {
+      key: "rate", side: "top",
+      enter: function () { return toAssessment().then(closeDrawer); },
+      target: function () {
+        var d = frameDoc("assess-frame");
+        var first = d && d.querySelector("#domains .control");
+        return first ? { el: first, frame: frame("assess-frame"), extra: [d.querySelector("#q-h")].filter(Boolean) } : null;
+      }
+    },
+    {
+      key: "priorities", side: "top",
+      enter: function () { return toAssessment().then(closeDrawer); },
+      target: function () {
+        var d = frameDoc("assess-frame");
+        var head = d && d.querySelector("#priorities .section-head");
+        if (!head) { return null; }
+        var items = d.querySelectorAll("#priority-list > li");
+        return { el: head, frame: frame("assess-frame"), extra: Array.prototype.slice.call(items, 0, 3) };
+      }
+    },
+    { key: "end", center: true, final: true }
+  ];
+
+  // ---- The layer and the bubble ----------------------------------------------
+  var root, spot, pop, title, body, note, busyLine, extra, count, bar, prevBtn, nextBtn, exitBtn, live, keys;
+  var index = -1;
+  var running = false;
+  var moving = false;
+  var current = null;
+  var returnFocus = null;
+  var pick = "bank";
+
+  function build() {
+    root = doc.createElement("div");
+    root.className = "tour";
+    root.hidden = true;
+    root.innerHTML =
+      '<div class="tour-shade"></div>' +
+      '<div class="tour-spot is-empty"></div>' +
+      '<section class="tour-pop" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-body" tabindex="-1">' +
+      '<div class="tour-head"><span class="tour-count" id="tour-count"></span>' +
+      '<button type="button" class="btn btn-quiet tour-x" id="tour-exit"><span></span><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>' +
+      '<div class="tour-progress" aria-hidden="true"><i></i></div>' +
+      '<h2 id="tour-title"></h2><p id="tour-body"></p><p class="tour-note" id="tour-note" hidden></p>' +
+      '<p class="tour-busy" id="tour-busy" role="status" hidden></p>' +
+      '<div class="tour-extra" id="tour-extra" hidden></div>' +
+      '<div class="tour-nav"><button type="button" class="btn" id="tour-prev"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span></span></button>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="btn btn-primary" id="tour-next"><span></span><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button></div>' +
+      '<p class="tour-keys" id="tour-keys" aria-hidden="true"></p>' +
+      "</section>" +
+      '<div class="tour-live" aria-live="polite" id="tour-live"></div>';
+    doc.body.appendChild(root);
+    spot = root.querySelector(".tour-spot");
+    pop = root.querySelector(".tour-pop");
+    title = root.querySelector("#tour-title");
+    body = root.querySelector("#tour-body");
+    note = root.querySelector("#tour-note");
+    busyLine = root.querySelector("#tour-busy");
+    extra = root.querySelector("#tour-extra");
+    count = root.querySelector("#tour-count");
+    bar = root.querySelector(".tour-progress i");
+    prevBtn = root.querySelector("#tour-prev");
+    nextBtn = root.querySelector("#tour-next");
+    exitBtn = root.querySelector("#tour-exit");
+    live = root.querySelector("#tour-live");
+    keys = root.querySelector("#tour-keys");
+    prevBtn.addEventListener("click", function () { go(index - 1); });
+    nextBtn.addEventListener("click", forward);
+    exitBtn.addEventListener("click", function () { stop(false); });
+    root.addEventListener("keydown", onKey);
+    // A modal dialog: focus that leaves it (a click in the page, a frame) comes back.
+    doc.addEventListener("focusin", function (event) {
+      if (running && !root.contains(event.target)) { (nextBtn.disabled ? pop : nextBtn).focus({ preventScroll: true }); }
+    });
+    root.querySelector(".tour-shade").addEventListener("click", function () { nextBtn.focus(); });
+    root.querySelector(".tour-shade").addEventListener("wheel", function (event) { event.preventDefault(); }, { passive: false });
+  }
+
+  function onKey(event) {
+    if (event.key === "Escape") { event.preventDefault(); stop(false); return; }
+    var typing = event.target && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) && event.target.type !== "radio";
+    if (typing) { return; }
+    if (event.key === "ArrowRight" && !event.altKey) { event.preventDefault(); if (!nextBtn.disabled) { forward(); } }
+    else if (event.key === "ArrowLeft" && !event.altKey) { event.preventDefault(); if (!prevBtn.disabled) { go(index - 1); } }
+    else if (event.key === "Tab") { trap(event); }
+  }
+  function trap(event) {
+    // What Tab can reach in the bubble (not the <use href> of its icons).
+    var items = Array.prototype.filter.call(pop.querySelectorAll("button, input, a[href]"), function (el) {
+      return !el.disabled && el.getClientRects().length > 0;
+    });
+    if (!items.length) { return; }
+    var first = items[0], last = items[items.length - 1];
+    if (event.shiftKey && (doc.activeElement === first || doc.activeElement === pop)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+
+  function texts() {
+    var step = STEPS[index];
+    if (!step) { return; }
+    var n = STEPS.length;
+    count.textContent = T("tour.count", { i: index + 1, n: n });
+    title.textContent = T("tour." + step.key + ".title");
+    body.textContent = T("tour." + step.key + ".body");
+    bar.style.width = (100 * (index + 1) / n) + "%";
+    prevBtn.querySelector("span").textContent = T("tour.prev");
+    exitBtn.querySelector("span").textContent = T("tour.exit");
+    exitBtn.setAttribute("aria-label", T("tour.exit_label"));
+    pop.setAttribute("aria-label", T("tour.dialog"));
+    keys.textContent = T("tour.keys");
+    nextBtn.querySelector("span").textContent = step.final ? T("tour.finish") : T(step.next || "tour.next");
+    prevBtn.disabled = index === 0;
+    if (step.final) { renderPicks(); } else { extra.hidden = true; extra.textContent = ""; }
+  }
+  function renderPicks() {
+    extra.hidden = false;
+    extra.textContent = "";
+    var set = doc.createElement("fieldset");
+    set.className = "tour-picks";
+    var legend = doc.createElement("legend");
+    legend.textContent = T("tour.end.pick");
+    set.appendChild(legend);
+    [["bank", "i-bank"], ["health", "i-health"], ["industry", "i-factory"]].forEach(function (item) {
+      var label = doc.createElement("label");
+      var input = doc.createElement("input");
+      input.type = "radio"; input.name = "tour-pick"; input.value = item[0]; input.checked = pick === item[0];
+      input.addEventListener("change", function () { pick = item[0]; });
+      label.appendChild(input);
+      label.insertAdjacentHTML("beforeend", '<svg class="icon" aria-hidden="true"><use href="#' + item[1] + '"/></svg>');
+      var name = doc.createElement("span");
+      name.textContent = T("app.examples." + item[0]);
+      label.appendChild(name);
+      set.appendChild(label);
+    });
+    extra.appendChild(set);
+    var cta = doc.createElement("button");
+    cta.type = "button";
+    cta.className = "btn btn-primary tour-cta";
+    cta.id = "tour-try";
+    cta.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-flask"/></svg>';
+    cta.appendChild(doc.createTextNode(T("tour.end.try")));
+    cta.style.marginTop = "12px";
+    cta.style.width = "100%";
+    cta.style.justifyContent = "center";
+    cta.addEventListener("click", function () {
+      var sector = pick;
+      stop(true);
+      App.runExample(sector).then(function (entry) { App.go("#/report/" + entry.id); }).catch(function (err) { App.toast(T("tour.failed", { message: err.message })); });
+    });
+    extra.appendChild(cta);
+    nextBtn.classList.remove("btn-primary");
+  }
+
+  function busy(text) {
+    busyLine.textContent = text || "";
+    busyLine.hidden = !text;
+    nextBtn.disabled = !!text || moving;
+    prevBtn.disabled = !!text || index === 0;
+  }
+  function lightProgress() {
+    // While the example is analyzed, the light follows the progress panel.
+    setTimeout(function () {
+      if (!running) { return; }
+      var found = here("#view-progress .progress")();
+      if (found && visible(found)) { current = found; place(); }
+    }, 60);
+  }
+
+  function place() {
+    if (!running) { return; }
+    var step = STEPS[index];
+    var vw = window.innerWidth, vh = window.innerHeight, margin = 12, gap = 16;
+    var pw = pop.offsetWidth, ph = pop.offsetHeight;
+    var small = vw <= 640;
+    if (!current || step.center) {
+      spot.classList.add("is-empty");
+      spot.classList.remove("is-pulse");
+      spot.style.left = vw / 2 + "px"; spot.style.top = vh / 2 + "px"; spot.style.width = "0px"; spot.style.height = "0px";
+      pop.setAttribute("data-side", "center");
+      pop.style.left = Math.max(margin, (vw - pop.offsetWidth) / 2) + "px";
+      pop.style.top = Math.max(margin, (vh - pop.offsetHeight) / 2) + "px";
+      return;
+    }
+    var r = rectOf(current);
+    var pad = 8;
+    spot.classList.remove("is-empty");
+    spot.classList.toggle("is-pulse", !reduced);
+    spot.style.left = (r.left - pad) + "px"; spot.style.top = (r.top - pad) + "px";
+    spot.style.width = (r.width + 2 * pad) + "px"; spot.style.height = (r.height + 2 * pad) + "px";
+    if (small) { pop.setAttribute("data-side", "dock"); pop.style.left = ""; pop.style.top = ""; return; }
+    var fits = {
+      bottom: r.bottom + pad + gap + ph < vh - margin,
+      top: r.top - pad - gap - ph > margin,
+      right: r.right + pad + gap + pw < vw - margin,
+      left: r.left - pad - gap - pw > margin
+    };
+    var order = [step.side || "bottom", "bottom", "top", "right", "left"];
+    var side = order.filter(function (s) { return fits[s]; })[0] || "over";
+    var left, top;
+    if (side === "bottom" || side === "top") {
+      left = Math.min(Math.max(margin, r.left + r.width / 2 - pw / 2), vw - pw - margin);
+      top = side === "bottom" ? r.bottom + pad + gap : r.top - pad - gap - ph;
+      pop.style.setProperty("--ax", Math.max(22, Math.min(pw - 22, r.left + r.width / 2 - left)) + "px");
+    } else if (side === "right" || side === "left") {
+      left = side === "right" ? r.right + pad + gap : r.left - pad - gap - pw;
+      top = Math.min(Math.max(margin, r.top + r.height / 2 - ph / 2), vh - ph - margin);
+      pop.style.setProperty("--ay", Math.max(24, Math.min(ph - 24, r.top + r.height / 2 - top)) + "px");
+    } else {
+      // The part fills the screen: the bubble sits over its lower corner.
+      left = vw - pw - margin - 8;
+      top = vh - ph - margin - 8;
+    }
+    pop.setAttribute("data-side", side);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
+  function go(next) {
+    if (moving || next < 0 || next >= STEPS.length) { return Promise.resolve(); }
+    var from = STEPS[index];
+    var step = STEPS[next];
+    moving = true;
+    busy("");
+    nextBtn.disabled = true; prevBtn.disabled = true;
+    if (from && from.leave) { try { from.leave(step.key); } catch (e) { /* leave quietly */ } }
+    index = next;
+    current = null;
+    pop.classList.remove("is-entering");
+    var entered = step.enter ? step.enter() : Promise.resolve();
+    return Promise.resolve(entered).catch(function () {}).then(function () {
+      if (!running) { return null; }
+      return step.target ? find(step.target, 6000) : null;
+    }).then(function (found) {
+      if (!running) { return; }
+      current = found;
+      note.hidden = !(step.target && !found);
+      note.textContent = note.hidden ? "" : T("tour.missing");
+      texts();
+      if (found) { scrollTo(found, step.side || "bottom", pop.offsetHeight); }
+      return wait(found ? 380 : 10);
+    }).then(function () {
+      if (!running) { return; }
+      place();
+      void pop.offsetWidth;
+      pop.classList.add("is-entering");
+      live.textContent = T("tour.live", { i: index + 1, n: STEPS.length, title: title.textContent });
+      moving = false;
+      busy("");
+      (STEPS[index].final ? root.querySelector("#tour-try") : nextBtn).focus({ preventScroll: true });
+    });
+  }
+  function forward() {
+    if (moving) { return; }
+    var step = STEPS[index];
+    if (step.final) { stop(true); return; }
+    if (!step.advance) { go(index + 1); return; }
+    nextBtn.disabled = true; prevBtn.disabled = true;
+    Promise.resolve(step.advance()).then(function () {
+      busy("");
+      go(index + 1);
+    }).catch(function (err) {
+      busy("");
+      note.hidden = false;
+      note.textContent = T("tour.failed", { message: (err && err.message) || "" });
+      nextBtn.disabled = false;
+    });
+  }
+
+  function start() {
+    if (running) { return; }
+    if (!root) { build(); }
+    App.closeMenus();
+    returnFocus = doc.activeElement;
+    running = true;
+    index = -1;
+    root.hidden = false;
+    doc.documentElement.classList.add("touring");
+    App.markTourSeen();
+    go(0);
+  }
+  function stop(done) {
+    if (!running) { return; }
+    var step = STEPS[index];
+    if (step && step.leave) { try { step.leave(null); } catch (e) { /* leave quietly */ } }
+    running = false;
+    moving = false;
+    root.hidden = true;
+    doc.documentElement.classList.remove("touring");
+    index = -1;
+    current = null;
+    var back = doc.getElementById("tour-start");
+    if (back) { back.focus({ preventScroll: true }); } else if (returnFocus && returnFocus.focus) { returnFocus.focus(); }
+    App.markTourSeen();
+    return done;
+  }
+
+  var replace = 0;
+  function later() { cancelAnimationFrame(replace); replace = requestAnimationFrame(place); }
+  window.addEventListener("resize", function () { if (running) { later(); } });
+  window.addEventListener("scroll", function () { if (running) { later(); } }, true);
+  ["report-frame", "assess-frame"].forEach(function (id) {
+    var f = frame(id);
+    if (!f) { return; }
+    f.addEventListener("load", function () {
+      try { f.contentWindow.addEventListener("scroll", function () { if (running) { later(); } }, { passive: true }); } catch (e) { /* not ours */ }
+    });
+  });
+  doc.addEventListener("vigie:lang", function () { if (running) { texts(); later(); } });
+
+  var button = doc.getElementById("tour-start");
+  if (button) { button.addEventListener("click", start); }
+
+  return {
+    start: start,
+    stop: function () { return stop(false); },
+    go: function (i) { return go(i); },
+    running: function () { return running; },
+    moving: function () { return moving; },
+    step: function () { return index; },
+    steps: function () { return STEPS.map(function (s) { return s.key; }); },
+    report: function () { return report; }
+  };
+})();
+{% endraw %}

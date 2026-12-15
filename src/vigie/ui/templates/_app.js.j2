@@ -1,25 +1,42 @@
 {% raw %}
-// The Vigie app: uploads, analyses with live progress, recent reports and the Watch tab.
-(function () {
+// The Vigie app: uploads, analyses with live progress, recent reports, the Watch tab,
+// the examples by sector and the welcome dialog of the first launch.
+var VigieApp = (function () {
   "use strict";
   var doc = document;
   var root = doc.documentElement;
+  var T = VigieI18n.t;
   var $ = function (sel, scope) { return (scope || doc).querySelector(sel); };
   var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
   var TOKEN = $('meta[name="vigie-token"]').getAttribute("content");
   var MAX_UPLOAD = Number($('meta[name="vigie-max-upload"]').getAttribute("content"));
-  var fmt = function (n) { return Number(n || 0).toLocaleString("en-US"); };
+  var CONFIG = JSON.parse(doc.getElementById("vigie-i18n").textContent);
+  var fmt = function (n) { return VigieI18n.num(Number(n || 0), 0); };
   var LEVELS = ["critical", "high", "medium", "low", "informational"];
+  var SECTORS = ["", "bank", "health", "industry"];
 
+  // A message from the server, in the page's language when it says which one it is.
+  function message(err) {
+    if (err && err.code && VigieI18n.has(err.code)) { return T(err.code, err.args || {}); }
+    return (err && err.message) || T("app.err.title");
+  }
   function api(method, path, body) {
     return fetch(path, {
       method: method,
       headers: { "X-Vigie-Token": TOKEN, "Content-Type": "application/json" },
       body: method === "GET" ? undefined : JSON.stringify(body || {}),
-      credentials: "same-origin",
+      credentials: "same-origin"
+    }).catch(function () {
+      down(true);
+      var e = new Error(T("app.err.network")); e.code = "app.err.network"; throw e;
     }).then(function (response) {
+      down(false);
       return response.json().catch(function () { return {}; }).then(function (data) {
-        if (!response.ok) { throw new Error(data.error || response.statusText); }
+        if (!response.ok) {
+          var e = new Error(data.error || response.statusText);
+          e.code = data.code; e.args = data.args; e.status = response.status;
+          throw e;
+        }
         return data;
       });
     });
@@ -30,17 +47,20 @@
     if (text !== undefined && text !== null) { node.textContent = text; }
     return node;
   }
-  function badge(level, text) {
-    var b = el("span", "badge sev-" + level, text || level);
-    return b;
-  }
+  function level(name) { return T("common.level." + name); }
+  function badge(name, text) { return el("span", "badge sev-" + name, text || level(name)); }
 
-  // Keep the server running while this page is open.
+  // ---- The app is still there --------------------------------------------------
+  var offline = $("#offline");
+  function down(on) { if (offline.hidden === on) { offline.hidden = !on; } }
   function beat() { api("POST", "/api/heartbeat").catch(function () {}); }
   setInterval(beat, 20000);
   doc.addEventListener("visibilitychange", function () { if (!doc.hidden) { beat(); } });
+  $("#offline-retry").addEventListener("click", function () {
+    api("POST", "/api/heartbeat").then(function () { location.reload(); }).catch(function () {});
+  });
 
-  // ---- Theme (shared with the report pages, same storage key) ----
+  // ---- Theme and language, shared with the report pages (same storage keys) ----
   var themeBtn = $("#theme");
   var MOON = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 9.9A5.8 5.8 0 0 1 6.1 2.4a5.8 5.8 0 1 0 7.5 7.5z"/></svg>';
   var SUN = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>';
@@ -51,19 +71,37 @@
   function syncTheme() {
     var dark = theme() === "dark";
     themeBtn.innerHTML = dark ? SUN : MOON;
-    themeBtn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.setAttribute("aria-label", T(dark ? "common.theme.to_light" : "common.theme.to_dark"));
+    themeBtn.removeAttribute("data-i18n-attr");
+  }
+  var FRAMES = ["#report-frame", "#assess-frame"];
+  function syncFrame(frame) {
+    try {
+      var d = frame.contentDocument, w = frame.contentWindow;
+      if (!d || !d.documentElement) { return; }
+      var t = root.getAttribute("data-theme");
+      if (t) { d.documentElement.setAttribute("data-theme", t); }
+      if (w.VigieI18n) { w.VigieI18n.set(VigieI18n.lang(), VigieI18n.sources(), true); }
+    } catch (e) { /* the frame is about:blank or still loading */ }
   }
   themeBtn.addEventListener("click", function () {
     var next = theme() === "dark" ? "light" : "dark";
     root.setAttribute("data-theme", next);
     try { localStorage.setItem("vigie-theme", next); } catch (e) { /* storage blocked */ }
     syncTheme();
-    ["#report-frame", "#assess-frame"].forEach(function (sel) {
-      var frame = $(sel);
-      try { if (frame.contentDocument) { frame.contentDocument.documentElement.setAttribute("data-theme", next); } } catch (e) { /* not loaded */ }
-    });
+    FRAMES.forEach(function (sel) { syncFrame($(sel)); });
   });
   syncTheme();
+  function saveLanguage(lang, sources) {
+    api("PUT", "/api/settings", { lang: lang, sources: sources }).catch(function () {});
+  }
+  VigieShared.langMenu(saveLanguage);
+  doc.addEventListener("vigie:lang", function () {
+    syncTheme();
+    FRAMES.forEach(function (sel) { syncFrame($(sel)); });
+    renderRecent();
+    relabel();
+  });
 
   var toastEl = $("#toast");
   var toastTimer = 0;
@@ -71,16 +109,17 @@
     toastEl.querySelector("span").textContent = text;
     toastEl.classList.add("is-on");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.classList.remove("is-on"); }, 2200);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("is-on"); }, 2600);
   }
 
   // ---- Counters that count up to their latest value ----
   var tweens = new Map();
   function setCount(node, value) {
     var target = Number(value) || 0;
-    if (reduced) { node.textContent = fmt(target); return; }
-    var from = Number(node.getAttribute("data-value") || 0);
     node.setAttribute("data-value", String(target));
+    if (reduced) { node.textContent = fmt(target); return; }
+    var from = Number(node.getAttribute("data-from") || 0);
+    node.setAttribute("data-from", String(target));
     if (from === target) { node.textContent = fmt(target); return; }
     cancelAnimationFrame(tweens.get(node) || 0);
     var start = 0;
@@ -95,13 +134,17 @@
 
   // ---- Views ----
   var views = { home: $("#view-home"), progress: $("#view-progress"), results: $("#view-results"), watch: $("#view-watch"), assess: $("#view-assess") };
+  var shownView = "home";
+  var waiters = [];
   function show(name) {
+    shownView = name;
     Object.keys(views).forEach(function (key) { views[key].hidden = key !== name; });
     var tab = name === "watch" || name === "assess" ? name : "analyze";
     doc.querySelectorAll(".tabs a").forEach(function (a) {
       if (a.getAttribute("data-tab") === tab) { a.setAttribute("aria-current", "page"); } else { a.removeAttribute("aria-current"); }
     });
     window.scrollTo(0, 0);
+    waiters.splice(0).forEach(function (fn) { fn(); });
   }
   var state = { recent: [], watches: [] };
   function route() {
@@ -116,51 +159,78 @@
     else { show("home"); loadState(); }
   }
   window.addEventListener("hashchange", route);
+  // Go to a screen and resolve once it is shown (for the guided tour).
+  function go(hash) {
+    return new Promise(function (resolve) {
+      if ((location.hash || "#/") === hash) { route(); resolve(); return; }
+      waiters.push(resolve);
+      location.hash = hash;
+    }).then(function () { return loadedFrames(); });
+  }
+  function loadedFrames() {
+    var frame = shownView === "results" ? $("#report-frame") : shownView === "assess" ? $("#assess-frame") : null;
+    if (!frame) { return Promise.resolve(); }
+    return new Promise(function (resolve) {
+      var tries = 0;
+      (function poll() {
+        var ready = false;
+        try { ready = frame.contentDocument && frame.contentDocument.readyState === "complete" && frame.contentWindow.location.href !== "about:blank"; } catch (e) { ready = false; }
+        if (ready || ++tries > 100) { resolve(); return; }
+        setTimeout(poll, 60);
+      })();
+    });
+  }
 
   function loadState() {
     return api("GET", "/api/state").then(function (data) {
       state = data;
       renderRecent();
       return data;
-    }).catch(function () {});
+    }).catch(function () { return state; });
   }
 
   function countsLine(counts, small) {
     var wrap = el("span", small ? "minicounts" : "result-counts");
     var any = false;
-    LEVELS.forEach(function (level) {
-      if (counts && counts[level]) { any = true; wrap.appendChild(badge(level, counts[level] + " " + level)); }
+    LEVELS.forEach(function (name) {
+      if (counts && counts[name]) { any = true; wrap.appendChild(badge(name, T("app.recent.count", { n: counts[name], level: level(name) }))); }
     });
-    if (!any) { wrap.appendChild(el("span", "none", "No alert")); }
+    if (!any) { wrap.appendChild(el("span", "none", T("app.recent.no_alert"))); }
     return wrap;
   }
   function when(iso) {
-    try { return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); } catch (e) { return iso; }
+    try { return new Date(iso).toLocaleString(VigieI18n.lang() === "fr" ? "fr-FR" : "en-US", { dateStyle: "medium", timeStyle: "short" }); } catch (e) { return iso; }
+  }
+  function labelOf(entry) {
+    if (entry.kind === "sample") { return T("app.examples.label_" + (entry.demo || "generic")); }
+    return entry.label;
   }
   function renderRecent() {
     var list = $("#recent-list");
     list.textContent = "";
     var items = state.recent || [];
-    $("#recent").hidden = items.length === 0;
+    $("#recent-empty").hidden = items.length > 0;
+    list.hidden = items.length === 0;
     items.forEach(function (entry, i) {
       var li = el("li", "recent-item");
       if (!reduced && i < 8) { li.style.animation = "rise .5s var(--ease-out) both"; li.style.animationDelay = (i * 40) + "ms"; }
       var main = el("div");
-      var name = el("a", "name" + (entry.kind === "path" ? " mono" : ""), entry.label);
+      var name = el("a", "name" + (entry.kind === "path" ? " mono" : ""), labelOf(entry));
       name.href = "#/report/" + entry.id;
       main.appendChild(name);
-      main.appendChild(el("div", "sub", when(entry.created) + "   " + fmt(entry.events) + " events from " + fmt(entry.files) + " file" + (entry.files === 1 ? "" : "s")));
+      main.appendChild(el("div", "sub", T("app.recent.sub", { when: when(entry.created), events: fmt(entry.events), n: entry.files })));
       main.appendChild(countsLine(entry.counts, true));
       var acts = el("div", "acts");
-      var open = el("a", "btn", "Open");
+      var open = el("a", "btn", T("app.recent.open"));
       open.href = "#/report/" + entry.id;
-      var remove = el("button", "btn btn-quiet", "Remove");
+      var remove = el("button", "btn btn-quiet", T("app.recent.remove"));
       remove.type = "button";
-      remove.setAttribute("aria-label", "Remove " + entry.label + " from recent analyses");
+      remove.setAttribute("aria-label", T("app.recent.remove_label", { label: labelOf(entry) }));
       remove.addEventListener("click", function () {
         api("DELETE", "/api/reports/" + entry.id).then(function () {
-          li.animate ? li.animate([{ opacity: 1 }, { opacity: 0, transform: "scale(.97)" }], { duration: 180 }).onfinish = loadState : loadState();
-        }).catch(function (err) { toast(err.message); });
+          toast(T("app.toast.removed"));
+          if (li.animate && !reduced) { li.animate([{ opacity: 1 }, { opacity: 0, transform: "scale(.97)" }], { duration: 180 }).onfinish = loadState; } else { loadState(); }
+        }).catch(function (err) { toast(message(err)); });
       });
       acts.appendChild(open);
       acts.appendChild(remove);
@@ -170,36 +240,58 @@
     });
   }
 
-  // ---- Starting an analysis ----
-  function homeError(message) {
-    var box = $("#home-error");
-    box.textContent = message || "";
-    box.hidden = !message;
+  // ---- Problems, shown with what to do about them ----
+  function problem(box, titleKey, err) {
+    var title = box.querySelector("strong");
+    var text = box.querySelector("p");
+    if (!err) { box.hidden = true; return; }
+    title.textContent = T(titleKey);
+    text.textContent = typeof err === "string" ? err : message(err);
+    box.hidden = false;
   }
-  $("#sample").addEventListener("click", function () {
-    homeError("");
-    start({ source: "sample" }, "Sample logs", "Analyzing the sample logs");
+  var homeBox = $("#home-error");
+  function homeError(err, titleKey) { problem(homeBox, titleKey || "app.err.path_title", err); }
+  $("#home-error-close").addEventListener("click", function () { homeError(null); $("#path").focus(); });
+
+  // ---- Starting an analysis ----
+  Array.prototype.forEach.call(doc.querySelectorAll(".example[data-sector]"), function (button) {
+    button.addEventListener("click", function () {
+      homeError(null);
+      runExample(button.getAttribute("data-sector")).then(function (entry) { location.hash = "#/report/" + entry.id; }).catch(function () {});
+    });
   });
   $("#path-form").addEventListener("submit", function (event) {
     event.preventDefault();
     var path = $("#path").value.trim();
-    if (!path) { homeError("Type the path of a log file or a folder of logs."); $("#path").focus(); return; }
-    homeError("");
-    start({ source: "path", path: path }, path, "Analyzing");
+    if (!path) { homeError(T("app.err.type_path")); $("#path").focus(); return; }
+    homeError(null);
+    start({ source: "path", path: path }, path, T("app.progress.analyzing")).then(function (entry) {
+      location.hash = "#/report/" + entry.id;
+    }).catch(function () {});
   });
+
+  // The analysis of an example; resolves with the report's entry once it is written.
+  function runExample(sector) {
+    sector = SECTORS.indexOf(sector) >= 0 ? sector : "";
+    return start({ source: "sample", sector: sector }, T("app.examples.label_" + (sector || "generic")), T("app.progress.analyzing_sample"));
+  }
 
   function start(body, label, kind) {
     resetProgress(label, kind, false);
     return api("POST", "/api/analyses", body).then(function (job) {
       history.replaceState(null, "", "#/analysis/" + job.id);
-      follow(job.id);
+      return follow(job.id);
     }).catch(function (err) {
+      if (err.stage === "analysis") { throw err; }
       location.hash = "#/";
-      homeError(err.message);
+      homeError(err);
+      throw err;
     });
   }
 
+  var progressLabel = null;
   function resetProgress(label, kind, uploading) {
+    progressLabel = { label: label, kind: kind };
     $("#progress-kind").textContent = kind;
     // A path shows its last part as the title, and in full below it.
     var parts = String(label).split(/[\\/]/).filter(Boolean);
@@ -207,8 +299,8 @@
     $("#progress-title").textContent = isPath ? parts[parts.length - 1] || label : label;
     $("#progress-path").textContent = isPath ? label : "";
     $("#progress-path").hidden = !isPath;
-    ["#c-files", "#c-events", "#c-alerts"].forEach(function (id) { var n = $(id); n.setAttribute("data-value", "0"); n.textContent = "0"; });
-    $("#c-files-l").textContent = "files read";
+    ["#c-files", "#c-events", "#c-alerts"].forEach(function (id) { var n = $(id); n.setAttribute("data-from", "0"); n.setAttribute("data-value", "0"); n.textContent = "0"; });
+    $("#c-files-l").textContent = T("app.progress.files_read");
     $("#bar").classList.remove("is-done");
     setBar(0);
     $("#failed").hidden = true;
@@ -234,47 +326,67 @@
       li.classList.toggle("is-active", i === index && current !== "finished");
     });
   }
+  function failed(err) {
+    $("#failed-text").textContent = message(err);
+    $("#failed").hidden = false;
+    doc.querySelectorAll("#steps li.is-active").forEach(function (li) { li.classList.remove("is-active"); });
+    var again = $("#failed .btn");
+    if (again) { again.focus({ preventScroll: true }); }
+  }
 
   function follow(jobId) {
-    var source = new EventSource("/api/analyses/" + jobId + "/events");
-    var total = 0;
-    source.addEventListener("progress", function (event) {
-      var d = JSON.parse(event.data);
-      if (d.stage === "start") { setCount($("#c-rules"), d.rules); stepState("read"); }
-      if (d.stage === "file") {
-        total = d.total;
-        stepState("read");
-        $("#s-read").textContent = d.path;
-        $("#c-files-l").textContent = "of " + fmt(d.total) + " files read";
-        setBar(0.6 * (d.index / Math.max(1, d.total)));
-      }
-      if (d.stage === "parsed") {
-        setCount($("#c-events"), d.events);
-        setCount($("#c-files"), Number($("#c-files").getAttribute("data-value") || 0) + 1);
-      }
-      if (d.stage === "match") {
-        stepState("match");
-        $("#s-read").textContent = "";
-        $("#s-match").textContent = fmt(d.done) + " of " + fmt(d.total) + " events";
-        setBar(0.6 + 0.35 * (d.done / Math.max(1, d.total)));
-      }
-      if (d.stage === "done") { stepState("report"); setBar(0.97); }
-    });
-    source.addEventListener("done", function (event) {
-      source.close();
-      var entry = JSON.parse(event.data);
-      if (!total) { setCount($("#c-files"), entry.files); }
-      setCount($("#c-alerts"), entry.alerts);
-      stepState("finished");
-      setBar(1);
-      $("#bar").classList.add("is-done");
-      setTimeout(function () { location.hash = "#/report/" + entry.id; }, reduced ? 0 : 650);
-    });
-    source.addEventListener("failed", function (event) {
-      source.close();
-      $("#failed-text").textContent = JSON.parse(event.data).message;
-      $("#failed").hidden = false;
-      doc.querySelectorAll("#steps li.is-active").forEach(function (li) { li.classList.remove("is-active"); });
+    return new Promise(function (resolve, reject) {
+      var source = new EventSource("/api/analyses/" + jobId + "/events");
+      var total = 0;
+      source.addEventListener("progress", function (event) {
+        var d = JSON.parse(event.data);
+        if (d.stage === "start") { setCount($("#c-rules"), d.rules); stepState("read"); }
+        if (d.stage === "file") {
+          total = d.total;
+          stepState("read");
+          $("#s-read").textContent = d.path;
+          $("#c-files-l").textContent = T("app.progress.of_files", { n: d.total });
+          setBar(0.6 * (d.index / Math.max(1, d.total)));
+        }
+        if (d.stage === "parsed") {
+          setCount($("#c-events"), d.events);
+          setCount($("#c-files"), Number($("#c-files").getAttribute("data-value") || 0) + 1);
+        }
+        if (d.stage === "match") {
+          stepState("match");
+          $("#s-read").textContent = "";
+          $("#s-match").textContent = T("app.progress.match", { done: d.done, total: d.total });
+          setBar(0.6 + 0.35 * (d.done / Math.max(1, d.total)));
+        }
+        if (d.stage === "done") { stepState("report"); setBar(0.97); }
+      });
+      source.addEventListener("done", function (event) {
+        source.close();
+        var entry = JSON.parse(event.data);
+        if (!total) { setCount($("#c-files"), entry.files); }
+        setCount($("#c-alerts"), entry.alerts);
+        stepState("finished");
+        setBar(1);
+        $("#bar").classList.add("is-done");
+        state.recent = [entry].concat((state.recent || []).filter(function (e) { return e.id !== entry.id; }));
+        setTimeout(function () { resolve(entry); }, reduced ? 0 : 650);
+      });
+      source.addEventListener("failed", function (event) {
+        source.close();
+        var data = JSON.parse(event.data);
+        var err = new Error(data.message); err.code = data.code; err.args = data.args; err.stage = "analysis";
+        failed(err);
+        reject(err);
+      });
+      source.onerror = function () {
+        if (source.readyState === EventSource.CLOSED) { return; }
+        api("POST", "/api/heartbeat").catch(function () {
+          source.close();
+          var err = new Error(T("app.err.network")); err.code = "app.err.network"; err.stage = "analysis";
+          failed(err);
+          reject(err);
+        });
+      };
     });
   }
 
@@ -347,19 +459,19 @@
     files = files.filter(function (item) {
       return !item.path.split("/").some(function (part) { return part.charAt(0) === "."; });
     });
-    if (!files.length) { homeError("Nothing to analyze: pick log files or a folder that holds some."); return; }
+    if (!files.length) { homeError(T("app.err.nothing"), "app.err.upload_title"); return; }
     // Checked here: the server refuses a bigger file before reading it, and the browser only sees the connection drop
     var big = files.filter(function (item) { return item.file.size > MAX_UPLOAD; })[0];
     if (big) {
-      var limit = MAX_UPLOAD >= 1073741824 ? +(MAX_UPLOAD / 1073741824).toFixed(1) + " GB" : Math.ceil(MAX_UPLOAD / 1048576) + " MB";
-      homeError(big.path + " is too large: Vigie takes files up to " + limit + " each.");
+      var limit = MAX_UPLOAD >= 1073741824 ? VigieI18n.num(+(MAX_UPLOAD / 1073741824).toFixed(1)) + " GB" : Math.ceil(MAX_UPLOAD / 1048576) + " MB";
+      homeError(T("app.err.too_large", { path: big.path, limit: limit }), "app.err.upload_title");
       return;
     }
-    homeError("");
+    homeError(null);
     var top = files[0].path.split("/")[0];
-    var label = files.length === 1 ? files[0].path : (files.every(function (f) { return f.path.split("/")[0] === top; }) && files[0].path.indexOf("/") > 0 ? top + " (" + files.length + " files)" : files.length + " files");
-    resetProgress(label, "Analyzing", true);
-    $("#progress-kind").textContent = "Sending " + fmt(files.length) + " file" + (files.length === 1 ? "" : "s") + " to Vigie, on this computer";
+    var label = files.length === 1 ? files[0].path : (files.every(function (f) { return f.path.split("/")[0] === top; }) && files[0].path.indexOf("/") > 0 ? top + " (" + files.length + ")" : String(files.length));
+    resetProgress(label, T("app.progress.analyzing"), true);
+    $("#progress-kind").textContent = T("app.progress.sending", { n: files.length });
     var totalBytes = files.reduce(function (sum, item) { return sum + item.file.size; }, 0) || 1;
     var sent = 0;
     var next = 0;
@@ -367,7 +479,7 @@
     function report() {
       var done = sent;
       progressOf.forEach(function (n) { done += n; });
-      $("#s-upload").textContent = Math.round(100 * done / totalBytes) + "%";
+      $("#s-upload").textContent = Math.round(100 * done / totalBytes) + " %".replace(" ", VigieI18n.lang() === "fr" ? " " : "");
       setBar(0.25 * done / totalBytes);
     }
     return api("POST", "/api/uploads").then(function (created) {
@@ -385,38 +497,43 @@
             progressOf.delete(xhr);
             if (xhr.status >= 200 && xhr.status < 300) { sent += item.file.size; report(); resolve(); }
             else {
-              var message = "The upload of " + item.path + " failed";
-              try { message = JSON.parse(xhr.responseText).error || message; } catch (e) { /* not JSON */ }
-              reject(new Error(message));
+              var err = new Error(T("app.err.upload_failed", { path: item.path }));
+              try { var data = JSON.parse(xhr.responseText); err.message = data.error || err.message; err.code = data.code; err.args = data.args; } catch (e) { /* not JSON */ }
+              reject(err);
             }
           };
-          xhr.onerror = function () { reject(new Error("The upload of " + item.path + " failed")); };
+          xhr.onerror = function () { reject(new Error(T("app.err.upload_failed", { path: item.path }))); };
           xhr.send(item.file);
         }).then(one);
       }
       return Promise.all([one(), one(), one()]).then(function () {
         stepState("read");
-        $("#progress-kind").textContent = "Analyzing";
+        $("#progress-kind").textContent = T("app.progress.analyzing");
         return api("POST", "/api/analyses", { source: "upload", upload: created.id, label: label });
       });
     }).then(function (job) {
       history.replaceState(null, "", "#/analysis/" + job.id);
-      follow(job.id);
+      return follow(job.id);
+    }).then(function (entry) {
+      location.hash = "#/report/" + entry.id;
     }).catch(function (err) {
-      $("#failed-text").textContent = err.message;
-      $("#failed").hidden = false;
+      if (err.stage !== "analysis") { failed(err); }
     });
   }
 
   // ---- Results ----
   var current = null;
+  function findEntry(id) { return (state.recent || []).filter(function (e) { return e.id === id; })[0]; }
+  function resultsMeta(entry) {
+    var args = { events: fmt(entry.events), n: entry.files, when: when(entry.created), seconds: entry.seconds };
+    return T(entry.seconds !== undefined ? "app.results.meta_time" : "app.results.meta", args);
+  }
   function openReport(id) {
     var shown = function (entry) {
-      if (!entry) { location.hash = "#/"; return; }
+      if (!entry) { location.hash = "#/"; homeError(T("app.err.report_gone"), "app.err.title"); return; }
       current = entry;
-      $("#results-title").textContent = entry.label;
-      $("#results-meta").textContent = fmt(entry.events) + " events from " + fmt(entry.files) + " file" + (entry.files === 1 ? "" : "s") +
-        ", analyzed " + when(entry.created) + (entry.seconds !== undefined ? " in " + entry.seconds + " s" : "");
+      $("#results-title").textContent = labelOf(entry);
+      $("#results-meta").textContent = resultsMeta(entry);
       var counts = $("#results-counts");
       counts.replaceWith(countsLine(entry.counts, false));
       $(".result-counts").id = "results-counts";
@@ -426,61 +543,69 @@
       if (frame.getAttribute("src") !== src) { frame.setAttribute("src", src); }
       show("results");
     };
-    var known = (state.recent || []).filter(function (e) { return e.id === id; })[0];
+    var known = findEntry(id);
     if (known) { shown(known); }
-    else { loadState().then(function () { shown((state.recent || []).filter(function (e) { return e.id === id; })[0]); }); }
+    else { loadState().then(function () { shown(findEntry(id)); }); }
   }
-  $("#report-frame").addEventListener("load", function () {
-    var frame = $("#report-frame");
-    try {
-      var t = root.getAttribute("data-theme");
-      if (t && frame.contentDocument) { frame.contentDocument.documentElement.setAttribute("data-theme", t); }
-    } catch (e) { /* cross-origin never happens here */ }
+  // What follows the language on the screens filled from data.
+  function relabel() {
+    if (current && !views.results.hidden) {
+      $("#results-title").textContent = labelOf(current);
+      $("#results-meta").textContent = resultsMeta(current);
+      var counts = $("#results-counts");
+      counts.replaceWith(countsLine(current.counts, false));
+      $(".result-counts").id = "results-counts";
+    }
+    if (assessEntry !== undefined && !views.assess.hidden) { assessTexts(assessEntry); }
+    if (progressLabel && !views.progress.hidden && /sample|example/.test(progressLabel.kind || "")) { /* labels come from the server's run */ }
+    syncPause();
+    if (watch && watch.stopped) { stoppedTexts(); }
+    var update = lastUpdate;
+    if (update) { showUpdate(update); }
+  }
+  FRAMES.forEach(function (sel) {
+    $(sel).addEventListener("load", function () { syncFrame($(sel)); });
   });
   $("#open-browser").addEventListener("click", function () {
     if (!current) { return; }
-    api("POST", "/api/reports/" + current.id + "/open").then(function () { toast("Opened in your browser"); }).catch(function (err) { toast(err.message); });
+    api("POST", "/api/reports/" + current.id + "/open").then(function () { toast(T("app.results.opened")); }).catch(function (err) { toast(message(err)); });
   });
   $("#reveal").addEventListener("click", function () {
     if (!current) { return; }
-    api("POST", "/api/reports/" + current.id + "/reveal").catch(function (err) { toast(err.message); });
+    api("POST", "/api/reports/" + current.id + "/reveal").catch(function (err) { toast(message(err)); });
   });
 
   // ---- Assess ----
+  var assessEntry;
+  function assessTexts(entry) {
+    $("#assess-title").textContent = entry ? T("app.assess.title_with", { label: labelOf(entry) }) : T("app.assess.title");
+    $("#assess-meta").textContent = entry && entry.kind === "sample" ? T("app.assess.meta_example") : T("app.assess.meta");
+  }
   function openAssessment(id) {
     var frame = $("#assess-frame");
     var src = id ? "/reports/" + id + "/assessment.html" : "/assess/assessment.html";
     var back = $("#assess-back");
     back.hidden = !id;
     if (id) { back.setAttribute("href", "#/report/" + id); }
-    var entry = id ? (state.recent || []).filter(function (e) { return e.id === id; })[0] : null;
-    $("#assess-title").textContent = entry ? "Maturity assessment, with the alerts of " + entry.label : "Maturity assessment";
+    var entry = id ? findEntry(id) : null;
+    if (id && !entry) { loadState().then(function () { assessEntry = findEntry(id) || null; assessTexts(assessEntry); }); }
+    assessEntry = entry || null;
+    assessTexts(assessEntry);
     if (frame.getAttribute("src") !== src) { frame.setAttribute("src", src); }
     show("assess");
   }
-  $("#assess-frame").addEventListener("load", function () {
-    var frame = $("#assess-frame");
-    try {
-      var t = root.getAttribute("data-theme");
-      if (t && frame.contentDocument) { frame.contentDocument.documentElement.setAttribute("data-theme", t); }
-    } catch (e) { /* cross-origin never happens here */ }
-  });
 
   // ---- Watch ----
   var watch = null;
-  function watchError(message) {
-    var box = $("#watch-error");
-    box.textContent = message || "";
-    box.hidden = !message;
-  }
+  function watchError(err) { problem($("#watch-error"), "app.err.watch_title", err); }
   $("#watch-form").addEventListener("submit", function (event) {
     event.preventDefault();
     var path = $("#watch-path").value.trim();
-    if (!path) { watchError("Type the path of a log file, or of a folder of logs."); return; }
-    watchError("");
+    if (!path) { watchError(T("app.err.type_watch")); $("#watch-path").focus(); return; }
+    watchError(null);
     api("POST", "/api/watches", { path: path }).then(function (session) {
       startWatchView(session.id, session.label);
-    }).catch(function (err) { watchError(err.message); });
+    }).catch(function (err) { watchError(err); });
   });
   function resumeWatch() {
     if (watch) { return; }
@@ -497,7 +622,7 @@
     $("#feed").textContent = "";
     $("#feed-empty").hidden = false;
     $("#w-label").textContent = label;
-    $("#w-state").textContent = "Watching";
+    $("#w-state").textContent = T("app.watch.watching");
     $("#w-report").href = "/watches/" + id + "/report.html";
     $("#statusbar").classList.remove("is-paused", "is-stopped");
     syncPause();
@@ -507,7 +632,7 @@
       var a = JSON.parse(event.data);
       $("#feed-empty").hidden = true;
       var li = el("li", "alert-toast sev-" + a.level);
-      li.appendChild(badge(a.level, a.level === "informational" ? "info" : a.level));
+      li.appendChild(badge(a.level, a.level === "informational" ? T("common.level.informational_short") : level(a.level)));
       var title = el("div", "t", a.title);
       var time = el("time", "", a.time);
       title.appendChild(time);
@@ -525,30 +650,38 @@
     source.addEventListener("status", function (event) {
       var s = JSON.parse(event.data);
       setCount($("#w-events"), s.events);
-      $("#w-rate").textContent = String(s.rate);
+      $("#w-rate").textContent = VigieI18n.num(Number(s.rate));
       setCount($("#w-alerts"), s.alerts);
       var m = Math.floor(s.seconds / 60);
       $("#w-time").textContent = (m >= 60 ? Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0") : m) + ":" + String(s.seconds % 60).padStart(2, "0");
     });
-    source.addEventListener("failed", function (event) { watchError(JSON.parse(event.data).message); });
+    source.addEventListener("failed", function (event) { var d = JSON.parse(event.data); var e = new Error(d.message); e.code = d.code; e.args = d.args; watchError(e); });
     source.addEventListener("stopped", function () {
       source.close();
       $("#statusbar").classList.add("is-stopped");
-      $("#w-state").textContent = "Stopped. The report holds everything that was seen.";
-      $("#w-pause").hidden = true;
-      $("#w-stop").innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Watch something else';
       watch.stopped = true;
+      stoppedTexts();
     });
+  }
+  function stoppedTexts() {
+    $("#w-state").textContent = T("app.watch.stopped");
+    $("#w-pause").hidden = true;
+    $("#w-stop").innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>';
+    $("#w-stop").appendChild(doc.createTextNode(T("app.watch.again")));
   }
   function syncPause() {
     var b = $("#w-pause");
+    if (watch && watch.stopped) { return; }
     b.hidden = false;
     b.setAttribute("aria-pressed", String(!!(watch && watch.paused)));
     b.innerHTML = watch && watch.paused
-      ? '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Resume</span>'
-      : '<svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause</span>';
+      ? '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>'
+      : '<svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>';
+    b.appendChild(el("span", "", T(watch && watch.paused ? "app.watch.resume" : "app.watch.pause")));
     $("#statusbar").classList.toggle("is-paused", !!(watch && watch.paused));
-    $("#w-stop").innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>Stop';
+    $("#w-stop").innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>';
+    $("#w-stop").appendChild(doc.createTextNode(T("app.watch.stop")));
+    if (watch && !watch.stopped) { $("#w-state").textContent = T(watch.paused ? "app.watch.paused" : "app.watch.watching"); }
   }
   $("#w-pause").addEventListener("click", function () {
     if (!watch) { return; }
@@ -556,8 +689,7 @@
     api("POST", "/api/watches/" + watch.id + "/pause", { paused: paused }).then(function (r) {
       watch.paused = r.paused;
       syncPause();
-      $("#w-state").textContent = r.paused ? "Paused: new lines wait until you resume" : "Watching";
-    }).catch(function (err) { toast(err.message); });
+    }).catch(function (err) { toast(message(err)); });
   });
   $("#w-stop").addEventListener("click", function () {
     if (!watch) { return; }
@@ -568,25 +700,28 @@
       $("#watch-path").focus();
       return;
     }
-    api("POST", "/api/watches/" + watch.id + "/stop").catch(function (err) { toast(err.message); });
+    api("POST", "/api/watches/" + watch.id + "/stop").catch(function (err) { toast(message(err)); });
   });
+  syncPause();
 
   // ---- New versions: the server asks GitHub at most once a day, only when the box is ticked ----
   var PAGE_PREFIX = "https://github.com/Bouliw/vigie/releases/tag/v";
   var checkBox = $("#check-updates");
   var updateBar = $("#update");
+  var lastUpdate = null;
   function hiddenVersion() {
     try { return localStorage.getItem("vigie-update-hidden"); } catch (e) { return null; }
   }
   function showUpdate(data) {
+    lastUpdate = data;
     checkBox.checked = !!data.enabled;
     checkBox.disabled = !!data.managed;
-    if (data.managed) { checkBox.parentNode.title = "Turned off on this computer (VIGIE_NO_UPDATE_CHECK)."; }
+    if (data.managed) { checkBox.parentNode.title = T("app.update.managed"); checkBox.parentNode.removeAttribute("data-i18n-attr"); }
     var next = data.available;
     var valid = next && /^[0-9]{1,6}(\.[0-9]{1,6}){0,3}$/.test(next.version) && next.page === PAGE_PREFIX + next.version;
     if (!valid || hiddenVersion() === next.version) { updateBar.hidden = true; return; }
-    $("#update-version").textContent = "Vigie " + next.version + " is out.";
-    $("#update-current").textContent = "This is " + data.current + ".";
+    $("#update-version").textContent = T("app.update.out", { version: next.version });
+    $("#update-current").textContent = T("app.update.current", { version: data.current });
     $("#update-link").href = next.page;
     updateBar.hidden = false;
   }
@@ -595,16 +730,71 @@
     checkBox.disabled = true;
     api("PUT", "/api/update", { enabled: on }).then(function (data) {
       showUpdate(data);
-      toast(on ? "Vigie will check for new versions once a day" : "Vigie will not check for new versions");
-    }).catch(function (err) { checkBox.checked = !on; checkBox.disabled = false; toast(err.message); });
+      toast(T(on ? "app.update.on" : "app.update.off"));
+    }).catch(function (err) { checkBox.checked = !on; checkBox.disabled = false; toast(message(err)); });
   });
   $("#update-hide").addEventListener("click", function () {
     try { localStorage.setItem("vigie-update-hidden", $("#update-link").href.slice(PAGE_PREFIX.length)); } catch (e) { /* storage blocked */ }
     updateBar.hidden = true;
   });
 
+  // ---- First launch: offer the guided tour ----
+  function tourSeen() {
+    try { if (localStorage.getItem("vigie-tour-seen") === "1") { return true; } } catch (e) { /* storage blocked */ }
+    return !!CONFIG.tour_seen;
+  }
+  function markTourSeen() {
+    try { localStorage.setItem("vigie-tour-seen", "1"); } catch (e) { /* storage blocked */ }
+    if (!CONFIG.tour_seen) { CONFIG.tour_seen = true; api("PUT", "/api/settings", { tour_seen: true }).catch(function () {}); }
+  }
+  var welcome = $("#welcome");
+  function welcomeLang() {
+    Array.prototype.forEach.call(welcome.querySelectorAll('input[name="welcome-lang"]'), function (i) { i.checked = i.value === VigieI18n.lang(); });
+  }
+  welcome.addEventListener("change", function (event) {
+    if (event.target.name === "welcome-lang") {
+      VigieI18n.set(event.target.value);
+      saveLanguage(VigieI18n.lang(), VigieI18n.sources());
+    }
+  });
+  welcome.addEventListener("close", function () {
+    markTourSeen();
+    if (welcome.returnValue === "tour" && window.VigieTour) { setTimeout(function () { window.VigieTour.start(); }, reduced ? 0 : 120); }
+    else { var b = $("#tour-start"); if (b) { b.focus(); } }
+  });
+  function offerTour() {
+    if (tourSeen() || typeof welcome.showModal !== "function" || shownView !== "home") { return; }
+    welcomeLang();
+    welcome.returnValue = "";
+    try { welcome.showModal(); } catch (e) { /* not supported: the tour button stays */ }
+  }
+  function closeMenus() {
+    var panel = $("#lang-panel");
+    if (panel && !panel.hidden) { $("#lang-btn").click(); }
+    if (welcome.open) { welcome.close("skip"); }
+    VigieShared.hideTerm();
+  }
+
   route();
   beat();
   api("GET", "/api/update").then(showUpdate).catch(function () { checkBox.disabled = false; });
+  setTimeout(offerTour, reduced ? 0 : 350);
+
+  return {
+    go: go,
+    runExample: runExample,
+    hasReport: function (id) { return !!findEntry(id); },
+    // A report of this example, from this version of Vigie, made earlier: the tour reuses it.
+    exampleReport: function (sector) {
+      return (state.recent || []).filter(function (e) {
+        return e.kind === "sample" && (e.demo || "") === (sector || "") && e.version === CONFIG.version;
+      })[0] || null;
+    },
+    markTourSeen: markTourSeen,
+    closeMenus: closeMenus,
+    toast: toast,
+    state: function () { return state; },
+    view: function () { return shownView; }
+  };
 })();
 {% endraw %}

@@ -36,6 +36,11 @@ button { font: inherit; color: inherit; }
 .jump a { display: block; padding: 6px 10px; border-radius: 8px; color: var(--ink-2);
   text-decoration: none; font-size: 14px; }
 .jump a:hover { background: var(--sunken); color: var(--ink); }
+.mast-actions { display: flex; align-items: center; gap: 4px; }
+.skip { position: absolute; left: 12px; top: -60px; z-index: 100; padding: 10px 14px; border-radius: 10px; background: var(--ink); color: var(--paper);
+  font-weight: 650; text-decoration: none; transition: top .2s; }
+.skip:focus { top: 10px; }
+main:focus { outline: none; }
 
 /* Buttons */
 .btn, .chip, .chip-sev, .seg button, .tile, .help, .copy, .why, .cell {
@@ -117,7 +122,7 @@ a.tile:hover { border-color: var(--line-strong); box-shadow: var(--shadow-lift);
   border-top: 2px solid var(--line-strong); border-right: 2px solid var(--line-strong); transform: translateY(-50%) rotate(45deg); }
 .strip.chain li.reached:not(:last-child)::after { border-color: var(--accent); }
 .strip.chain li.row-end::after { display: none; }
-.cell .when { display: block; font-size: 11.5px; opacity: .85; font-variant-numeric: tabular-nums; }
+.cell .when { display: block; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .cell .when .d { white-space: nowrap; }
 .strip li.furthest .cell { outline: 2px solid var(--high); outline-offset: 2px; }
 .flag { position: absolute; top: -9px; right: 8px; padding: 1px 8px; border-radius: 99px; font-size: 11px; font-weight: 700;

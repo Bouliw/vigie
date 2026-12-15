@@ -1,0 +1,14 @@
+{
+ "domains": {
+  "AI access and usage": "Accès et usages de l'IA",
+  "AI agents": "Agents IA",
+  "AI governance and supply chain": "Gouvernance de l'IA et chaîne d'approvisionnement",
+  "AI model and data protection": "Protection des modèles d'IA et des données",
+  "Data protection and recovery": "Protection et restauration des données",
+  "Endpoint and system hardening": "Durcissement des postes et des systèmes",
+  "Identity and access": "Identités et accès",
+  "Monitoring, threat intelligence and people": "Supervision, renseignement sur la menace et facteur humain",
+  "Network": "Réseau",
+  "Vulnerabilities and secure development": "Vulnérabilités et développement sécurisé"
+ }
+}

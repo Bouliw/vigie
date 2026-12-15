@@ -59,8 +59,15 @@ where = ["src"]
 [tool.setuptools.package-data]
 "vigie.atlas" = ["data/*.json", "data/*.txt", "data/*.md"]
 "vigie.attack" = ["data/*.json", "data/*.txt", "data/*.md"]
+"vigie.i18n" = ["*.json", "sources/*.json"]
 "vigie.assess" = ["data/*.csv", "data/*.json"]
-"vigie.demo" = ["README.md", "assessment.csv", "logs/*"]
+"vigie.demo" = [
+    "README.md",
+    "assessment.csv",
+    "logs/*",
+    "sectors/*/assessment.csv",
+    "sectors/*/logs/*",
+]
 "vigie.icons" = ["*.svg", "*.png", "*.ico", "*.icns"]
 "vigie.ui" = ["templates/*.j2"]
 "vigie.report" = ["templates/*.j2"]
@@ -69,6 +76,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = ["browser: drives the app in a real browser (needs Playwright and Chrome or Chromium)"]
 
 [tool.ruff]
 line-length = 100
