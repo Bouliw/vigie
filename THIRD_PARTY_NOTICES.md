@@ -26,6 +26,10 @@ Besides Vigie, its data and the runtime dependencies above, they include:
 
 This file and Vigie's license are inside the apps too.
 
+The SBOM attached next to each app in a release
+(`Vigie-windows.cdx.json`, `Vigie-macos.cdx.json`) lists these components with
+their versions and the licenses their packages declare.
+
 ## Detection rules adapted from SigmaHQ
 
 The rules in `src/vigie/rules/` that carry `license: DRL-1.1` are adapted from

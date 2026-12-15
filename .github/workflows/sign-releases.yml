@@ -1,15 +1,19 @@
 # Signs every file attached to a release with Sigstore (keyless, through this workflow's GitHub identity) and attaches
-# a FILE.sigstore.json bundle next to it. Runs when a release is published, from a release workflow, or by hand for
-# the given tags (the last five releases when none are given). Files that already have a bundle are skipped.
+# a FILE.sigstore.json bundle next to it: the apps and their SBOMs (FILE.cdx.json) alike. Runs when a release is
+# published, from a release workflow, or by hand for the given tags (the last five releases when none are given).
+# Files that already have a bundle are skipped, and so are the attestation bundles (FILE.intoto.jsonl), which are
+# signed already.
 #
 # To check a download:
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
 #     --certificate-identity-regexp '^https://github.com/Bouliw/vigie/' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 #
-# Releases built since the build provenance was added also carry a FILE.intoto.jsonl. To check that a download was
-# built by this repository's release workflow (GitHub CLI 2.49 or later):
+# Releases built since the build provenance was added also carry a FILE.intoto.jsonl, and since the SBOMs were
+# added a FILE.sbom.intoto.jsonl. To check that a download was built by this repository's release workflow, and
+# that the SBOM is the one attested with it (GitHub CLI 2.49 or later):
 #   gh attestation verify FILE --repo Bouliw/vigie
+#   gh attestation verify FILE --repo Bouliw/vigie --predicate-type https://cyclonedx.org/bom
 name: Sign releases
 
 on:
@@ -43,7 +47,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAGS: ${{ github.event.release.tag_name || inputs.tags }}
+          # The tags given first: called from another workflow, github.event is the caller's.
+          TAGS: ${{ inputs.tags || github.event.release.tag_name }}
         run: |
           set -euo pipefail
           if [ -z "$TAGS" ]; then

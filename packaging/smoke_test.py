@@ -5,7 +5,8 @@
 
 It runs the demo, starts the app and analyzes the sample logs through it as the
 page does. --shortcut checks the desktop icon the first run adds on Windows;
---double-click opens the macOS app twice, the way the Finder does.
+--double-click opens the macOS app twice, the way the Finder does; --pack DIR
+checks that the app carries the pack built into it (VIGIE_BUNDLE_PACK), file for file.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "authlog"
+BUNDLED_PACK = "vigie_pack"  # where packaging/vigie.spec puts VIGIE_BUNDLE_PACK
 ADDRESS = re.compile(r"Vigie is running at (http://127\.0\.0\.1:\d+)/\?token=([\w-]+)")
 PREFERRED_PORT = 47731
 
@@ -38,6 +40,7 @@ def main() -> int:
     parser.add_argument("program", type=Path, help="the built program")
     parser.add_argument("--shortcut", action="store_true", help="Windows: check the first run")
     parser.add_argument("--double-click", type=Path, metavar="APP", help="macOS: the app bundle")
+    parser.add_argument("--pack", type=Path, metavar="DIR", help="the pack bundled in the app")
     args = parser.parse_args()
     program = args.program.resolve()
     with tempfile.TemporaryDirectory(prefix="vigie-smoke-") as folder:
@@ -48,6 +51,8 @@ def main() -> int:
             "VIGIE_CONFIG_DIR": str(work / "config"),
         }
         try:
+            if args.pack:
+                check_pack(program, args.pack)
             check_demo(program, work, env)
             check_assess(program, work, env)
             check_time_zone(program, work, env)
@@ -109,6 +114,43 @@ def wait_for(what: str, test: Callable[[], object], timeout: float = 60) -> obje
             return result
         time.sleep(0.5)
     raise Failed(f"timed out waiting for {what}")
+
+
+def bundled_pack(program: Path) -> Path:
+    """Where the app keeps its bundled pack: next to its other data files."""
+    for folder in (
+        program.parent / "_internal",  # Windows (and Linux) folder
+        program.parent.parent / "Resources",  # macOS app: Contents/Resources
+    ):
+        if (folder / BUNDLED_PACK).is_dir():
+            return folder / BUNDLED_PACK
+    raise Failed(f"the app has no {BUNDLED_PACK} folder")
+
+
+def pack_files(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def check_pack(program: Path, pack: Path) -> None:
+    step("the app carries the pack it was built with")
+    if not (pack / "vigie-pack.json").is_file():
+        children = [child for child in pack.iterdir() if child.is_dir()]
+        if len(children) == 1:
+            pack = children[0]  # the spec accepts the folder that holds the pack too
+    bundled = bundled_pack(program)
+    if not (bundled / "vigie-pack.json").is_file():
+        raise Failed(f"no {BUNDLED_PACK}/vigie-pack.json in the app")
+    expected, found = pack_files(pack), pack_files(bundled)
+    if expected != found:
+        differ = sorted(set(expected) ^ set(found)) or [
+            name for name in expected if expected[name] != found[name]
+        ]
+        raise Failed(f"the bundled pack differs from {pack}: {', '.join(differ[:10])}")
+    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files of {pack.name}")
 
 
 def check_demo(program: Path, work: Path, env: dict[str, str]) -> None:
