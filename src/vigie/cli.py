@@ -57,7 +57,7 @@ from vigie.i18n import LANGS
 from vigie.models import LEVELS
 from vigie.packs import Pack, PackError, find_pack
 from vigie.parsers import unifiedlog
-from vigie.report.builder import Report, build_report
+from vigie.report.builder import CARDS_PER_RULE, Report, build_report
 from vigie.report.render import write_html, write_json, write_markdown
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
@@ -252,6 +252,13 @@ def _parser() -> argparse.ArgumentParser:
         metavar="N",
         help=f"most events listed in the timeline (default: {DEFAULT_TIMELINE_LIMIT}); "
         "the report says how many were left out",
+    )
+    run.add_argument(
+        "--all-alerts",
+        action="store_true",
+        help="give every alert its own card in the HTML and Markdown reports; by default, "
+        f"a rule with more than {CARDS_PER_RULE} alerts gets at most {CARDS_PER_RULE} cards, "
+        "its alerts grouped by source (the JSON report always lists every alert)",
     )
     _rules_argument(run)
     run.add_argument(
@@ -764,6 +771,7 @@ def _analyze(args: argparse.Namespace) -> int:
         min_level=args.min_level,
         full_timeline=args.full_timeline,
         timeline_limit=args.timeline_limit,
+        cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
     )
     written = _write(report, args.output, formats, lang, pack)
     _summary(
@@ -851,6 +859,7 @@ def _run(
     min_level: str,
     full_timeline: bool,
     timeline_limit: int,
+    cards_per_rule: int | None = CARDS_PER_RULE,
 ) -> tuple[Report, float]:
     """Analyze and build the report, with a progress line on a terminal."""
     started = time.monotonic()
@@ -866,6 +875,7 @@ def _run(
         min_level=min_level,
         full_timeline=full_timeline,
         timeline_limit=timeline_limit,
+        cards_per_rule=cards_per_rule,
     )
     return report, time.monotonic() - started
 
@@ -926,6 +936,12 @@ def _summary(
             + (f" ({hidden} below {min_level} not shown)" if hidden else "")
             + "."
         )
+        if report.grouped_rules:
+            print(
+                f"Cards: {report.alert_count} alerts grouped into {len(report.cards)} "
+                f"card{'s' if len(report.cards) != 1 else ''} in HTML and Markdown, "
+                f"{report.omitted_alerts} of them in JSON only (see --all-alerts)."
+            )
         if report.timeline_omitted:
             print(
                 f"Timeline: {report.timeline_omitted} event(s) beyond the first "
@@ -944,6 +960,11 @@ def _summary(
         notes.append(f"{warnings} parser warning(s), listed in the report")
     if report.skipped:
         notes.append(f"{len(report.skipped)} file(s) skipped, listed in the report")
+    if report.grouped_rules:
+        notes.append(
+            f"{report.alert_count:,} alerts grouped into {len(report.cards):,} "
+            f"card{'s' if len(report.cards) != 1 else ''} (--all-alerts shows each one)"
+        )
     if report.timeline_omitted:
         notes.append(f"timeline: {report.timeline_omitted} event(s) left out (--timeline-limit)")
     count = report.alert_count

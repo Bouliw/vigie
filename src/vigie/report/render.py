@@ -40,7 +40,7 @@ from vigie.i18n.sources import related_fr
 from vigie.models import LEVELS, RuleMeta
 from vigie.owasp import OwaspMapping
 from vigie.packs import Pack, template_values
-from vigie.report.builder import AlertView, EventView, Report
+from vigie.report.builder import AlertCard, AlertView, EventView, Report
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
 
@@ -230,8 +230,9 @@ def html_view(report: Report) -> dict[str, Any]:
     tactics: dict[str, dict[str, Any]] = {}
     strips = []
     for key, label, data, seen, pick in frameworks:
-        for alert in report.alerts:
-            mapping: AttackMapping = pick(alert)
+        # Every rule that fired has a card, and its techniques are those of the rule.
+        for card in report.cards:
+            mapping: AttackMapping = pick(card)
             for technique in mapping.techniques:
                 techniques.setdefault(
                     technique.id,
@@ -310,7 +311,7 @@ def html_view(report: Report) -> dict[str, Any]:
                 if mapping.techniques or mapping.tactics
             ),
         }
-        for anchor, alert in zip(alert_anchors(report.alerts), report.alerts, strict=True)
+        for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
     return {
         "cards": cards,
@@ -338,6 +339,11 @@ def _heat(count: int, peak: int) -> int:
     return max(1, min(4, round(4 * count / peak)))
 
 
+def card_anchors(cards: list[AlertCard]) -> list[str]:
+    """The anchor of each card: that of its (first) alert."""
+    return alert_anchors([card.alert for card in cards])
+
+
 def alert_anchors(alerts: list[AlertView]) -> list[str]:
     """An id per alert that stays the same when ``vigie watch`` rewrites the page."""
     anchors, seen = [], set()
@@ -361,21 +367,26 @@ def alert_anchors(alerts: list[AlertView]) -> list[str]:
 
 
 def agent_facts(report: Report) -> dict[str, dict[str, Any]]:
-    """What the agent mode is told about each alert that maps to ATLAS, by alert anchor.
+    """What the agent mode is told about each card that maps to ATLAS, by card anchor.
 
     The app keeps it next to the report it serves, so a question asked from the page
-    names an alert and never carries the events itself.
+    names a card and never carries the events itself. A card of several alerts gives
+    the evidence of the alerts it shows.
     """
     return {
         anchor: {
-            "title": alert.rule.title,
-            "level": alert.rule.level,
-            "description": alert.rule.description,
-            "techniques": [t.id for t in alert.atlas.techniques],
-            "events": [event.summary for event in alert.evidence],
+            "title": card.rule.title,
+            "level": card.rule.level,
+            "description": card.rule.description,
+            "techniques": [t.id for t in card.atlas.techniques],
+            "events": [
+                event.summary
+                for alert in (card.examples or (card.alert,))
+                for event in alert.evidence
+            ],
         }
-        for anchor, alert in zip(alert_anchors(report.alerts), report.alerts, strict=True)
-        if alert.atlas.techniques
+        for anchor, card in zip(card_anchors(report.cards), report.cards, strict=True)
+        if card.atlas.techniques
     }
 
 
@@ -384,6 +395,8 @@ def safe_url(value: str) -> str | None:
     return value if re.match(r"^https?://[^\s\"'<>]+$", value) else None
 
 
+# Report fields only the HTML and Markdown reports use: the JSON output lists every alert.
+JSON_EXCLUDED = frozenset({"cards", "cards_per_rule", "grouped_rules"})
 # Lists written one item at a time, so a large report is never held as one string.
 _STREAMED = frozenset({"alerts", "timeline"})
 
@@ -406,7 +419,8 @@ def to_dict(report: Report) -> dict[str, Any]:
 
 def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
     for f in dataclasses.fields(report):
-        yield f.name, getattr(report, f.name)
+        if f.name not in JSON_EXCLUDED:
+            yield f.name, getattr(report, f.name)
     yield "alert_count", report.alert_count
 
 

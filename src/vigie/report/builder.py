@@ -12,6 +12,10 @@ The model holds only what the reader needs, already sorted and filtered:
 * the alerts, most severe first, each with its rule, ATT&CK, ATLAS and OWASP
   mapping, author (the Detection Rule License requires crediting rule authors
   in alerts) and the events that triggered it;
+* the cards the HTML and Markdown reports show for them: one per alert, except
+  for a rule that raised more alerts than ``cards_per_rule``, whose alerts are
+  grouped by key and of which only the busiest groups are shown (the JSON
+  output keeps every alert);
 * a timeline of the events behind the shown alerts, or of every event;
 * what was read, skipped, or rejected (files, parser warnings, rule errors).
 """
@@ -53,6 +57,12 @@ SUMMARY_FIELDS = (
 )
 SUMMARY_LENGTH = 240
 EVIDENCE_LIMIT = 10
+# Most cards the HTML and Markdown reports show per rule. Beyond it, the alerts of the
+# rule are grouped by key, so a brute force of 10,000 bursts from one address is one
+# card; ``None`` shows one card per alert, however many.
+CARDS_PER_RULE = 25
+EXAMPLES = 3  # alerts whose evidence a grouped card shows: the first ones and the last one
+CardKey = tuple[tuple[str, str], ...]
 # Unicode tag characters: invisible, but read by language models. The parser decodes
 # them into the hidden_text field, which the summary shows; the report never carries
 # the invisible text itself to its readers.
@@ -85,6 +95,79 @@ class AlertView:
     # At most EVIDENCE_LIMIT events: the first ones and always the last one, which
     # for an ordered correlation is the decisive step (the login after the failures).
     evidence: tuple[EventView, ...]
+
+
+@dataclass(frozen=True)
+class AlertCard:
+    """One card of the HTML and Markdown reports.
+
+    A card shows one alert, or several alerts of one rule that share a key (see
+    :func:`card_key`). ``alert`` is the first of them; the card's times, hosts and
+    event count cover them all, and ``examples`` holds the alerts whose evidence it
+    shows.
+    """
+
+    alert: AlertView
+    number: int  # position of ``alert`` in Report.alerts, from 1
+    first_seen: datetime
+    last_seen: datetime
+    hosts: tuple[str, ...]
+    event_count: int
+    alert_count: int = 1
+    examples: tuple[AlertView, ...] = ()  # only for a card of several alerts
+    key: tuple[tuple[str, str], ...] = ()  # what they share, as (name, value) pairs
+
+    @classmethod
+    def single(cls, alert: AlertView, number: int) -> AlertCard:
+        return cls(alert, number, alert.first_seen, alert.last_seen, alert.hosts, alert.event_count)
+
+    @property
+    def grouped(self) -> bool:
+        return self.alert_count > 1
+
+    # What the templates read on a card, as on an alert.
+    @property
+    def rule(self) -> RuleMeta:
+        return self.alert.rule
+
+    @property
+    def attack(self) -> AttackMapping:
+        return self.alert.attack
+
+    @property
+    def atlas(self) -> AttackMapping:
+        return self.alert.atlas
+
+    @property
+    def owasp(self) -> OwaspMapping:
+        return self.alert.owasp
+
+    @property
+    def group(self) -> dict[str, str]:
+        return self.alert.group
+
+    @property
+    def evidence(self) -> tuple[EventView, ...]:
+        return self.alert.evidence
+
+
+@dataclass(frozen=True)
+class GroupedRule:
+    """A rule whose alerts the report grouped, or left out beyond ``cards_per_rule``."""
+
+    rule: RuleMeta
+    alert_count: int  # alerts of the rule
+    group_count: int  # cards they make once grouped
+    card_count: int  # cards shown
+    shown_alerts: int  # alerts behind the cards shown
+
+    @property
+    def omitted_alerts(self) -> int:
+        return self.alert_count - self.shown_alerts
+
+    @property
+    def omitted_cards(self) -> int:
+        return self.group_count - self.card_count
 
 
 @dataclass(frozen=True)
@@ -137,6 +220,10 @@ class Report:
     owasp: list[OwaspListView] = field(default_factory=list)  # empty without AI alerts
     rules: list[RuleSummary] = field(default_factory=list)  # one line per rule that fired
     alerts: list[AlertView] = field(default_factory=list)
+    # What the HTML and Markdown reports show of the alerts (not in the JSON output).
+    cards: list[AlertCard] = field(default_factory=list)
+    cards_per_rule: int | None = CARDS_PER_RULE
+    grouped_rules: list[GroupedRule] = field(default_factory=list)
     timeline: list[EventView] = field(default_factory=list)
     full_timeline: bool = False
     timeline_omitted: int = 0
@@ -152,6 +239,11 @@ class Report:
     def alert_count(self) -> int:
         return len(self.alerts)
 
+    @property
+    def omitted_alerts(self) -> int:
+        """Alerts behind no card: in the JSON output only."""
+        return sum(rule.omitted_alerts for rule in self.grouped_rules)
+
 
 def build_report(
     analysis: Analysis,
@@ -160,13 +252,20 @@ def build_report(
     min_level: str = "low",
     full_timeline: bool = False,
     timeline_limit: int = 5000,
+    cards_per_rule: int | None = CARDS_PER_RULE,
     attack: AttackData | None = None,
     atlas: AtlasData | None = None,
     owasp: OwaspData | None = None,
 ) -> Report:
-    """Build the report model. Alerts below ``min_level`` are counted but not shown."""
+    """Build the report model. Alerts below ``min_level`` are counted but not shown.
+
+    ``cards_per_rule`` bounds the cards of the HTML and Markdown reports (see
+    :func:`alert_cards`); ``None`` gives every alert its own card.
+    """
     if min_level not in LEVELS:
         raise ValueError(f"unknown level {min_level!r}, expected one of {', '.join(LEVELS)}")
+    if cards_per_rule is not None and cards_per_rule < 1:
+        raise ValueError(f"cards_per_rule must be at least 1, got {cards_per_rule}")
     attack = attack or default_attack_data()
     atlas = atlas or default_atlas_data()
     owasp = owasp or default_owasp_data()
@@ -191,6 +290,7 @@ def build_report(
         level_counts={level: 0 for level in reversed(LEVELS[threshold:])},
         hidden_by_level={level: hidden[level] for level in LEVELS if hidden[level]},
         full_timeline=full_timeline,
+        cards_per_rule=cards_per_rule,
         files=list(analysis.collection.files),
         skipped=list(analysis.collection.skipped),
         rule_count=len(ruleset.detections) + len(ruleset.correlations),
@@ -217,6 +317,9 @@ def build_report(
         )
         for alert in shown
     ]
+    report.cards, report.grouped_rules = alert_cards(
+        report.alerts, [card_key(alert) for alert in shown], cards_per_rule
+    )
     report.tactics = _tactic_views(shown, mappings, attack)
     report.atlas_tactics = _tactic_views(shown, atlas_mappings, atlas)
     seen = {t.id for mapping in atlas_mappings.values() for t in mapping.techniques}
@@ -231,6 +334,80 @@ def build_report(
     report.timeline_omitted = max(0, len(selected) - timeline_limit)
     report.timeline = [_event_view(event, links) for event in selected[:timeline_limit]]
     return report
+
+
+def alert_cards(
+    alerts: list[AlertView], keys: list[CardKey], per_rule: int | None
+) -> tuple[list[AlertCard], list[GroupedRule]]:
+    """The cards for ``alerts`` (sorted as in a report), and the rules that were grouped.
+
+    ``keys`` holds the :func:`card_key` of each alert. A rule with at most ``per_rule``
+    alerts gets a card per alert. Beyond that, its alerts are grouped by key, and the
+    ``per_rule`` groups with the most alerts are shown. Cards keep the order of their
+    first alert: most severe first, then by time.
+    """
+    if per_rule is None:
+        return [AlertCard.single(alert, number) for number, alert in enumerate(alerts, 1)], []
+    by_rule: dict[str, list[tuple[int, AlertView, CardKey]]] = {}
+    for number, (alert, key) in enumerate(zip(alerts, keys, strict=True), 1):
+        by_rule.setdefault(alert.rule.id, []).append((number, alert, key))
+    cards: list[AlertCard] = []
+    grouped: list[GroupedRule] = []
+    for numbered in by_rule.values():
+        if len(numbered) <= per_rule:
+            cards.extend(AlertCard.single(alert, number) for number, alert, _ in numbered)
+            continue
+        groups: dict[CardKey, list[tuple[int, AlertView]]] = {}
+        for number, alert, key in numbered:
+            groups.setdefault(key, []).append((number, alert))
+        made = [_card(members, key) for key, members in groups.items()]
+        kept = sorted(made, key=lambda c: (-c.alert_count, -c.event_count, c.number))[:per_rule]
+        cards.extend(kept)
+        grouped.append(
+            GroupedRule(
+                rule=numbered[0][1].rule,
+                alert_count=len(numbered),
+                group_count=len(made),
+                card_count=len(kept),
+                shown_alerts=sum(card.alert_count for card in kept),
+            )
+        )
+    cards.sort(key=lambda card: card.number)
+    grouped.sort(key=lambda rule: (-rule.rule.severity, -rule.alert_count, rule.rule.title))
+    return cards, grouped
+
+
+def card_key(alert: Alert) -> CardKey:
+    """What the alerts of a grouped card share, as (name, value) pairs.
+
+    For a correlation, the values it groups by (one source address). For an alert on
+    one event, its host, and the user of an AI agent record (whose host is the app).
+    """
+    if alert.rule.kind == "correlation":
+        return tuple(alert.group.items())
+    event = alert.events[0]
+    key: CardKey = (("host", event.host),) if event.host else ()
+    actor = event.get("actor")
+    return (*key, ("actor", actor)) if isinstance(actor, str) and actor else key
+
+
+def _card(members: list[tuple[int, AlertView]], key: CardKey) -> AlertCard:
+    number, first = members[0]
+    if len(members) == 1:
+        return AlertCard.single(first, number)
+    alerts = [alert for _, alert in members]
+    examples = alerts if len(alerts) <= EXAMPLES else [*alerts[: EXAMPLES - 1], alerts[-1]]
+    return AlertCard(
+        alert=first,
+        number=number,
+        first_seen=min(alert.first_seen for alert in alerts),
+        last_seen=max(alert.last_seen for alert in alerts),
+        hosts=tuple(sorted({host for alert in alerts for host in alert.hosts})),
+        event_count=sum(alert.event_count for alert in alerts),
+        alert_count=len(alerts),
+        examples=tuple(examples),
+        key=key,
+    )
 
 
 def summarize(event: Event) -> str:

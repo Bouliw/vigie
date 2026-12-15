@@ -42,6 +42,10 @@
       "one": "{n} detection rule",
       "other": "{n} detection rules"
     },
+    "count.cards": {
+      "one": "{n} card",
+      "other": "{n} cards"
+    },
     "duration.year": {
       "one": "about {n} year",
       "other": "about {n} years"
@@ -160,6 +164,22 @@
     "alerts.intro_b": ", most severe first. Open one to see why it fired, the",
     "alerts.intro_c": "behind it and the",
     "alerts.intro_d": "to rule out.",
+    "grouped.lead_some": {
+      "one": "This page shows {shown} of the {total} alerts, in {cards}; the other {n} is in the JSON report.",
+      "other": "This page shows {shown} of the {total} alerts, in {cards}; the other {n} are in the JSON report."
+    },
+    "grouped.lead_all": "This page shows the {total} alerts in {cards}.",
+    "grouped.how": {
+      "one": "When a rule raised more than {n} alert, its alerts are grouped into one card per key: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). A grouped card gives the number of alerts, their time range and events, and the evidence of the first ones and the last one. At most {n} card is shown per rule, the one with the most alerts.",
+      "other": "When a rule raised more than {n} alerts, its alerts are grouped into one card per key: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). A grouped card gives the number of alerts, their time range and events, and the evidence of the first ones and the last one. At most {n} cards are shown per rule, those with the most alerts."
+    },
+    "grouped.every_html": "To see every alert: the JSON report lists them all (<code>vigie analyze LOGS --format html,json</code>), and <code>vigie analyze LOGS --all-alerts</code> gives each one its own card on this page, which can then get very large.",
+    "grouped.rule": "Rule",
+    "grouped.alerts": "Alerts",
+    "grouped.cards_shown": "Cards shown",
+    "grouped.in_cards": "Alerts in them",
+    "grouped.not_here": "Not on this page",
+    "grouped.of": "{shown} of {total}",
     "toolbar.label": "Filter alerts",
     "toolbar.search_placeholder": "Search rules, techniques, hosts, evidence",
     "toolbar.search": "Search alerts",
@@ -173,6 +193,11 @@
       "other": "Showing {n} of {total} alerts"
     },
     "toolbar.showing_one": "Showing {n} of {total} alert",
+    "toolbar.showing_cards": {
+      "one": "Showing {n} of {total} cards",
+      "other": "Showing {n} of {total} cards"
+    },
+    "toolbar.showing_cards_one": "Showing {n} of {total} card",
     "toolbar.remove_filter": "Remove this filter",
     "toolbar.clear": "Clear filters",
     "facet.tactic": "Tactic: {name}",
@@ -183,12 +208,26 @@
       "other": "Hosts"
     },
     "card.events": "Events",
+    "card.n_alerts": {
+      "one": "{n} alert",
+      "other": "{n} alerts"
+    },
+    "card.events_in": {
+      "one": "{events} in {n} alert",
+      "other": "{events} in {n} alerts"
+    },
     "card.techniques": "Techniques",
     "card.why": "Why this fired",
     "card.looks_for": "What the rule looks for",
     "card.when": "When",
     "card.when_range": "{first} to {last}",
     "card.grouped_by": "Grouped by",
+    "card.alerts": "Alerts",
+    "card.rule_alerts": {
+      "one": "{n} alert of this rule",
+      "other": "{n} alerts of this rule"
+    },
+    "card.sharing": "with",
     "card.techniques_mean": {
       "one": "What the technique means",
       "other": "What the techniques mean"
@@ -199,9 +238,18 @@
       "one": "Evidence: {n} event",
       "other": "Evidence: {n} events"
     },
+    "card.evidence_alerts": {
+      "one": "Evidence: {shown} of {n} alert",
+      "other": "Evidence: {shown} of {n} alerts"
+    },
+    "card.example": "Alert {i} of {n}:",
     "card.not_shown": {
       "one": "{n} event between the first {first} and the last one is not shown.",
       "other": "{n} events between the first {first} and the last one are not shown."
+    },
+    "card.others_json": {
+      "one": "The other {n} alert of this card is in the JSON report.",
+      "other": "The other {n} alerts of this card are in the JSON report."
     },
     "card.false_positives": "False positives to rule out",
     "card.rule": "Rule",
@@ -407,6 +455,10 @@
       "one": "{n} règle de détection",
       "other": "{n} règles de détection"
     },
+    "count.cards": {
+      "one": "{n} fiche",
+      "other": "{n} fiches"
+    },
     "duration.year": {
       "one": "environ {n} an",
       "other": "environ {n} ans"
@@ -525,6 +577,22 @@
     "alerts.intro_b": ", les plus graves d'abord. Ouvrez-en une pour voir pourquoi elle s'est déclenchée, les",
     "alerts.intro_c": "qui l'étayent et les",
     "alerts.intro_d": "à écarter.",
+    "grouped.lead_some": {
+      "one": "Cette page présente {shown} des {total} alertes, réparties sur {cards} ; l'alerte restante figure dans le rapport JSON.",
+      "other": "Cette page présente {shown} des {total} alertes, réparties sur {cards} ; les {n} autres figurent dans le rapport JSON."
+    },
+    "grouped.lead_all": "Cette page présente les {total} alertes, réparties sur {cards}.",
+    "grouped.how": {
+      "one": "Quand une règle a levé plus de {n} alerte, ses alertes sont regroupées en une fiche par clé : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Une fiche regroupée donne le nombre d'alertes, leur période et leurs événements, ainsi que les preuves des premières et de la dernière. Au plus {n} fiche est affichée par règle : celle qui compte le plus d'alertes.",
+      "other": "Quand une règle a levé plus de {n} alertes, ses alertes sont regroupées en une fiche par clé : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Une fiche regroupée donne le nombre d'alertes, leur période et leurs événements, ainsi que les preuves des premières et de la dernière. Au plus {n} fiches sont affichées par règle : celles qui comptent le plus d'alertes."
+    },
+    "grouped.every_html": "Pour voir toutes les alertes : le rapport JSON les liste toutes (<code>vigie analyze LOGS --format html,json</code>), et <code>vigie analyze LOGS --all-alerts</code> donne à chacune sa propre fiche sur cette page, qui peut alors devenir très lourde.",
+    "grouped.rule": "Règle",
+    "grouped.alerts": "Alertes",
+    "grouped.cards_shown": "Fiches affichées",
+    "grouped.in_cards": "Alertes qu'elles regroupent",
+    "grouped.not_here": "Absentes de cette page",
+    "grouped.of": "{shown} sur {total}",
     "toolbar.label": "Filtrer les alertes",
     "toolbar.search_placeholder": "Rechercher des règles, techniques, hôtes, preuves",
     "toolbar.search": "Rechercher dans les alertes",
@@ -538,6 +606,11 @@
       "other": "{n} alertes affichées sur {total}"
     },
     "toolbar.showing_one": "{n} alerte affichée sur {total}",
+    "toolbar.showing_cards": {
+      "one": "{n} fiche affichée sur {total}",
+      "other": "{n} fiches affichées sur {total}"
+    },
+    "toolbar.showing_cards_one": "{n} fiche affichée sur {total}",
     "toolbar.remove_filter": "Retirer ce filtre",
     "toolbar.clear": "Effacer les filtres",
     "facet.tactic": "Tactique : {name}",
@@ -548,12 +621,26 @@
       "other": "Hôtes"
     },
     "card.events": "Événements",
+    "card.n_alerts": {
+      "one": "{n} alerte",
+      "other": "{n} alertes"
+    },
+    "card.events_in": {
+      "one": "{events} dans {n} alerte",
+      "other": "{events} dans {n} alertes"
+    },
     "card.techniques": "Techniques",
     "card.why": "Comprendre l'alerte",
     "card.looks_for": "Ce que la règle recherche",
     "card.when": "Quand",
     "card.when_range": "du {first} au {last}",
     "card.grouped_by": "Regroupées par",
+    "card.alerts": "Alertes",
+    "card.rule_alerts": {
+      "one": "{n} alerte de cette règle",
+      "other": "{n} alertes de cette règle"
+    },
+    "card.sharing": "avec",
     "card.techniques_mean": {
       "one": "Ce que signifie la technique",
       "other": "Ce que signifient les techniques"
@@ -564,9 +651,18 @@
       "one": "Preuves : {n} événement",
       "other": "Preuves : {n} événements"
     },
+    "card.evidence_alerts": {
+      "one": "Preuves : {shown} alerte sur {n}",
+      "other": "Preuves : {shown} des {n} alertes"
+    },
+    "card.example": "Alerte {i} sur {n} :",
     "card.not_shown": {
       "one": "{n} événement entre les {first} premiers et le dernier n'est pas affiché.",
       "other": "{n} événements entre les {first} premiers et le dernier ne sont pas affichés."
+    },
+    "card.others_json": {
+      "one": "L'autre alerte de cette fiche figure dans le rapport JSON.",
+      "other": "Les {n} autres alertes de cette fiche figurent dans le rapport JSON."
     },
     "card.false_positives": "Faux positifs à écarter",
     "card.rule": "Règle",

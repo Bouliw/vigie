@@ -101,6 +101,16 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% endif %}
 ## Alerts
 
+{% if r.grouped_rules %}
+{% if r.omitted_alerts %}This file shows {{ r.alert_count - r.omitted_alerts }} of the {{ r.alert_count }} alerts, in {{ r.cards | length }} card{{ "s" if r.cards | length != 1 }}; the other {{ r.omitted_alerts }} are in the JSON report.{% else %}This file shows the {{ r.alert_count }} alerts in {{ r.cards | length }} card{{ "s" if r.cards | length != 1 }}.{% endif %} When a rule raised more than {{ r.cards_per_rule }} alerts, its alerts are grouped into one card per key: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). A grouped card gives the number of alerts, their time range and events, and the evidence of the first ones and the last one. At most {{ r.cards_per_rule }} cards are shown per rule, those with the most alerts. To see every alert: the JSON report lists them all (`vigie analyze LOGS --format md,json`), and `vigie analyze LOGS --all-alerts` gives each one its own card here. Card numbers are the numbers of their first alert in the JSON report.
+
+| Rule | Alerts | Cards shown | Alerts in them | Not in this file |
+|---|---|---|---|---|
+{% for g in r.grouped_rules %}
+| {{ g.rule.title | md }} ({{ g.rule.level }}) | {{ g.alert_count }} | {{ g.card_count }} of {{ g.group_count }} | {{ g.shown_alerts }} | {{ g.omitted_alerts }} |
+{% endfor %}
+
+{% endif %}
 {% if r.alerts %}
 | Severity | Rule | Alerts | First seen | Last seen |
 |---|---|---|---|---|
@@ -108,8 +118,9 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 | {{ s.rule.level }} | {{ s.rule.title | md }} | {{ s.alert_count }} | {{ s.first_seen | ts }} | {{ s.last_seen | ts }} |
 {% endfor %}
 
-{% for a in r.alerts %}
-### {{ loop.index }}. {{ a.rule.title | md }} ({{ a.rule.level }})
+{% for a in r.cards %}
+### {{ a.number }}. {{ a.rule.title | md }} ({{ a.rule.level }}){% if a.grouped %}, {{ a.alert_count }} alerts{% endif %}
+
 
 - **When:** {{ a.first_seen | ts }}{% if a.last_seen != a.first_seen %} to {{ a.last_seen | ts }}{% endif %}
 
@@ -117,6 +128,9 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% if a.group %}
 - **Grouped by:** {% for key, value in a.group.items() %}{{ key | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% endfor %}
 
+{% endif %}
+{% if a.grouped %}
+- **Alerts:** {{ a.alert_count }} alerts of this rule{% for name, value in a.key %}{{ " with" if loop.first else "," }} {{ name | md }} = {{ value | md }}{% endfor %}, {{ a.event_count }} events
 {% endif %}
 {% if a.attack.tactics or not a.atlas.tactics %}
 - **ATT&CK:** {% for t in a.attack.techniques %}[{{ t.id }}]({{ t.url }}) {{ t.display_name | md }}{% if not loop.last %}; {% endif %}{% endfor %}{% if a.attack.tactics %} ({{ a.attack.tactics | map(attribute="name") | join(", ") }}){% endif %}
@@ -138,6 +152,25 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 - **Possible false positives:** {{ a.rule.falsepositives | map("md") | join("; ") }}
 {% endif %}
 
+{% if a.grouped %}
+{% for x in a.examples %}
+Alert {{ a.alert_count if loop.last else loop.index }} of {{ a.alert_count }}: {{ x.first_seen | ts }}{% if x.last_seen != x.first_seen %} to {{ x.last_seen | ts }}{% endif %}, {{ x.event_count }} event(s){% if x.hosts %}, {{ x.hosts | join(", ") | md }}{% endif %}.
+
+| Time | Host | Origin | Event |
+|---|---|---|---|
+{% for e in x.evidence %}
+| {{ e.timestamp | ts }} | {{ (e.host or "-") | md }} | {{ e.origin | md }} | {{ e.summary | md }} |
+{% endfor %}
+{% if x.event_count > x.evidence | length %}
+
+{{ x.event_count - x.evidence | length }} event(s) between the first {{ x.evidence | length - 1 }} and the last one are not shown.
+{% endif %}
+
+{% endfor %}
+{% if a.alert_count > a.examples | length %}
+The other {{ a.alert_count - a.examples | length }} alerts of this card are in the JSON report.
+{% endif %}
+{% else %}
 | Time | Host | Origin | Event |
 |---|---|---|---|
 {% for e in a.evidence %}
@@ -146,6 +179,7 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% if a.event_count > a.evidence | length %}
 
 {{ a.event_count - a.evidence | length }} event(s) between the first {{ a.evidence | length - 1 }} and the last one are not shown.
+{% endif %}
 {% endif %}
 
 {% endfor %}

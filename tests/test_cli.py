@@ -433,3 +433,31 @@ def test_no_command_prints_help_with_examples(capsys):
     assert main([]) == 2
     printed = capsys.readouterr().out
     assert "vigie demo" in printed and "vigie analyze ./logs --open" in printed
+
+
+def test_all_alerts(tmp_path, capsys):
+    """A SYNTHETIC auth.log: 300 failed logins from one address make 30 brute force alerts."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "auth.log").write_text(
+        "".join(
+            f"Mar 10 09:{i // 60:02d}:{i % 60:02d} web01 sshd[1]: Failed password for root "
+            f"from 203.0.113.66 port {4000 + i} ssh2\n"
+            for i in range(300)
+        ),
+        encoding="utf-8",
+    )
+    grouped, every = tmp_path / "grouped", tmp_path / "every"
+    argv = ["analyze", str(logs), "--year", "2024", "--format", "html,md,json", "-o"]
+    assert main([*argv, str(grouped)]) == 0
+    assert "Cards: 30 alerts grouped into 1 card in HTML and Markdown, 0 of them in JSON only" in (
+        capsys.readouterr().out
+    )
+    assert main([*argv, str(every), "--all-alerts"]) == 0
+    assert "Cards:" not in capsys.readouterr().out
+    html = (grouped / "report.html").read_text(encoding="utf-8")
+    assert html.count('<article class="card ') == 1 and 'data-alerts="30"' in html
+    assert (every / "report.html").read_text(encoding="utf-8").count('<article class="card ') == 30
+    for folder in (grouped, every):
+        data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        assert data["alert_count"] == len(data["alerts"]) == 30

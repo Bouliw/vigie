@@ -159,6 +159,20 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 
 <section class="section" id="alerts" aria-labelledby="alerts-h">
   <div class="section-head"><h2 id="alerts-h">{{ t("report.alerts.title") }}</h2>{% if r.alerts %}<p>{{ t("report.alerts.intro_a") }} {{ term("severity") }}{{ t("report.alerts.intro_b") }} {{ term("evidence") }} {{ t("report.alerts.intro_c") }} {{ term("false_positive", "report.word.false_positives") }} {{ t("report.alerts.intro_d") }}</p>{% endif %}</div>
+  {% if r.grouped_rules %}
+  <div class="grouped" id="grouped">
+    <p><strong>{% if r.omitted_alerts %}{{ tr("report.grouped.lead_some", shown=r.alert_count - r.omitted_alerts, total=r.alert_count, cards=["report.count.cards", {"n": r.cards | length}], n=r.omitted_alerts) }}{% else %}{{ tr("report.grouped.lead_all", total=r.alert_count, cards=["report.count.cards", {"n": r.cards | length}]) }}{% endif %}</strong>
+{{ t("report.grouped.how", n=r.cards_per_rule) }}</p>
+    <p>{{ t("report.grouped.every_html") }}</p>
+    <div class="scroll"><table>
+    <thead><tr><th>{{ t("report.grouped.rule") }}</th><th>{{ t("report.grouped.alerts") }}</th><th>{{ t("report.grouped.cards_shown") }}</th><th>{{ t("report.grouped.in_cards") }}</th><th>{{ t("report.grouped.not_here") }}</th></tr></thead>
+    <tbody>
+    {% for g in r.grouped_rules %}
+    <tr class="sev-{{ g.rule.level }}"><td><span class="badge">{{ lvl(g.rule.level) }}</span> {{ rule_title(g.rule) }}</td><td class="num">{{ number(g.alert_count) }}</td><td class="num">{{ t("report.grouped.of", shown=g.card_count, total=g.group_count) }}</td><td class="num">{{ number(g.shown_alerts) }}</td><td class="num">{{ number(g.omitted_alerts) }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  </div>
+  {% endif %}
   {% if r.alerts %}
   <div class="toolbar js-only" id="toolbar" role="group" {{ ta(aria_label="report.toolbar.label") }}>
     <div class="toolbar-row">
@@ -182,24 +196,28 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       <button type="button" class="btn" id="expand-all" aria-pressed="false">{{ tx("report.toolbar.expand") }}</button>
     </div>
     <div class="results">
-      <output id="count" role="status" aria-live="polite">{{ tx("report.toolbar.showing_one" if r.alert_count == 1 else "report.toolbar.showing", n=r.alert_count, total=r.alert_count) }}</output>
+      <output id="count" role="status" aria-live="polite"{% if r.grouped_rules %} data-noun="cards"{% endif %}>{% set shown = r.cards | length %}{% if r.grouped_rules %}{{ tx("report.toolbar.showing_cards_one" if shown == 1 else "report.toolbar.showing_cards", n=shown, total=shown) }}{% else %}{{ tx("report.toolbar.showing_one" if shown == 1 else "report.toolbar.showing", n=shown, total=shown) }}{% endif %}</output>
       <span id="facet" class="facet" hidden><span></span><button type="button" {{ ta(aria_label="report.toolbar.remove_filter") }}><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7"/></svg></button></span>
       <button type="button" class="linkish" id="clear" hidden>{{ t("report.toolbar.clear") }}</button>
     </div>
   </div>
   {% endif %}
   <div class="cards" id="alert-list">
-  {% for a in r.alerts %}
+  {% for a in r.cards %}
   {% set card = view.cards[loop.index0] %}
   {% set n_techniques = (a.attack.techniques | length) + (a.atlas.techniques | length) %}
-  <article class="card sev-{{ a.rule.level }}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}" aria-labelledby="{{ card.anchor }}-t">
+  <article class="card sev-{{ a.rule.level }}{% if a.grouped %} grouped-card{% endif %}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}"{% if a.grouped %} data-alerts="{{ a.alert_count }}"{% endif %} aria-labelledby="{{ card.anchor }}-t">
     <div class="card-head">
       <div>
-        <div class="card-line"><span class="badge">{{ lvl(a.rule.level) }}</span> <h3 class="card-title" id="{{ card.anchor }}-t">{{ rule_title(a.rule) }}</h3></div>
+        <div class="card-line"><span class="badge">{{ lvl(a.rule.level) }}</span> <h3 class="card-title" id="{{ card.anchor }}-t">{{ rule_title(a.rule) }}</h3>{% if a.grouped %} <span class="alerts-pill">{{ t("report.card.n_alerts", n=a.alert_count) }}</span>{% endif %}</div>
         <dl class="card-meta">
           <div><dt>{{ t("report.card.first_seen") }}</dt> <dd>{{ a.first_seen | ts }}</dd></div>
           {% if a.hosts %}<div><dt>{{ t("report.card.hosts", n=a.hosts | length) }}</dt> <dd>{{ a.hosts | join(", ") }}</dd></div>{% endif %}
+          {% if a.grouped %}
+          <div><dt>{{ t("report.card.events") }}</dt> <dd>{{ tr("report.card.events_in", events=["report.count.events", {"n": a.event_count}], n=a.alert_count) }}</dd></div>
+          {% else %}
           <div><dt>{{ t("report.card.events") }}</dt> <dd>{{ t("report.count.events", n=a.event_count) }}</dd></div>
+          {% endif %}
         </dl>
         {% if a.attack.techniques or a.atlas.techniques %}
         <ul class="chips" {{ ta(aria_label="report.card.techniques") }}>
@@ -219,6 +237,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
             <dt>{{ t("report.card.when") }}</dt><dd>{% if a.last_seen != a.first_seen %}{{ t("report.card.when_range", first=a.first_seen | ts, last=a.last_seen | ts) }}{% else %}{{ a.first_seen | ts }}{% endif %}</dd>
             <dt>{{ t("report.card.hosts", n=2) }}</dt><dd>{{ a.hosts | join(", ") if a.hosts else "-" }}</dd>
             {% if a.group %}<dt>{{ t("report.card.grouped_by") }}</dt><dd>{% for key, value in a.group.items() %}<code>{{ key }} = {{ value }}</code> {% endfor %}</dd>{% endif %}
+            {% if a.grouped %}<dt>{{ t("report.card.alerts") }}</dt><dd>{{ t("report.card.rule_alerts", n=a.alert_count) }}{% for name, value in a.key %}{% if loop.first %} {{ t("report.card.sharing") }}{% else %},{% endif %} <code>{{ name }} = {{ value }}</code>{% endfor %}, {{ t("report.count.events", n=a.event_count) }}</dd>{% endif %}
           </dl>
         </div>
         <div class="c-tech">
@@ -241,6 +260,22 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
           {% endif %}
         </div>
         <div class="c-evid">
+          {% if a.grouped %}
+          <div class="ev-head"><h4>{{ t("report.card.evidence_alerts", shown=a.examples | length, n=a.alert_count) }}</h4><button type="button" class="btn btn-quiet copy-all js-only" data-copy-table>{{ copy_icons() }}{{ t("report.copy.all") }}</button></div>
+          {% for x in a.examples %}
+          <p class="ex-head">{{ t("report.card.example", i=a.alert_count if loop.last else loop.index, n=a.alert_count) }} {% if x.last_seen != x.first_seen %}{{ t("report.card.when_range", first=x.first_seen | ts, last=x.last_seen | ts) }}{% else %}{{ x.first_seen | ts }}{% endif %}, {{ t("report.count.events", n=x.event_count) }}{% if x.hosts %}, {{ x.hosts | join(", ") }}{% endif %}</p>
+          <ol class="events">
+            {% for e in x.evidence %}
+            <li class="ev">
+              <div class="ev-meta"><span><span class="visually-hidden">{{ t("report.ev.time") }} </span>{{ e.timestamp | ts }}</span> <span><span class="k">{{ t("report.ev.host") }}</span> {{ e.host or "-" }}</span> <span><span class="k">{{ t("report.ev.source") }}</span> {{ e.source }}{% if e.event_id is not none %} {{ e.event_id }}{% endif %}</span> <span><span class="k">{{ t("report.ev.origin") }}</span> {{ e.origin }}</span></div>
+              <div class="ev-text">{{ e.summary }}</div>
+            </li>
+            {% endfor %}
+          </ol>
+          {% if x.event_count > x.evidence | length %}<p class="note">{{ t("report.card.not_shown", n=x.event_count - x.evidence | length, first=x.evidence | length - 1) }}</p>{% endif %}
+          {% endfor %}
+          {% if a.alert_count > a.examples | length %}<p class="note">{{ t("report.card.others_json", n=a.alert_count - a.examples | length) }}</p>{% endif %}
+          {% else %}
           <div class="ev-head"><h4>{{ t("report.card.evidence", n=a.event_count) }}</h4><button type="button" class="btn btn-quiet copy-all js-only" data-copy-table>{{ copy_icons() }}{{ t("report.copy.all") }}</button></div>
           <ol class="events">
             {% for e in a.evidence %}
@@ -251,6 +286,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
             {% endfor %}
           </ol>
           {% if a.event_count > a.evidence | length %}<p class="note">{{ t("report.card.not_shown", n=a.event_count - a.evidence | length, first=a.evidence | length - 1) }}</p>{% endif %}
+          {% endif %}
         </div>
         {% if a.atlas.techniques %}
         <div class="c-ask js-only" data-ask hidden>

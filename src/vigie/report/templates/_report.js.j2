@@ -336,7 +336,11 @@
   function syncCount(shown) {
     if (!countEl) { return; }
     if (shown === undefined) { shown = visible().length; }
-    countEl.textContent = T(cards.length === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing", { n: shown, total: cards.length });
+    // A report that grouped the alerts of busy rules counts cards, not alerts.
+    var key = countEl.getAttribute("data-noun") === "cards"
+      ? (cards.length === 1 ? "report.toolbar.showing_cards_one" : "report.toolbar.showing_cards")
+      : (cards.length === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing");
+    countEl.textContent = T(key, { n: shown, total: cards.length });
   }
   // The label of the filter set from a chip, a tactic or a rule, in the page's language.
   function facetLabel(facet) {
@@ -611,8 +615,8 @@
       return { text: btn.getAttribute("data-copy"), node: btn.previousElementSibling || btn.parentNode };
     }
     if (btn.hasAttribute("data-copy-table")) {
-      var events = btn.closest(".c-evid").querySelector(".events");
-      return { text: $$(".ev", events).map(eventText).join("\n\n"), node: events };
+      var box = btn.closest(".c-evid");  // a grouped card has one list per example alert
+      return { text: $$(".ev", box).map(eventText).join("\n\n"), node: box.querySelector(".events") };
     }
     var ev = btn.closest(".ev");
     return { text: eventText(ev), node: $(".ev-text", ev) };

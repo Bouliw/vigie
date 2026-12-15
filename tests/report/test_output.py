@@ -21,10 +21,14 @@ from vigie.report.render import (
 from .conftest import FIXTURES, GENERATED_AT
 
 
-@pytest.mark.parametrize("limit", [5000, 7])
-def test_writers_match_the_renderers(brute_forces, limit):
+@pytest.mark.parametrize(("limit", "cards"), [(5000, 25), (7, 2), (7, None)])
+def test_writers_match_the_renderers(brute_forces, limit, cards):
     report = build_report(
-        brute_forces, generated_at=GENERATED_AT, full_timeline=True, timeline_limit=limit
+        brute_forces,
+        generated_at=GENERATED_AT,
+        full_timeline=True,
+        timeline_limit=limit,
+        cards_per_rule=cards,
     )
     for render, write in (
         (render_html, write_html),
