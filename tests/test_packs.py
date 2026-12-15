@@ -328,7 +328,7 @@ def test_only_the_scripts_of_the_page_may_run():
     sources = re.search(r"script-src ([^;]+)", policy).group(1).split()
     assert sources == script_hashes(html)
     assert "'unsafe-inline'" not in re.search(r"script-src [^;]+", policy).group(0)
-    assert len(sources) == html.count("<script>")
+    assert len(sources) == len(re.findall(r"<script(?![^>]*type=)[^>]*>", html)) == 3
 
 
 def test_the_web_build_writes_a_closed_static_site(tmp_path):
@@ -349,7 +349,7 @@ def test_the_web_build_writes_a_closed_static_site(tmp_path):
     assert data["profile"]["sector"] == "financial"
     assert all(c["maturity"] is None for c in data["controls"])
     # The page asks for nothing on the network.
-    script = "".join(re.findall(r"<script>(.*?)</script>", html, re.S))
+    script = "".join(re.findall(r"<script(?![^>]*type=)[^>]*>(.*?)</script>", html, re.S))
     assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(", script)
 
 

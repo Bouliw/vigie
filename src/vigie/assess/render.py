@@ -296,7 +296,8 @@ def render_html(
 
 
 CSP_MARK = "vigie-script-hashes"
-_SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
+# Scripts that run: every <script> but the JSON data block (which has a type).
+_SCRIPT = re.compile(r"<script(?![^>]*\btype=)[^>]*>(.*?)</script>", re.S)
 
 
 def script_hashes(html: str) -> list[str]:
