@@ -28,10 +28,12 @@ classifiers = [
 vigie = "vigie.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
+dev = ["jsonschema>=4.26.0", "pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
 # Only for the anthropic provider of `vigie atlas explain --ask`.
 # 0.120.0 is the first release with the "default" server-side fallback.
 agent = ["anthropic>=2.14.0"]
+# Only for `vigie mcp`, the MCP server for AI agents (the 2.x SDK, protocol 2026-07-28).
+mcp = ["mcp>=2.3,<3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -44,6 +46,7 @@ where = ["src"]
 "vigie.icons" = ["*.svg", "*.png", "*.ico", "*.icns"]
 "vigie.ui" = ["templates/*.j2"]
 "vigie.report" = ["templates/*.j2"]
+"vigie.schemas" = ["*.schema.json"]
 "vigie.rules" = ["*.md", "ai/*.yml", "linux/*.yml", "macos/*.yml", "windows/*.yml"]
 
 [tool.pytest.ini_options]

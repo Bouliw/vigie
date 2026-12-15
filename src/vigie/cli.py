@@ -39,6 +39,7 @@ from vigie.assess.suggest import (
     map_questionnaire,
     merge_keywords,
     normalized_keywords,
+    proposals,
     raw_keywords,
 )
 from vigie.atlas import agent, default_atlas_data
@@ -96,6 +97,7 @@ examples:
   vigie rules                         list the detection rules
   vigie atlas explain AML.T0051       what MITRE ATLAS says about a technique
   vigie atlas explain 1 --ask "How do I fix it?"   ask a local model about an alert
+  vigie mcp --allow-dir ./audits      serve the assessment tools to an AI agent (MCP)
   vigie shortcut --remove             remove the desktop icon of the app
 """
 
@@ -106,7 +108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return EXIT_USAGE
-    if args.command != "shortcut":
+    if args.command not in ("shortcut", "mcp"):  # an MCP client starts mcp: no icon
         _first_run()
     try:
         return args.handler(args)
@@ -551,6 +553,41 @@ def _parser() -> argparse.ArgumentParser:
         help="who answers --ask (default: auto, or VIGIE_AGENT_PROVIDER)",
     )
     explain.set_defaults(handler=_explain)
+
+    server = commands.add_parser(
+        "mcp",
+        help="serve the assessment tools to an AI agent (Model Context Protocol, stdio)",
+        description="Run an MCP server on stdin and stdout, for an MCP client to start: an AI "
+        "agent can then assess a maturity questionnaire (assess), explain a MITRE ATT&CK or "
+        "ATLAS technique, mitigation or tactic in the context of an assessment (explain), "
+        "propose MITRE mitigations for control wordings (map_controls), get the generic "
+        "questionnaire (questionnaire_template) and list the sectors and groups of threat "
+        "profiles (threat_profiles). The JSON Schemas of Vigie's JSON outputs are resources "
+        "(vigie://schemas/assessment-1, vigie://schemas/report-1). Offline: no network, no "
+        "file written, and no file read outside the folders given with --allow-dir. Needs "
+        'the MCP SDK: pip install "vigie[mcp]".',
+        epilog='MCP client configuration: {"mcpServers": {"vigie": {"command": "vigie", '
+        '"args": ["mcp", "--allow-dir", "/path/to/questionnaires"]}}}. The agent\'s arguments '
+        "are treated as untrusted data: sizes are capped and errors never quote a file.",
+    )
+    server.add_argument(
+        "--allow-dir",
+        action="append",
+        type=Path,
+        metavar="DIR",
+        help="folder whose questionnaires (.csv, .xlsx, .json, up to 20 MB) the tools may "
+        "read, subfolders included; repeatable. Without it, controls are given inline and "
+        "no file is read",
+    )
+    server.add_argument(
+        "--mappings",
+        action="append",
+        type=Path,
+        metavar="CSV",
+        help="a library of validated mappings: the tools take them before mapping from words",
+    )
+    _pack_argument(server)
+    server.set_defaults(handler=_mcp)
     return parser
 
 
@@ -589,6 +626,53 @@ def _plain_argument(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="plain text output, without colors or animation (as when piped; NO_COLOR too)",
     )
+
+
+MCP_HINT = 'vigie: vigie mcp needs the MCP SDK 2.x: pip install "vigie[mcp]"'
+
+
+def _mcp(args: argparse.Namespace) -> int:
+    try:
+        import mcp.server  # noqa: F401  (the optional extra)
+    except ImportError:
+        print(MCP_HINT, file=sys.stderr)
+        return EXIT_USAGE
+    if not _mcp_sdk_supported():
+        print(MCP_HINT, file=sys.stderr)
+        return EXIT_USAGE
+    folders = args.allow_dir or []
+    for folder in folders:
+        if not folder.is_dir():
+            raise UsageError(f"--allow-dir: {folder} is not a folder")
+    from vigie.mcp_server import serve
+
+    pack = _pack(args)
+    library = MappingLibrary()
+    if pack is not None:
+        library = library.merged(pack.library)
+    if args.mappings:
+        try:
+            library = library.merged(load_libraries(args.mappings))
+        except LibraryError as exc:
+            raise UsageError(f"--mappings: {exc}") from exc
+    words = (
+        normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
+        if pack is not None and pack.keywords
+        else None
+    )
+    return serve(folders, library or None, words)
+
+
+def _mcp_sdk_supported() -> bool:
+    """Whether the installed MCP SDK is a 2.x from 2.3 (the 1.x API differs)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        found = version("mcp")
+    except PackageNotFoundError:  # bundled without its metadata: trust the import
+        return True
+    parts = [int(part) for part in found.split(".")[:2] if part.isdigit()]
+    return len(parts) == 2 and parts[0] == 2 and parts[1] >= 3
 
 
 def _explain(args: argparse.Namespace) -> int:
@@ -1001,19 +1085,10 @@ def _assess(args: argparse.Namespace) -> int:
         questionnaire, mapped = map_questionnaire(questionnaire, known, library, words)
         if baseline is not None:
             baseline, _ = map_questionnaire(baseline, known, library, words)
+        suggested = proposals(mapped)
         for item in mapped:
             if item.validated is not None:
                 validated[item.control.id] = item.validated
-            if item.suggestions:
-                suggested[item.control.id] = [
-                    {
-                        "mitigation": s.mitigation,
-                        "score": s.score,
-                        "confidence": s.confidence,
-                        "terms": list(s.terms),
-                    }
-                    for s in item.suggestions
-                ]
     if args.demo:
         questionnaire.title = "Sample organization (demo)"
     if args.title:
