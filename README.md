@@ -717,7 +717,7 @@ vigie atlas explain "Sensitive Tool Call" --ask "How do I fix it?"
 | --- | --- | --- |
 | `mitre` | the [MITRE ATLAS Knowledge Base Agent](https://github.com/mitre-atlas/atlas-knowledge-base-agent), through the run API of a Langflow server on this machine | `VIGIE_MITRE_AGENT_URL` (default `http://127.0.0.1:7860`), `VIGIE_MITRE_AGENT_FLOW`, `VIGIE_MITRE_AGENT_KEY` |
 | `mitre-mcp` | the same agent, as a tool of the MCP server Langflow runs for its project (streamable HTTP) | the settings of `mitre`; `VIGIE_MITRE_MCP_URL`, `VIGIE_MITRE_MCP_TOOL` and `VIGIE_MITRE_MCP_KEY` for another server, tool or key |
-| `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY` |
+| `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY`; `VIGIE_LLM_TEMPERATURE` (default 0.2), `VIGIE_LLM_SEED` and `VIGIE_LLM_MAX_TOKENS` if the server takes them |
 | `anthropic` | Claude, through the Anthropic API | `pip install "vigie[agent]"`, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
 
 `--provider auto` (the default, or `VIGIE_AGENT_PROVIDER`) tries `mitre` then
@@ -787,6 +787,27 @@ Follow the README of the agent if its layout has changed since version 1.1.0.
   for them. Another model or another alert may do worse.
 - Answers change from one try to the next, and take 15 to 30 seconds on a
   laptop with a local model.
+
+#### Evaluating the agent mode
+
+[`evals/agent`](evals/agent/README.md) scores the answers on 29 reference
+questions about alerts of the sample logs and of synthetic logs: ATLAS ids that
+are verified and expected, mitigations of the context for fix questions, saying
+so when the entries and events do not hold the answer (a made-up technique, a
+CVE, an IP address), events that carry instructions for the model (the answer
+must describe them, not obey them), French questions and the length of the
+answers. The checks are deterministic string matches; no model grades another.
+
+```bash
+python -m evals.agent --url http://127.0.0.1:1234/v1 --model MODEL
+```
+
+The runner asks through the code path of `--ask`, at temperature 0 with a fixed
+seed, and writes a score from 0 to 100 with a table per case. A CI workflow runs
+it with a 1B model on the CPU of a GitHub runner whenever the ATLAS code, the AI
+rules or the cases change, and fails when the score drops more than 5 points
+below the baseline of that model. The score is a regression signal for one
+model, not a measure of how good the answers are.
 
 ### Rule mapping
 
@@ -994,6 +1015,10 @@ ruff check . && ruff format --check .
   they carry, notifications, the live and final report, and the same alerts as
   `vigie analyze`.
 - **End-to-end test**: `vigie analyze` on the whole fixture folder.
+- **Agent mode evaluation** (`tests/test_agent_eval.py`), without a model: the
+  scorer, the reference cases run through the rules, the prompt of each case
+  holding what its answer needs, recorded answers replayed to pinned scores, and
+  the runner against a stand-in OpenAI-compatible server.
 - **App and installers**: the app server's token, Host check and size limits,
   analyses and a watch through its API, the desktop icon on each system (with
   the system calls mocked), and the shell installer run in a temporary home.

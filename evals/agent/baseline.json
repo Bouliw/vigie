@@ -1,0 +1,5 @@
+{
+  "format": 1,
+  "about": "Overall score of the agent evaluation per model, with the digest of the model build and the hash of the cases file it was made with. See evals/agent/README.md to update it.",
+  "models": {}
+}
