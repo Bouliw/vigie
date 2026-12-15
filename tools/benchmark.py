@@ -512,6 +512,33 @@ def measure(command: list[str], env: dict[str, str], timeout: float) -> dict[str
     }
 
 
+# This process must stay small: on Linux, a child's peak memory (ru_maxrss) counts the
+# peak of the process it was started from. Reports are read in pieces, never loaded.
+
+
+def alert_count(path: Path) -> int | None:
+    """The alert_count of a report.json: its last key."""
+    if not path.exists():
+        return None
+    with path.open("rb") as handle:
+        handle.seek(max(0, path.stat().st_size - 200))
+        match = re.search(rb'"alert_count": (\d+)', handle.read())
+    return int(match[1]) if match else None
+
+
+def count_in(path: Path, marker: bytes, chunk: int = 1 << 20) -> int | None:
+    """How many times ``marker`` occurs in a file, read a megabyte at a time."""
+    if not path.exists():
+        return None
+    count, tail = 0, b""
+    with path.open("rb") as handle:
+        while block := handle.read(chunk):
+            data = tail + block  # the tail is too short to hold a whole marker
+            count += data.count(marker)
+            tail = data[-(len(marker) - 1) :]
+    return count
+
+
 def size_mb(path: Path) -> float | None:
     return round(path.stat().st_size / 1e6, 2) if path.exists() else None
 
@@ -548,12 +575,8 @@ def run_analyze(
     }
     for fmt in ("html", "md", "json"):
         row[f"{fmt}_mb"] = size_mb(out / f"report.{fmt}")
-    if (out / "report.json").exists():
-        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-        row["alerts"] = report["alert_count"]
-    if (out / "report.html").exists():
-        html = (out / "report.html").read_text(encoding="utf-8")
-        row["cards"] = html.count('<article class="card')
+    row["alerts"] = alert_count(out / "report.json")
+    row["cards"] = count_in(out / "report.html", b'<article class="card')
     if result["exit"] != 0:
         row["error"] = result["stderr"][-500:]
     return row

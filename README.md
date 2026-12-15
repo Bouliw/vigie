@@ -1208,6 +1208,7 @@ tagged commit.
   and Defender, Linux auth.log, the macOS unified log and AI agent logs.
 - Everything runs in memory: fine for an investigation folder, not for months
   of logs from a whole company.
+  [docs/benchmark.md](docs/benchmark.md) gives times, memory and report sizes up to 1M lines.
 - Public data holds no slow or distributed Windows brute force, so the time
   windows of the Windows correlations are pinned by tests rather than proven on
   data.
