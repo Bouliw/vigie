@@ -61,7 +61,15 @@ from vigie.report.builder import Report, build_report
 from vigie.report.render import render_html, render_json, render_markdown
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
-from vigie.term import TEXT, AnalysisProgress, Console, Spinner, TopAlert, show_summary
+from vigie.term import (
+    TEXT,
+    AnalysisProgress,
+    Console,
+    Spinner,
+    TopAlert,
+    printable,
+    show_summary,
+)
 from vigie.timeutils import UTC
 from vigie.watch import (
     FOLLOWED_FORMATS,
@@ -167,9 +175,10 @@ class UsageError(Exception):
 
 def _error(message: str, hint: str | None) -> None:
     console = Console(sys.stderr, sys.stderr)  # colors only when stderr is a terminal
-    print(f"vigie: {console.style('error', TEXT['high'])}: {message}", file=sys.stderr)
+    # Messages can quote file names, questionnaire cells and rule files: printable() only.
+    print(f"vigie: {console.style('error', TEXT['high'])}: {printable(message)}", file=sys.stderr)
     if hint:
-        print(f"{console.dim('hint')}: {hint}", file=sys.stderr)
+        print(f"{console.dim('hint')}: {printable(hint)}", file=sys.stderr)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -662,7 +671,7 @@ def _explain(args: argparse.Namespace) -> int:
             description=alert.rule.description,
             events=tuple(event.summary for event in alert.evidence),
         )
-        print(f"Alert {number}: [{alert.rule.level}] {alert.rule.title}")
+        print(f"Alert {number}: [{alert.rule.level}] {printable(alert.rule.title)}")
         for line in facts.events:
             # Log content: no escape sequence, nor any hidden or reordering character.
             print(f"  {agent.neutralize(agent.clean(line))}")
@@ -1052,7 +1061,7 @@ def _assess(args: argparse.Namespace) -> int:
             references=not args.no_references,
         )
         for warning in baseline.warnings:
-            console.print(f"warning: baseline: {warning}", err=True)
+            console.print(f"warning: baseline: {printable(warning)}", err=True)
     if not args.map and not any(c.maps_to_something for c in questionnaire.controls):
         raise UsageError(
             "no control maps to a MITRE mitigation or technique",
@@ -1188,13 +1197,13 @@ def _link_questionnaire(
                 + "."
             )
             if applied.unmatched:
-                shown = ", ".join(sorted(set(applied.unmatched))[:8])
+                shown = printable(", ".join(sorted(set(applied.unmatched))[:8]))
                 console.print(
                     f"warning: --links: {len(applied.unmatched)} link(s) name no control: {shown}",
                     err=True,
                 )
             if applied.unknown:
-                shown = ", ".join(sorted(set(applied.unknown))[:8])
+                shown = printable(", ".join(sorted(set(applied.unknown))[:8]))
                 count = len(applied.unknown)
                 console.print(
                     f"warning: --links: {count} unknown MITRE id(s) or name(s): {shown}", err=True
@@ -1294,11 +1303,12 @@ def _mapping_summary(
 
 
 def _assessment_summary(console: Console, assessment: Assessment, with_logs: bool) -> None:
+    # The questionnaire comes from someone else: its texts go through printable().
     q = assessment.questionnaire
-    console.print(f"{q.title}: {q.answered} of {len(q.controls)} controls answered.")
+    console.print(f"{printable(q.title)}: {q.answered} of {len(q.controls)} controls answered.")
     if q.ratings:
         read = ", ".join(f"{word} = {level:g}" for word, level in q.ratings.items())
-        console.print(f"Ratings in words read as levels: {read}.")
+        console.print(f"Ratings in words read as levels: {printable(read)}.")
     if assessment.rule == "weakest":
         console.print("Rule: the weakest link (a technique is as hard as its weakest mitigation).")
     if is_ai_offense(assessment.knowledge):
@@ -1309,13 +1319,13 @@ def _assessment_summary(console: Console, assessment: Assessment, with_logs: boo
             f"({len(assessment.profile.groups)} ATT&CK group(s))."
         )
     for warning in q.warnings[:5]:
-        console.print(f"warning: {warning}", err=True)
+        console.print(f"warning: {printable(warning)}", err=True)
     if len(q.warnings) > 5:
         console.print(f"warning: and {len(q.warnings) - 5} more, listed on the page", err=True)
     if assessment.unknown_ids:
         console.print(
             "warning: unknown to the MITRE data shipped with Vigie: "
-            + ", ".join(assessment.unknown_ids[:10]),
+            + printable(", ".join(assessment.unknown_ids[:10])),
             err=True,
         )
     for result in assessment.frameworks:
@@ -1336,9 +1346,10 @@ def _assessment_summary(console: Console, assessment: Assessment, with_logs: boo
             f"{path}."
         )
     for number, priority in enumerate(assessment.priorities[:3], start=1):
+        control = printable(f"{priority.control.id} {priority.control.title}")
         console.print(
-            f"  {number}. raise {priority.control.id} {priority.control.title} to "
-            f"{priority.target:g}: {len(priority.relieved)} technique(s) no longer facilitated"
+            f"  {number}. raise {control} to {priority.target:g}: "
+            f"{len(priority.relieved)} technique(s) no longer facilitated"
         )
     if with_logs:
         seen = assessment.observed_open
@@ -1566,7 +1577,7 @@ def _list_rules(args: argparse.Namespace) -> int:
             for technique in framework.map_tags(rule.meta.tags).techniques
         )
         note = " (feeds a correlation)" if rule.meta.id in hidden else ""
-        print(f"{rule.meta.level:<13} {rule.meta.title}{note}  [{techniques}]")
+        print(f"{rule.meta.level:<13} {printable(rule.meta.title)}{note}  [{techniques}]")
     return 0
 
 
@@ -1577,7 +1588,7 @@ def _load_ruleset(paths: list[Path] | None, console: Console | None = None) -> R
             raise UsageError(f"no such rule file or directory: {path}")
     ruleset = load_rules(paths if paths else RULES_DIR)
     for error in ruleset.errors:
-        message = f"warning: rule rejected: {error}"
+        message = f"warning: rule rejected: {printable(error)}"
         if console:
             console.print(message, err=True)
         else:

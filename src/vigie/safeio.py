@@ -21,6 +21,9 @@ reads:
 
 On the way out, :func:`csv_text` writes CSV that a spreadsheet opens without
 running anything: a cell that starts like a formula gets a leading single quote.
+And :func:`visible` shows text from someone else as it is: control characters and
+invisible or reordering characters become visible marks, never terminal escape
+sequences or reversed text.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import codecs
 import csv
 import io
 import json
+import re
 import threading
 import zipfile
 import zlib
@@ -106,6 +110,40 @@ def csv_text(rows: Iterable[Iterable[object]]) -> str:
             cells.append(text)
         lines.append(",".join(cells) + "\n")
     return "".join(lines)
+
+
+# --- Text shown to people ---------------------------------------------------------------
+
+# Control characters, but for tab, line feed and carriage return: C0, DEL and C1. Written
+# to a terminal, ESC (\x1b) and CSI (\x9b) start escape sequences that move the cursor,
+# erase lines, retitle the window, make links or write the clipboard (OSC 52).
+_CONTROLS = "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+# Characters that do not show, or that reorder the text around them: the Arabic letter
+# mark, zero-width characters and the left-to-right and right-to-left marks, the
+# bidirectional embeddings, overrides and isolates, word joiners and invisible operators,
+# deprecated format characters, the byte order mark and Unicode tags ("ASCII smuggling").
+_HIDDEN = (
+    "\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\U000e0000-\U000e007f"
+)
+_NOT_SHOWN = re.compile(f"[{_CONTROLS}{_HIDDEN}]")
+_NOT_SHOWN_ON_ONE_LINE = re.compile(f"[\n\r{_CONTROLS}{_HIDDEN}]")
+
+
+def visible(value: object, *, one_line: bool = False) -> str:
+    """``value`` as text whose every character shows and none of which acts.
+
+    A control character becomes ``\\x1b``, an invisible or reordering one ``<U+202E>``:
+    the reader sees that something was there, and what, rather than a terminal running
+    it or a page reversing the text around it. With ``one_line``, line feeds and carriage
+    returns are shown too, so the text cannot pass for a line of its own.
+    """
+    pattern = _NOT_SHOWN_ON_ONE_LINE if one_line else _NOT_SHOWN
+    return pattern.sub(_mark, str(value))
+
+
+def _mark(match: re.Match[str]) -> str:
+    code = ord(match.group(0))
+    return f"\\x{code:02x}" if code < 0x100 else f"<U+{code:04X}>"
 
 
 # --- Text and tables from someone else -------------------------------------------------

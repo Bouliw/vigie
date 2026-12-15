@@ -5,6 +5,10 @@ Vigie prints the plain text it always printed, when the output is not a
 terminal (a pipe, a file, a test), when ``NO_COLOR`` is set, when ``TERM`` is
 ``dumb``, with ``--plain``, or on a Windows console where escape sequences
 cannot be turned on.
+
+Text from logs, questionnaires, rule files and file names goes through
+:func:`printable` on its way to the terminal: only Vigie's own escape sequences
+reach it, never one written by the party under investigation.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TextIO
+
+from vigie.safeio import visible
 
 ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 # Severity badges (background) and severity text, in the 16 basic colors every
@@ -120,6 +126,17 @@ def can_encode(stream: TextIO, sample: str) -> bool:
     return True
 
 
+def printable(text: object) -> str:
+    """Untrusted ``text`` made safe to print on one terminal line.
+
+    Control characters (ESC and CSI included, so no escape sequence), DEL, line breaks
+    and invisible or reordering characters (bidirectional overrides, zero-width
+    characters, Unicode tags) are shown as ``\\x1b`` or ``<U+202E>`` rather than acted
+    on: the analyst sees that something was there. Tabs are kept.
+    """
+    return visible(text, one_line=True)
+
+
 def width_of(text: str) -> int:
     """Columns ``text`` takes on screen: escape sequences take none, wide characters two."""
     text = _ANSI.sub("", text)
@@ -134,8 +151,8 @@ def width_of(text: str) -> int:
 
 
 def fit(text: str, width: int) -> str:
-    """Plain ``text`` cut to ``width`` columns, with an ellipsis when it was cut."""
-    text = " ".join(text.split())
+    """Plain ``text`` made printable and cut to ``width`` columns, with an ellipsis when cut."""
+    text = printable(" ".join(text.split()))
     if width_of(text) <= width:
         return text
     out, used = [], 0
@@ -284,7 +301,9 @@ class AnalysisProgress:
     def __call__(self, stage: str, **details: Any) -> None:
         self.stage = stage
         if stage == "file":
-            self.path, self.index, self.total = details["path"], details["index"], details["total"]
+            # A file name can hold any character but / and NUL: ESC included.
+            self.path = printable(details["path"])
+            self.index, self.total = details["index"], details["total"]
         elif stage == "parsed":
             self.events = details["events"]
         elif stage == "match":
@@ -409,8 +428,8 @@ def toast(
     """One alert of ``vigie watch`` as a colored line: badge, time, rule, techniques, details."""
     c = console
     badge = c.badge(level, _short(level))
-    head = f"{badge} {c.dim(when)}  {c.bold(title)}"
-    tech = f"  {c.style(techniques, '36')}" if techniques else ""
+    head = f"{badge} {c.dim(when)}  {c.bold(printable(title))}"
+    tech = f"  {c.style(printable(techniques), '36')}" if techniques else ""
     room = c.width - 1 - width_of(head + tech) - 2
     detail = f"  {c.fit(what, room)}" if room > 10 else ""
     return head + tech + detail

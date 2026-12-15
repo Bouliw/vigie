@@ -124,7 +124,26 @@ characters, very long events.
   `test_questionnaire_cells_cannot_break_out_of_the_assessment_page`,
   `test_assess.py:test_page_text_is_escaped`.
 
-### 5. The local app: CSRF and DNS rebinding
+### 5. Escape sequences and hidden characters in what the analyst reads
+
+A log field, a questionnaire cell or a file name can hold terminal escape
+sequences (erase the alert line above, retitle the window, a fake link, an OSC
+52 write to the clipboard) or characters that hide or reorder text
+(right-to-left overrides, zero-width characters, Unicode tags).
+
+- `safeio.py:visible` shows every control character as `\x1b` and every
+  invisible or reordering character as `<U+202E>`, in plain ASCII.
+- `term.py:printable` is the one way such text reaches the terminal, on one
+  line: the alerts and notifications of `vigie watch` (`watch.py:describe`,
+  `format_alert`), the progress line (file names), the summary box and toasts
+  (`term.py:fit`, `toast`), the `vigie assess` summary (questionnaire title,
+  ratings, warnings, controls), rule titles and rule errors, and every error
+  message (`cli.py:_error`).
+- Tests: `test_untrusted_text.py` (an OSC 52 clipboard write, line erasing,
+  OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
+  `assess` and error messages).
+
+### 6. The local app: CSRF and DNS rebinding
 
 `ui/server.py:Handler` takes the following counter-measures:
 
@@ -144,7 +163,7 @@ characters, very long events.
 Tests: `test_ui.py` (section "Who may talk to it"),
 `test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`.
 
-### 6. The update check
+### 7. The update check
 
 `updates.py:fetch_latest` makes one GET at most once a day. It sends no data
 about the machine, reads at most 512 KiB, and accepts only a plain version

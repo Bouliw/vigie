@@ -42,7 +42,7 @@ from vigie.report.builder import build_report, summarize
 from vigie.report.render import render_html, timestamp
 from vigie.sigma.engine import Evaluation, Stream, sort_alerts
 from vigie.sigma.loader import RuleSet
-from vigie.term import Console, toast
+from vigie.term import Console, printable, toast
 from vigie.timeutils import UTC
 
 LOG_COMMAND = "/usr/bin/log"
@@ -366,9 +366,9 @@ def _run(command: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
 def decode_output(data: bytes) -> str:
     """The text ``wevtutil`` printed: UTF-16 with ``/uni:true``, else UTF-8 or the code page."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:64]:
-        return data.decode("utf-16", errors="replace").lstrip("﻿")
+        return data.decode("utf-16", errors="replace").lstrip("\ufeff")
     try:
-        return data.decode("utf-8").lstrip("﻿")
+        return data.decode("utf-8").lstrip("\ufeff")
     except UnicodeDecodeError:
         return data.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
 
@@ -747,9 +747,8 @@ class Watcher:
         level = f"{alert.rule.level.upper():<13}"
         if self._color:
             level = f"\033[{ANSI_COLORS[alert.rule.level]}m{level}\033[0m"
-        return f"{timestamp(alert.last_seen)}  {level} {alert.rule.title}  [{techniques}]  " + (
-            describe(alert)
-        )
+        title = printable(alert.rule.title)  # rules can come from anyone (--rules)
+        return f"{timestamp(alert.last_seen)}  {level} {title}  [{techniques}]  " + describe(alert)
 
     def _notify(self, alert: Alert) -> None:
         if self.notify_level is None or alert.rule.severity < LEVELS.index(self.notify_level):
@@ -759,13 +758,18 @@ class Watcher:
         if now - self._notified.get(alert.rule.id, float("-inf")) < NOTIFY_COOLDOWN:
             return
         self._notified[alert.rule.id] = now
-        message = f"{alert.rule.title}: {describe(alert)}"
+        message = f"{printable(alert.rule.title)}: {describe(alert)}"
         self.notifier(f"Vigie: {alert.rule.level} alert", message[:200])
 
 
 def describe(alert: Alert) -> str:
-    """What an alert is about: the event it matched, or the group and size of a correlation."""
+    """What an alert is about: the event it matched, or the group and size of a correlation.
+
+    Log text, shown as one line in which every character shows and none acts
+    (:func:`vigie.term.printable`): it goes to the terminal, to notifications and to the app.
+    """
     if alert.rule.kind != "correlation":
-        return summarize(alert.events[0])
+        return printable(summarize(alert.events[0]))
     group = ", ".join(f"{key}={value}" for key, value in alert.group.items())
-    return f"{group} ({len(alert.events)} events)" if group else f"{len(alert.events)} events"
+    text = f"{group} ({len(alert.events)} events)" if group else f"{len(alert.events)} events"
+    return printable(text)
