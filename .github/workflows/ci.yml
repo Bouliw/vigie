@@ -12,8 +12,11 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -23,19 +26,34 @@ jobs:
 
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    # A Python pre-release may fail without failing CI: it warns of what is coming.
+    continue-on-error: ${{ matrix.prerelease }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        prerelease: [false]
         include:
+          - os: ubuntu-latest
+            python-version: "3.15"
+            prerelease: true
+          # The oldest and the newest Python on macOS.
           - os: macos-latest
-            python-version: "3.13"
+            python-version: "3.10"
+            prerelease: false
+          - os: macos-latest
+            python-version: "3.14"
+            prerelease: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
+          allow-prereleases: ${{ matrix.prerelease }}
       - run: pip install --require-hashes -r .github/requirements/dev.txt
       # The build backend comes from dev.txt, with its hashes (no isolated build).
       - run: pip install --no-deps --no-build-isolation -e .
@@ -43,13 +61,20 @@ jobs:
 
   windows:
     # The tests, then the double-click installer's script and the demo, as a
-    # Windows user would run them.
+    # Windows user would run them, on the oldest and the newest Python.
     runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
       - run: pip install --require-hashes -r .github/requirements/dev.txt
       # The build backend comes from dev.txt, with its hashes (no isolated build).
       - run: pip install --no-deps --no-build-isolation -e .
@@ -69,6 +94,45 @@ jobs:
         run: |
           & "$env:LOCALAPPDATA\Vigie\venv\Scripts\python.exe" -m vigie demo --no-open
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  package:
+    # The wheel and the sdist as users get them, on every pull request: built with the
+    # pinned backend and without a warning, complete (packaging/check_dist.py), and working
+    # once installed away from the source tree.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install --require-hashes -r .github/requirements/dev.txt
+      - name: Build the wheel and the sdist
+        run: |
+          set -o pipefail
+          python -m pip wheel -v --no-deps --no-build-isolation -w dist . 2>&1 | tee build.log
+          python -c "from setuptools import build_meta; build_meta.build_sdist('dist')" 2>&1 | tee -a build.log
+          # A deprecation of the build backend fails here, before it fails users' installs.
+          if grep -nE "Warning: |[Dd]eprecat" build.log; then
+            echo "::error::the build printed a warning, see above"
+            exit 1
+          fi
+      - name: Check the wheel and the sdist
+        run: python packaging/check_dist.py dist
+      - name: Install the wheel away from the source tree and run it
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r .github/requirements/dev.txt
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/python" -c "import importlib.metadata as m, vigie; assert m.version('vigie') == vigie.__version__, vigie.__file__; assert 'site-packages' in vigie.__file__"
+          "$RUNNER_TEMP/venv/bin/vigie" --version
+          "$RUNNER_TEMP/venv/bin/vigie" demo --no-open -o demo
+          test -s demo/report.html
+          "$RUNNER_TEMP/venv/bin/vigie" assess --demo --no-open -o assessment
+          test -s assessment/assessment.html
 
   secrets:
     # Scans the whole git history for secrets, so pushes made without the local pre-push hook are covered too
