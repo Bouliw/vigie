@@ -461,6 +461,26 @@ class TestWorkflows:
         assert "-path '*/vigie_pack/*'" in macos
         assert "Mach-O" in macos
 
+    @pytest.mark.parametrize(
+        ("job", "checked", "removed"),
+        [
+            ("windows", "Check the signatures", "Remove the signing key"),
+            ("macos", "Check the bundle and its signature", "Remove the signing keychain"),
+        ],
+    )
+    def test_the_signing_key_is_gone_before_the_app_runs(self, workflows, job, checked, removed):
+        steps = yaml.safe_load(workflows["apps.yml"])["jobs"][job]["steps"]
+        names = [s.get("name") for s in steps]
+        position = names.index(removed)
+        assert names[position - 1] == checked
+        assert steps[position]["if"] == "always()"
+        keys = re.compile(r"Import-PfxCertificate|security import")
+        assert any(keys.search(s.get("run", "")) for s in steps[:position])
+        assert not any(keys.search(s.get("run", "")) for s in steps[position + 1 :])
+        # And again at the end, whatever happened.
+        assert steps[-1]["if"] == "always()"
+        assert steps[-1]["name"].startswith("Remove the signing")
+
     def test_signing_secrets_never_reach_a_shell_command_line(self, workflows):
         for line in workflows["apps.yml"].splitlines():
             if "secrets." in line:

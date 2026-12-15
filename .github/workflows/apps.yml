@@ -383,6 +383,22 @@ jobs:
           }
           $signature = Get-AuthenticodeSignature dist\Vigie\Vigie.exe
           "::notice title=Vigie.exe signature::$($files.Count) files signed by $($signature.SignerCertificate.Subject), timestamped by $($signature.TimeStamperCertificate.Subject)"
+      - name: Remove the signing key
+        # As soon as the signatures are checked: the app, the smoke test, the SBOM tool and the
+        # attestation actions run next, and none of them needs the key. The last step of the job
+        # removes it again, whatever happened.
+        if: always()
+        env:
+          THUMBPRINT: ${{ steps.certificate.outputs.thumbprint }}
+        run: |
+          $stores = 'Cert:\CurrentUser\My', 'Cert:\LocalMachine\Root'
+          $signing = { ($env:THUMBPRINT -and $_.Thumbprint -eq $env:THUMBPRINT) -or $_.Subject -eq 'CN=Vigie test signing' }
+          # -DeleteKey: the private key goes with the certificate, instead of staying in the profile.
+          Get-ChildItem $stores | Where-Object $signing |
+            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey:$_.HasPrivateKey }
+          Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP signing) -ErrorAction SilentlyContinue
+          if (Get-ChildItem $stores | Where-Object $signing) { throw 'The signing certificate is still in a store.' }
+          if (Test-Path (Join-Path $env:RUNNER_TEMP signing)) { throw 'The signing folder is still there.' }
       - name: Run the demo with the built program
         run: |
           $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -450,7 +466,7 @@ jobs:
           $stores = 'Cert:\CurrentUser\My', 'Cert:\LocalMachine\Root'
           Get-ChildItem $stores -ErrorAction SilentlyContinue |
             Where-Object { ($env:THUMBPRINT -and $_.Thumbprint -eq $env:THUMBPRINT) -or $_.Subject -eq 'CN=Vigie test signing' } |
-            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -ErrorAction Continue }
+            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey:$_.HasPrivateKey -ErrorAction Continue }
           Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP signing) -ErrorAction SilentlyContinue
 
   macos:
@@ -643,6 +659,21 @@ jobs:
           minos=$(otool -l dist/Vigie.app/Contents/MacOS/Vigie | awk '/minos/ {print $2; exit}')
           signature=$(grep -E "^(Identifier|Format|Signature|TeamIdentifier)=" codesign.txt | tr '\n' ' ')
           echo "::notice title=Vigie.app::$signature, architectures: $archs, built for macOS $minos and later"
+      - name: Remove the signing keychain
+        # As soon as the signatures are checked: the app, the smoke test, the SBOM tool and the
+        # attestation actions run next, and none of them needs the key (notarization uses the App
+        # Store Connect API key). The last step of the job removes it again, whatever happened.
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/signing/signing.keychain-db"
+          if [ -f "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -rf "$RUNNER_TEMP/signing"
+          if security list-keychains -d user | grep -qF "$keychain"; then
+            echo "::error::The signing keychain is still in the search list."
+            exit 1
+          fi
       - name: Run the demo with the built program
         run: |
           start=$(python -c "import time; print(time.time())")
@@ -664,7 +695,9 @@ jobs:
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir" && chmod 700 "$dir"
           key="$dir/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT  # only this step needs the API key
           python -c "import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ['API_KEY_P8']))" > "$key"
           ditto -c -k --keepParent dist/Vigie.app "$RUNNER_TEMP/Vigie-notarization.zip"
           xcrun notarytool submit "$RUNNER_TEMP/Vigie-notarization.zip" --key "$key" --key-id "$API_KEY_ID" \

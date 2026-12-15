@@ -187,8 +187,11 @@ each runner and runs the real signing and checking commands with it:
   real one, trusted on that runner only, then `signtool sign` with a timestamp
   and `signtool verify /pa` on every signed file.
 
-The certificates and keychains are deleted at the end of each job, whatever
-happened.
+The signing key is deleted as soon as the signatures are checked, before the
+app runs and anything else is installed or run: on Windows the certificate and
+its private key leave the store, on macOS the keychain is deleted
+(notarization uses the API key, which exists only during that step). The last
+step of each job deletes them again, whatever happened.
 
 ## Checking the result
 
