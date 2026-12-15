@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -397,3 +398,81 @@ class TestWhatToBuild:
         code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="")
         assert code == 1
         assert out == {}
+
+
+def shell_commands(text: str, program: str) -> list[list[str]]:
+    """The ``program`` commands of a document or a workflow's comments, continuations joined."""
+    lines = [re.sub(r"^\s*#\s?", "", line) for line in text.splitlines()]
+    joined = re.sub(r"\\\n\s*", " ", "\n".join(lines))
+    return [shlex.split(line) for line in joined.splitlines() if line.strip().startswith(program)]
+
+
+def option(command: list[str], name: str) -> str | None:
+    return command[command.index(name) + 1] if name in command else None
+
+
+DOCUMENTS = ["README.md", "docs/building-signed-apps.md", ".github/workflows/sign-releases.yml"]
+SIGNER = "https://github.com/Bouliw/vigie/.github/workflows/sign-releases.yml@"
+
+
+class TestCheckingADownload:
+    """The documented checks of a download: the workflow that signed it and the repository that ran
+    it, since a repository that calls the workflow gets a certificate with the same workflow."""
+
+    @pytest.mark.parametrize("document", DOCUMENTS)
+    def test_cosign_checks_the_workflow_and_the_repository(self, document):
+        text = (ROOT / document).read_text(encoding="utf-8")
+        commands = shell_commands(text, "cosign verify-blob")
+        assert commands
+        for command in commands:
+            identity = re.compile(option(command, "--certificate-identity-regexp"))
+            assert identity.pattern.startswith(r"^https://github\.com/Bouliw/vigie/\.github/")
+            assert identity.search(SIGNER + "refs/tags/v1.0.0")
+            assert not identity.search(SIGNER.replace("sign-releases", "apps") + "refs/tags/v1.0.0")
+            repository = option(command, "--certificate-github-workflow-repository")
+            assert repository == ("<org>/<repo>" if "building" in document else "Bouliw/vigie")
+            issuer = option(command, "--certificate-oidc-issuer")
+            assert issuer == "https://token.actions.githubusercontent.com"
+
+    def test_this_repository_signs_on_main_and_version_tags_only(self, workflows):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        command = shell_commands(readme, "cosign")[0]
+        identity = re.compile(option(command, "--certificate-identity-regexp"))
+        # Releases up to v0.7.0 were signed from main, by hand.
+        for ref in ("refs/heads/main", "refs/tags/v0.7.0", "refs/tags/v1.0.0"):
+            assert identity.search(SIGNER + ref), ref
+        for ref in ("refs/heads/main2", "refs/heads/dev", "refs/tags/latest", "refs/pull/1/merge"):
+            assert not identity.search(SIGNER + ref), ref
+        # The workflow refuses to sign elsewhere, with the same pattern.
+        script = step(workflows["sign-releases.yml"], "sign", "Sign the release files")["run"]
+        guard = re.search(r'\[\[ "\$GITHUB_REF" =~ (\S+) \]\]', script).group(1)
+        assert identity.pattern.endswith("@" + guard.lstrip("^"))
+
+    @pytest.mark.parametrize("document", DOCUMENTS)
+    def test_attestations_name_the_workflow_that_built_the_zip(self, document):
+        text = (ROOT / document).read_text(encoding="utf-8")
+        commands = shell_commands(text, "gh attestation verify")
+        assert commands
+        for command in commands:
+            assert option(command, "--repo") in ("Bouliw/vigie", "<org>/<repo>")
+            assert option(command, "--signer-workflow") == "Bouliw/vigie/.github/workflows/apps.yml"
+
+
+@needs_bash
+class TestSigningRefs:
+    @pytest.fixture
+    def sign(self, workflows, tmp_path):
+        script = step(workflows["sign-releases.yml"], "sign", "Sign the release files")["run"]
+        # Only the check that comes first: the rest needs gh and cosign.
+        script = script.split('if [ -z "$TAGS" ]', 1)[0] + "echo checked\n"
+        return lambda **env: run_step(script, env, tmp_path)[0]
+
+    def test_this_repository(self, sign):
+        here = {"GITHUB_REPOSITORY": "Bouliw/vigie", "WORKFLOW_REPOSITORY": "Bouliw/vigie"}
+        assert sign(**here, GITHUB_REF="refs/tags/v1.0.0") == 0
+        assert sign(**here, GITHUB_REF="refs/heads/main") == 0
+        assert sign(**here, GITHUB_REF="refs/heads/feature") == 1
+
+    def test_a_calling_repository_signs_on_its_own_tags(self, sign):
+        caller = {"GITHUB_REPOSITORY": "org/apps", "WORKFLOW_REPOSITORY": "Bouliw/vigie"}
+        assert sign(**caller, GITHUB_REF="refs/tags/release-2027") == 0

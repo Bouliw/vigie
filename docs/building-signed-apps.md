@@ -220,7 +220,7 @@ gh attestation verify Vigie-macos.zip --repo <org>/<repo> \
 
 # Sigstore signature of any file, signed in your repository's run
 cosign verify-blob Vigie-macos.cdx.json --bundle Vigie-macos.cdx.json.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@' \
+  --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-repository <org>/<repo>
 ```

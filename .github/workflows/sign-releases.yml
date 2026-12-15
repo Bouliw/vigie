@@ -6,14 +6,19 @@
 #
 # To check a download:
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
-#     --certificate-identity-regexp '^https://github.com/Bouliw/vigie/' \
-#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#     --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(heads/main|tags/v[^/]+)$' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-github-workflow-repository Bouliw/vigie
+# The identity names this workflow file and the ref it ran on. A repository that calls the workflow gets the same file
+# in its identity, so the repository that ran it is checked too. In this repository it signs only from main or a
+# version tag (started by hand, run it from one of them): releases up to v0.7.0 were signed from main.
 #
 # Releases built since the build provenance was added also carry a FILE.intoto.jsonl, and since the SBOMs were
 # added a FILE.sbom.intoto.jsonl. To check that a download was built by this repository's release workflow, and
 # that the SBOM is the one attested with it (GitHub CLI 2.49 or later):
-#   gh attestation verify FILE --repo Bouliw/vigie
-#   gh attestation verify FILE --repo Bouliw/vigie --predicate-type https://cyclonedx.org/bom
+#   gh attestation verify FILE --repo Bouliw/vigie --signer-workflow Bouliw/vigie/.github/workflows/apps.yml
+#   gh attestation verify FILE --repo Bouliw/vigie --signer-workflow Bouliw/vigie/.github/workflows/apps.yml \
+#     --predicate-type https://cyclonedx.org/bom
 name: Sign releases
 
 on:
@@ -49,8 +54,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           # The tags given first: called from another workflow, github.event is the caller's.
           TAGS: ${{ inputs.tags || github.event.release.tag_name }}
+          # The repository of this workflow file; github.repository is the caller's when another calls it.
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
         run: |
           set -euo pipefail
+          # The signatures name the ref they are made on, and the check in the header accepts main and version tags.
+          if [ "$WORKFLOW_REPOSITORY" = "$GITHUB_REPOSITORY" ] && ! [[ "$GITHUB_REF" =~ ^refs/(heads/main|tags/v[^/]+)$ ]]; then
+            echo "::error::Run this workflow from main or a version tag (here: $GITHUB_REF), so that its signatures pass the documented check."
+            exit 1
+          fi
           if [ -z "$TAGS" ]; then
             TAGS=$(gh release list --exclude-drafts --limit 5 --json tagName --jq '.[].tagName')
           fi

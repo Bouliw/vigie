@@ -87,8 +87,10 @@ With the [GitHub CLI](https://cli.github.com) (2.49 or later), check that a zip
 was built here and read its attested SBOM:
 
 ```bash
-gh attestation verify Vigie-macos.zip --repo Bouliw/vigie
 gh attestation verify Vigie-macos.zip --repo Bouliw/vigie \
+  --signer-workflow Bouliw/vigie/.github/workflows/apps.yml
+gh attestation verify Vigie-macos.zip --repo Bouliw/vigie \
+  --signer-workflow Bouliw/vigie/.github/workflows/apps.yml \
   --predicate-type https://cyclonedx.org/bom \
   --format json --jq '.[0].verificationResult.statement.predicate' > attested.cdx.json
 ```
@@ -99,8 +101,9 @@ check the signature of any file, the SBOM included:
 
 ```bash
 cosign verify-blob Vigie-macos.cdx.json --bundle Vigie-macos.cdx.json.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/Bouliw/vigie/' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(heads/main|tags/v[^/]+)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository Bouliw/vigie
 ```
 
 To list the components, `jq -r '.components[] | "\(.name) \(.version)"'
