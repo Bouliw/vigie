@@ -1,14 +1,17 @@
 """Run the installed command on the whole fixture folder, as a user would."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parent
 CASES = yaml.safe_load((ROOT / "rules" / "cases.yaml").read_text(encoding="utf-8"))
+SSH_FAILURE_RULE = "73004885-6e82-4146-ab6a-1b834d099ee5"  # lnx_ssh_failed_password.yml
 FEEDERS = {
     "73004885-6e82-4146-ab6a-1b834d099ee5",
     "118338f6-e0cd-41d4-bfdf-58a76f7ba286",
@@ -84,3 +87,25 @@ def test_progress_reports_without_changing_results():
     assert [a.rule.id for a in with_progress.evaluation.alerts] == [
         a.rule.id for a in plain.evaluation.alerts
     ]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [Path("rules"), "rules", "failed_password.yml"],
+    ids=["folder as a Path", "folder as a str", "file as a str"],
+)
+def test_rules_can_be_one_location_given_as_a_str_or_a_path(tmp_path, monkeypatch, rules):
+    from vigie.analysis import analyze
+    from vigie.rules import RULES_DIR
+
+    rule = RULES_DIR / "linux" / "lnx_ssh_failed_password.yml"
+    (tmp_path / "rules").mkdir()
+    shutil.copy(rule, tmp_path / "rules")
+    shutil.copy(rule, tmp_path / "failed_password.yml")
+    # Relative locations without "/": a str read character by character would load
+    # "r", "u"... and fail here at once, instead of walking the whole disk from "/".
+    monkeypatch.chdir(tmp_path)
+    analysis = analyze(ROOT / "fixtures" / "authlog" / "auth.log", rules=rules, year=2024)
+    assert analysis.ruleset.errors == []
+    assert [rule.meta.id for rule in analysis.ruleset.detections] == [SSH_FAILURE_RULE]
+    assert {alert.rule.id for alert in analysis.evaluation.alerts} == {SSH_FAILURE_RULE}

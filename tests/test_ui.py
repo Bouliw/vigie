@@ -54,27 +54,45 @@ def request(app, method, path, body=None, *, token=TOKEN, cookie=None, host=None
     return response, data
 
 
+class EventStream:
+    """The Server-Sent Events of ``path``, read on one connection as they arrive."""
+
+    def __init__(self, app, path, timeout=30):
+        self.timeout = timeout
+        self.connection = http.client.HTTPConnection("127.0.0.1", app.port, timeout=timeout)
+        self.connection.request(
+            "GET", path, headers={"Host": f"127.0.0.1:{app.port}", "Cookie": f"vigie_token={TOKEN}"}
+        )
+        self.response = self.connection.getresponse()
+        assert self.response.status == 200
+        assert self.response.getheader("Content-Type").startswith("text/event-stream")
+        self.kind = None
+
+    def until(self, wanted):
+        """The events read until one named in ``wanted`` arrives (or the timeout)."""
+        received = []
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            line = self.response.readline().decode().rstrip("\n")
+            if line.startswith("event: "):
+                self.kind = line[7:]
+            elif line.startswith("data: "):
+                received.append((self.kind, json.loads(line[6:])))
+                if self.kind in wanted:
+                    break
+        return received
+
+    def close(self):
+        self.connection.close()
+
+
 def events(app, path, until, timeout=30):
     """Read Server-Sent Events from ``path`` until an event named in ``until`` arrives."""
-    connection = http.client.HTTPConnection("127.0.0.1", app.port, timeout=timeout)
-    connection.request(
-        "GET", path, headers={"Host": f"127.0.0.1:{app.port}", "Cookie": f"vigie_token={TOKEN}"}
-    )
-    response = connection.getresponse()
-    assert response.status == 200
-    assert response.getheader("Content-Type").startswith("text/event-stream")
-    received, kind = [], None
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        line = response.readline().decode().rstrip("\n")
-        if line.startswith("event: "):
-            kind = line[7:]
-        elif line.startswith("data: "):
-            received.append((kind, json.loads(line[6:])))
-            if kind in until:
-                break
-    connection.close()
-    return received
+    stream = EventStream(app, path, timeout)
+    try:
+        return stream.until(until)
+    finally:
+        stream.close()
 
 
 # --- Who may talk to it ---------------------------------------------------------------
@@ -362,16 +380,20 @@ def test_watch_streams_alerts(app, tmp_path):
     watch = json.loads(body)
     assert watch["files"] == [str(log)]
 
-    def write_later():
-        time.sleep(0.5)
+    # Append only once the watch has read the log (its first status): no sleep to guess
+    # how long that takes on a busy machine.
+    stream = EventStream(app, f"/api/watches/{watch['id']}/events")
+    try:
+        before = stream.until({"status"})
         with log.open("a", encoding="utf-8") as handle:
             handle.write((FIXTURES / "agentlog" / "agent_jailbreak.jsonl").read_text("utf-8"))
-
-    threading.Thread(target=write_later).start()
-    received = events(app, f"/api/watches/{watch['id']}/events", until={"alert"})
+        received = stream.until({"alert"})
+    finally:
+        stream.close()
+    assert [kind for kind, _ in before][-1:] == ["status"]
+    assert all(kind != "alert" for kind, _ in before)
     alert = received[-1][1]
     assert alert["title"] == "LLM Jailbreak Attempt" and alert["techniques"] == ["AML.T0054"]
-    assert any(kind == "status" for kind, _ in received)
     response, _ = request(
         app, "GET", f"/watches/{watch['id']}/report.html", token=None, cookie=TOKEN
     )

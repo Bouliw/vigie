@@ -3,7 +3,7 @@
 `vigie demo` analyzes these files to show what Vigie finds, without any log of
 your own. They are copies of synthetic test fixtures, written for Vigie and
 covered by the project's MIT license; no line comes from a real system or a
-real person. See [`tests/fixtures/README.md`](../../../tests/fixtures/README.md)
+real person. See [`tests/fixtures/README.md`](https://github.com/Bouliw/vigie/blob/main/tests/fixtures/README.md)
 for what each one contains.
 
 | File | Copy of |

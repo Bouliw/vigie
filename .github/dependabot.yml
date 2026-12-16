@@ -10,16 +10,23 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # pyproject.toml: the lowest versions Vigie works with, which users install next to their
+  # own packages. They move only when a release falls outside them (an upper bound such as
+  # the build backend's), never to "the latest". CI tests the newest versions through the
+  # locks below, and the anthropic floor in the agent-floor job.
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    versioning-strategy: increase-if-necessary
     cooldown:
       default-days: 7
     groups:
       python:
         patterns: ["*"]
+  # The hash-pinned locks of CI and of the apps. Regenerate them with the uv command written
+  # at the top of each file rather than editing pins by hand: they are universal locks.
   - package-ecosystem: pip
     directory: /.github/requirements
     schedule:
@@ -27,6 +34,9 @@ updates:
     open-pull-requests-limit: 3
     cooldown:
       default-days: 7
+    ignore:
+      # Its only pin is the floor of the agent extra (agent-floor.in), on purpose.
+      - dependency-name: anthropic
     groups:
       ci:
         patterns: ["*"]

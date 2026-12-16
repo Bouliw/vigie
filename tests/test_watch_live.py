@@ -212,6 +212,18 @@ def failing(code, message):
 SECURITY = xml_records("DE_1102_security_log_cleared.evtx")
 
 
+def test_windows_tools_run_from_system32_never_by_bare_name(monkeypatch):
+    # Windows looks in the current folder before the PATH, and `vigie watch --windows`
+    # runs as an administrator: a bare "wevtutil" could start a planted program.
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
+    assert watch.windows_wevtutil() == str(Path(r"D:\Win", "System32", "wevtutil.exe"))
+    assert watch.windows_powershell() == str(
+        Path(r"D:\Win", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    )
+    monkeypatch.delenv("SYSTEMROOT")
+    assert watch.windows_wevtutil() == str(Path(r"C:\Windows", "System32", "wevtutil.exe"))
+
+
 def test_windows_source_starts_at_the_end_and_reads_new_records_in_order():
     channel = FakeChannel()
     channel.add(*SECURITY[:5])

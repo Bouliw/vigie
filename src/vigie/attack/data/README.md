@@ -14,7 +14,7 @@ itself is not kept).
 
 - Source: https://github.com/mitre-attack/attack-stix-data
   (`enterprise-attack/enterprise-attack-19.2.json`)
-- Generated with `python tools/build_attack_data.py --version 19.2`
+- Built with `python tools/build_attack_data.py --version 19.2`
 - License: ATT&CK Terms of Use, reproduced in [`LICENSE-ATTACK.txt`](LICENSE-ATTACK.txt)
 
 © 2026 The MITRE Corporation. This work is reproduced and distributed with

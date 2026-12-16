@@ -27,23 +27,26 @@ class Analysis:
 def analyze(
     logs: str | Path,
     *,
-    rules: RuleSet | Iterable[str | Path] | None = None,
+    rules: RuleSet | str | Path | Iterable[str | Path] | None = None,
     year: int | None = None,
     tz: tzinfo = UTC,
     progress: Progress | None = None,
 ) -> Analysis:
     """Analyze a log folder (or one file) with the given rules, by default Vigie's own.
 
-    ``rules`` is a loaded rule set, or rule files and folders to load. ``progress``, when
-    given, is called as the analysis goes: ``"file"`` and ``"parsed"`` while files are read
-    (see :func:`vigie.collect.collect`), ``"match"`` every few hundred events the rules have
-    gone through, and ``"done"`` at the end. It only reports; results are the same without it.
+    ``rules`` is a loaded rule set, one rule file or folder (a ``str`` or a ``Path``), or
+    several of them to load. ``progress``, when given, is called as the analysis goes:
+    ``"file"`` and ``"parsed"`` while files are read (see :func:`vigie.collect.collect`),
+    ``"match"`` every few hundred events the rules have gone through, and ``"done"`` at the
+    end. It only reports; results are the same without it.
     """
     collection = collect(logs, year=year, tz=tz, progress=progress)
     if isinstance(rules, RuleSet):
         ruleset = rules
     else:
-        ruleset = load_rules(list(rules) if rules is not None else RULES_DIR)
+        # load_rules takes one str or Path as a single location; list() would split a str
+        # into characters ("/" first, then the whole disk) and fail on a Path.
+        ruleset = load_rules(RULES_DIR if rules is None else rules)
     events: Iterable[Event] = collection.events
     if progress:
         events = _counted(collection.events, progress)

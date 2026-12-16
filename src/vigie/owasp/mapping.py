@@ -128,9 +128,6 @@ class OwaspData:
             return None  # another edition of the list: LLM01:2023 is not LLM01:2025
         return entry
 
-    def list_of(self, entry: OwaspItem) -> OwaspList:
-        return next(owasp for owasp in self.lists if owasp.key == entry.list)
-
     def map_tags(self, tags: Iterable[str]) -> OwaspMapping:
         """Resolve the ``owasp.*`` tags of a rule; other tags are ignored."""
         found: dict[str, OwaspItem] = {}

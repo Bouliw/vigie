@@ -1,0 +1,123 @@
+"""The GitHub workflows and Dependabot keep their properties, checked without GitHub."""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+WORKFLOWS = Path(__file__).parent.parent / ".github" / "workflows"
+pytestmark = pytest.mark.skipif(not WORKFLOWS.is_dir(), reason="needs the repository")
+
+
+def load(name):
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def triggers(workflow):
+    return workflow.get("on", workflow.get(True))  # YAML 1.1 reads a bare `on` as true
+
+
+def steps():
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in load(path.name)["jobs"].items():
+            for step in job.get("steps", []):
+                yield f"{path.name}:{name}", step
+
+
+def test_actions_are_pinned_to_a_commit():
+    for where, step in steps():
+        if "uses" in step:
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", step["uses"]), where
+
+
+def test_checkouts_do_not_keep_the_token():
+    checkouts = [
+        (where, s) for where, s in steps() if s.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts
+    for where, step in checkouts:
+        assert step.get("with", {}).get("persist-credentials") is False, where
+
+
+def test_only_the_signing_jobs_can_mint_an_oidc_token():
+    minting = {
+        f"{path.name}:{name}"
+        for path in WORKFLOWS.glob("*.yml")
+        for name, job in load(path.name)["jobs"].items()
+        if (job.get("permissions") or {}).get("id-token") == "write"
+    }
+    assert minting == {
+        "apps.yml:provenance",
+        "sign-releases.yml:sign",
+        "scorecard.yml:analysis",
+    }
+    apps = load("apps.yml")["jobs"]
+    for build in ("windows", "macos"):
+        assert apps[build]["permissions"] == {"contents": "read"}
+    assert apps["provenance"]["if"].startswith("github.event_name == 'push' && startsWith(")
+
+
+def test_a_release_waits_for_ci_and_its_signatures():
+    assert "workflow_call" in triggers(load("ci.yml"))
+    jobs = load("apps.yml")["jobs"]
+    assert jobs["tests"]["uses"] == "./.github/workflows/ci.yml"
+    assert set(jobs["release"]["needs"]) == {"tests", "gate", "windows", "macos", "provenance"}
+    # Nothing is attested or signed before CI and the gate passed.
+    assert set(jobs["provenance"]["needs"]) == {"tests", "gate", "windows", "macos"}
+    gate = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate
+    assert jobs["gate"]["permissions"] == {"contents": "read"}
+    script = "\n".join(step.get("run", "") for step in jobs["release"]["steps"])
+    assert "sigstore.json" in script  # uploaded with the zips, never left behind
+
+
+def test_signing_by_hand_runs_from_main_only():
+    workflow = load("sign-releases.yml")
+    assert set(triggers(workflow)) == {"release", "workflow_dispatch"}
+    job = workflow["jobs"]["sign"]
+    assert job["if"] == "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    script = job["steps"][-1]["run"]
+    assert "cosign verify-blob" in script and "already signed" in script
+
+
+def test_builds_use_the_pinned_backend():
+    commands = [step["run"] for _, step in steps() if "run" in step]
+    builds = [
+        line
+        for c in commands
+        for line in c.splitlines()
+        if re.search(r"pip (wheel|install).* (-e )?\.$", line)
+    ]
+    assert builds
+    for line in builds:
+        assert "--no-build-isolation" in line, line
+
+
+def test_newer_pythons_are_tested():
+    matrix = load("ci.yml")["jobs"]["test"]["strategy"]["matrix"]
+    assert "3.14" in matrix["python-version"]
+    prereleases = [entry for entry in matrix["include"] if entry["prerelease"]]
+    assert [entry["python-version"] for entry in prereleases] == ["3.15"]
+    assert load("ci.yml")["jobs"]["test"]["continue-on-error"] == "${{ matrix.prerelease }}"
+
+
+def test_the_anthropic_floor_runs_in_ci():
+    job = load("ci.yml")["jobs"]["agent-floor"]
+    run = [step for step in job["steps"] if "run" in step]
+    assert run[0]["run"] == "pip install --require-hashes -r .github/requirements/agent-floor.txt"
+    assert run[-1]["env"] == {"VIGIE_REQUIRE_ANTHROPIC": "1"}
+    assert "tests/test_anthropic_sdk.py" in run[-1]["run"]
+
+
+def test_dependabot_keeps_the_floors_and_updates_the_locks():
+    updates = {
+        (u["package-ecosystem"], u["directory"]): u
+        for u in yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))[
+            "updates"
+        ]
+    }
+    assert updates[("pip", "/")]["versioning-strategy"] == "increase-if-necessary"
+    locks = updates[("pip", "/.github/requirements")]
+    assert locks.get("versioning-strategy") is None
+    assert {"dependency-name": "anthropic"} in locks["ignore"]

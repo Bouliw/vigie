@@ -28,7 +28,7 @@ Vigie also comes as an app for Windows and for Macs with Apple silicon, with
 everything it needs inside: nothing else to install, and no administrator
 right needed.
 
-1. Open the [latest release](../../releases/latest) of this repository
+1. Open the [latest release](https://github.com/Bouliw/vigie/releases/latest) of this repository
    and download **Vigie-windows.zip** or **Vigie-macos.zip**.
 2. **Windows**: right-click the downloaded file, choose **Extract All**, pick
    a folder where Vigie can stay (Documents, for example), open the extracted
@@ -55,7 +55,9 @@ Windows, the first launch also adds a Vigie icon to the Desktop. Reports and
 the `app.log` file, which says what went wrong if Vigie does not open, are in
 `%LOCALAPPDATA%\Vigie` on Windows and `~/Library/Application Support/Vigie` on
 macOS. To remove the app, delete the Vigie folder (and its Desktop icon) or
-Vigie.app.
+Vigie.app. To keep them somewhere else, for a portable copy for example, set
+`VIGIE_DATA_DIR` (reports and `app.log`) and `VIGIE_CONFIG_DIR` (the settings,
+`config.json`) in the environment Vigie starts in.
 
 When a newer version is out, the app says so at the top of its page, with a
 link to the release: download the new zip and replace the Vigie folder or
@@ -68,6 +70,31 @@ Vigie starts in (on macOS, apps opened from the Finder take it from
 
 The Mac app runs on Apple silicon (M1 and later). On an Intel Mac, use the
 installer below, which needs Python.
+
+### Check a download (optional)
+
+Each zip of a release comes with two files made from that very zip by the
+release workflow of this repository, after the whole test suite passed on the
+tagged commit: `FILE.sigstore.json`, its Sigstore signature, and
+`FILE.intoto.jsonl`, its build provenance. To check them with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) or the
+[GitHub CLI](https://cli.github.com) (2.49 or later), write the version you
+downloaded in place of `vX.Y.Z`:
+
+```
+cosign verify-blob Vigie-windows.zip --bundle Vigie-windows.zip.sigstore.json \
+  --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify Vigie-windows.zip --repo Bouliw/vigie \
+  --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z
+```
+
+Both checks name the exact workflow and tag: a file signed by another
+workflow, branch or tag fails them. Releases up to 0.8.1 were signed after
+their upload, by `sign-releases.yml`: for those, give cosign
+`--certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(tags/vX\.Y\.Z|heads/main)$'`
+instead of `--certificate-identity`.
 
 ## Install without a terminal
 
@@ -718,7 +745,7 @@ vigie atlas explain "Sensitive Tool Call" --ask "How do I fix it?"
 | `mitre` | the [MITRE ATLAS Knowledge Base Agent](https://github.com/mitre-atlas/atlas-knowledge-base-agent), through the run API of a Langflow server on this machine | `VIGIE_MITRE_AGENT_URL` (default `http://127.0.0.1:7860`), `VIGIE_MITRE_AGENT_FLOW`, `VIGIE_MITRE_AGENT_KEY` |
 | `mitre-mcp` | the same agent, as a tool of the MCP server Langflow runs for its project (streamable HTTP) | the settings of `mitre`; `VIGIE_MITRE_MCP_URL`, `VIGIE_MITRE_MCP_TOOL` and `VIGIE_MITRE_MCP_KEY` for another server, tool or key |
 | `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY` |
-| `anthropic` | Claude, through the Anthropic API | `pip install "vigie[agent]"`, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
+| `anthropic` | Anthropic models, through the Anthropic API | `pip install "vigie[agent]"`, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
 
 `--provider auto` (the default, or `VIGIE_AGENT_PROVIDER`) tries `mitre` then
 `local`, on this machine only: log content goes to a cloud API only when that
@@ -738,8 +765,9 @@ answer is displayed as plain text.
 
 This part is experimental. The `mitre` and `mitre-mcp` providers were tried
 against version 1.1.0 of the MITRE agent (Langflow 1.10) driving a local model;
-the `anthropic` provider is written from the documented API and tested against
-a stand-in only. The MITRE agent ships its own ATLAS release (2026.7), older
+the `anthropic` provider is written from the documented API; CI runs it through
+the real Anthropic SDK, at the lowest version it supports, with the network
+replaced by canned answers. The MITRE agent ships its own ATLAS release (2026.7), older
 than the one bundled here. Langflow asks for an API key
 (`VIGIE_MITRE_AGENT_KEY`), and each question is sent as a conversation of its
 own so that the agent does not recall the events of another alert (a tool that
@@ -924,9 +952,11 @@ logs ──▶ collect ──▶ parsers ──▶ events ──▶ Sigma engine
   keeps a bounded memory per session (the system prompt, the personal data the
   user gave, MCP calls waiting for their result), so `vigie watch` follows an
   agent log line by line with the same results.
-- **ATT&CK data** is a 294 KB extract of the official STIX bundle, regenerated
-  with `tools/build_attack_data.py`. **ATLAS data** is a 95 KB extract of the
-  official ATLAS release, regenerated with `tools/build_atlas_data.py`. Both
+- **ATT&CK data** is an extract (about 450 KB) of the Enterprise domain of the
+  official STIX bundle, ATT&CK 19.2 (not ICS or Mobile), rebuilt with
+  `tools/build_attack_data.py`. **ATLAS data** is an extract (about 500 KB) of
+  the official ATLAS release 2026.10, rebuilt with `tools/build_atlas_data.py`.
+  The README next to each file gives its exact source. Both
   keep ids, names, tactics, links and the first sentences of each description,
   which the HTML report shows next to every technique. The **OWASP Top 10**
   lists, twenty entries, are written out in `src/vigie/owasp` with their ids,
@@ -946,7 +976,7 @@ data. Use them for real investigations:
 Why Vigie exists anyway:
 
 - **To show how detection works, end to end.** The Sigma evaluator,
-  correlation windows, log source routing and parsers fit in about 2,800 lines
+  correlation windows, log source routing and parsers fit in about 3,000 lines
   of commented Python (`src/vigie/sigma` and `src/vigie/parsers`), instead of
   being delegated to a backend or a library.
 - **Tested detections.** Every rule has positive and negative cases: Windows
@@ -1000,7 +1030,12 @@ ruff check . && ruff format --check .
   The Windows installer gets static checks; `VIGIE_TEST_INSTALLER=1` adds a
   full install with pip.
 
-CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
+CI runs the suite on Python 3.10 to 3.14 on Linux (and on the 3.15
+pre-release, which may fail without failing CI), and on 3.10 and 3.14 on macOS
+and on Windows, where it also runs the PowerShell installer and the demo. It
+builds the wheel and the sdist and checks what they hold, and runs the
+`anthropic` provider on the lowest Anthropic SDK version it supports. A version
+tag is published only once all of this passes on the tagged commit.
 
 ## Limitations
 
@@ -1059,7 +1094,9 @@ CI runs the suite on Python 3.10 to 3.13 on Linux, and on macOS.
   and `log stream`), not EVTX files. An agent log must hold at least one record
   when the watch starts, for its format to be recognized. It keeps every alert, with the events behind
   it, in memory until it stops. An event that arrives out of time order may
-  miss a correlation window. Notifications are macOS only.
+  miss a correlation window.
+- An alert keeps at most 10 events as evidence: the first ones and always the
+  last one.
 
 ## Development
 

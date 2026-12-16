@@ -51,3 +51,55 @@ class TestParseIso8601:
     def test_invalid_input(self, text):
         with pytest.raises(ValueError):
             parse_iso8601(text)
+
+    # Python 3.11 made fromisoformat() accept these and 3.10 rejects them: the result
+    # must not depend on the interpreter (CI runs this file on 3.10 and on the latest).
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("2024-03-03T10:15:01.123+0100", datetime(2024, 3, 3, 9, 15, 1, 123000, tzinfo=UTC)),
+            ("2024-03-03T10:15:01-0530", datetime(2024, 3, 3, 15, 45, 1, tzinfo=UTC)),
+            ("2024-03-03T10:15:01+01", datetime(2024, 3, 3, 9, 15, 1, tzinfo=UTC)),
+            ("2024-03-03T10:15:01,123Z", datetime(2024, 3, 3, 10, 15, 1, 123000, tzinfo=UTC)),
+            ("2024-03-03 10:15:01,5", datetime(2024, 3, 3, 10, 15, 1, 500000, tzinfo=UTC)),
+            ("2024-03-03 10:15:01.123 +0100", datetime(2024, 3, 3, 9, 15, 1, 123000, tzinfo=UTC)),
+        ],
+    )
+    def test_forms_only_newer_pythons_read_are_read_everywhere(self, text, expected):
+        assert parse_iso8601(text, default_tz=UTC) == expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("2024-03-03", datetime(2024, 3, 3, tzinfo=UTC)),
+            ("2024-03-03T10Z", datetime(2024, 3, 3, 10, tzinfo=UTC)),
+            ("2024-03-03T10:15z", datetime(2024, 3, 3, 10, 15, tzinfo=UTC)),
+            ("2024-03-03t10:15:01-00:00", datetime(2024, 3, 3, 10, 15, 1, tzinfo=UTC)),
+            ("  2024-03-03T10:15:01+14:00 ", datetime(2024, 3, 2, 20, 15, 1, tzinfo=UTC)),
+        ],
+    )
+    def test_reduced_and_edge_forms(self, text, expected):
+        assert parse_iso8601(text, default_tz=UTC) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "20240303T101501Z",  # basic format
+            "2024-03-03T101501Z",
+            "2024-W09-7T10:15:01Z",  # week date
+            "2024-063T10:15:01Z",  # ordinal date
+            "2024-03-03x10:15:01Z",  # separator other than T or a space
+            "2024-03-03T24:00:00Z",
+            "2024-03-03T23:59:60Z",  # leap second: datetime has none
+            "2024-03-03T10:15:01+01:60",
+            "2024-03-03T10:15:01+24:00",
+            "2024-03-03T10:15:01+01:00:30",  # offset with seconds
+            "2024-03-03T10:15:01.Z",  # empty fraction (3.10 read it)
+            "2024-03-03T10:15:01Z+01:00",  # two offsets (3.10 read it)
+            "2024-03-03+01:00",  # offset without a time (fromisoformat reads 01:00, naive)
+            "٢٠٢٤-03-03T10:15:01Z",  # digits other than 0-9
+        ],
+    )
+    def test_rejected_on_every_python(self, text):
+        with pytest.raises(ValueError, match="invalid ISO 8601 timestamp"):
+            parse_iso8601(text, default_tz=UTC)
