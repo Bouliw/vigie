@@ -12,9 +12,15 @@ bases are read, both shipped with Vigie and used offline:
   entry, and how common it is from its maturity (Feasible, Demonstrated,
   Realized) and the number of case studies that employ it.
 
-Only techniques are kept, not sub-techniques: a technique carries the
-mitigations of its sub-techniques too, so a control against password spraying
-(a sub-technique of Brute Force) counts against Brute Force.
+Only techniques are kept, not sub-techniques. A technique counts the
+mitigations MITRE lists for the technique itself; only a technique MITRE gives
+no mitigation of its own takes those of its sub-techniques. Otherwise a
+mitigation listed for one narrow variant would hinder the whole technique:
+patching, listed against password guessing only, would make all of Brute Force
+hindered.
+
+Threat intelligence (``M1019``, ``AML.M0042``) is not counted as a
+counter-measure: it tells what attackers do, it does not stop them.
 """
 
 from __future__ import annotations
@@ -28,10 +34,11 @@ from typing import Any
 from vigie.atlas import AtlasData, default_atlas_data
 from vigie.attack import AttackData, default_attack_data
 
-# ATT&CK mitigations that are not preventive controls: "Pre-compromise" says a
-# technique happens outside the organization (Reconnaissance, Resource
-# Development) and "Do Not Mitigate" that mitigating it would do more harm.
-NOT_PREVENTIVE = frozenset({"M1055", "M1056"})
+# Mitigations that are not preventive controls: "Pre-compromise" says a technique
+# happens outside the organization (Reconnaissance, Resource Development), "Do
+# Not Mitigate" that mitigating it would do more harm, and a threat intelligence
+# program informs the defense without stopping the technique.
+NOT_PREVENTIVE = frozenset({"M1055", "M1056", "M1019", "AML.M0042"})
 ATLAS_MATURITY_WEIGHT = {"Realized": 3.0, "Demonstrated": 2.0, "Feasible": 1.0}
 SUMMARY_LIMIT = 240  # characters of a technique's summary kept for the page
 
@@ -67,6 +74,12 @@ class AttackTechnique:
     weight: float  # how common the technique is, for ranking (1 and above)
     prevalence: str  # what the weight is based on, in words
     preventable: bool  # False when MITRE lists no preventive mitigation
+    # Mitigations added by expert convictions, outside MITRE's mapping (they are in
+    # ``mitigations`` too); see vigie.assess.convictions.
+    extra: tuple[str, ...] = ()
+    # The ATT&CK techniques an ATLAS technique is countered through, in the profile
+    # of attacks augmented by AI (vigie.assess.offense).
+    via: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,6 +128,9 @@ class KnowledgeBase:
     mitigations: dict[str, Mitigation]
     groups: tuple[Group, ...] = ()
     sectors: dict[str, str] = field(default_factory=dict)  # key -> label
+    # Sub-technique id -> name. Results count a sub-technique as its parent, but people
+    # name sub-techniques ("Spearphishing Attachment", "Deepfake-Assisted Phishing").
+    subtechniques: dict[str, str] = field(default_factory=dict)
 
     def framework(self, key: str) -> Framework:
         return next(framework for framework in self.frameworks if framework.key == key)
@@ -134,6 +150,8 @@ class KnowledgeBase:
         Groups are named by id (G0016), name or alias (APT29, Cozy Bear), case ignored.
         """
         chosen: dict[str, Group] = {}
+        if sector and not sector.strip():
+            raise ProfileError("the sector is empty; known sectors: " + ", ".join(self.sectors))
         if sector:
             key = _sector_key(sector, self.sectors)
             if key is None:
@@ -174,9 +192,17 @@ class KnowledgeBase:
 
 
 def _sector_key(value: str, sectors: dict[str, str]) -> str | None:
+    """The sector named exactly, or by the start of its label (3 letters at least)."""
     wanted = value.strip().casefold()
+    if not wanted:
+        return None
     for key, label in sectors.items():
-        if wanted in (key, label.casefold()) or label.casefold().startswith(wanted):
+        if wanted in (key, label.casefold()):
+            return key
+    if len(wanted) < 3:
+        return None
+    for key, label in sectors.items():
+        if label.casefold().startswith(wanted):
             return key
     return None
 
@@ -222,11 +248,21 @@ def build(attack: AttackData, atlas: AtlasData) -> KnowledgeBase:
         )
         for group_id, entry in attack.groups.items()
     )
+    subtechniques = {
+        technique_id: entry["name"]
+        for technique_id, entry in attack.entries.items()
+        if "." in technique_id and entry.get("name")
+    } | {
+        technique_id: entry["name"]
+        for technique_id, entry in atlas.entries.items()
+        if technique_id.count(".") > 1 and entry.get("name")
+    }
     return KnowledgeBase(
         frameworks=(_attack_framework(attack), _atlas_framework(atlas)),
         mitigations=mitigations,
         groups=groups,
         sectors=dict(attack.sectors),
+        subtechniques=subtechniques,
     )
 
 
@@ -245,8 +281,9 @@ def _attack_framework(attack: AttackData) -> Framework:
     for technique_id, entry in entries.items():
         if "." in technique_id:
             continue
-        listed = family.get(technique_id, set())
-        preventive = tuple(sorted(listed - NOT_PREVENTIVE))
+        own = set(entry.get("mitigations", ())) - NOT_PREVENTIVE
+        listed = own or (family.get(technique_id, set()) - NOT_PREVENTIVE)
+        preventive = tuple(sorted(listed))
         users = int(entry.get("used_by", 0))
         techniques.append(
             AttackTechnique(
@@ -288,7 +325,8 @@ def _atlas_framework(atlas: AtlasData) -> Framework:
             continue
         maturity = entry.get("maturity", "")
         cases = len(entry.get("case_studies", ()))
-        preventive = tuple(sorted(family.get(technique_id, set())))
+        own = set(entry.get("mitigations", {})) - NOT_PREVENTIVE
+        preventive = tuple(sorted(own or (family.get(technique_id, set()) - NOT_PREVENTIVE)))
         weight = ATLAS_MATURITY_WEIGHT.get(maturity, 1.0) + 0.5 * min(cases, 4)
         parts = [maturity.lower()] if maturity else []
         if cases:

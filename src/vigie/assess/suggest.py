@@ -28,12 +28,12 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
 from typing import Any
 
-from vigie.assess.questionnaire import Control, Questionnaire
+from vigie.assess.questionnaire import Control, Link, Questionnaire
 
 MIN_SCORE = 2
 LIKELY_FROM = 4
@@ -169,23 +169,40 @@ def _near(words: list[str], term: str, positions: list[int]) -> bool:
 def map_questionnaire(
     questionnaire: Questionnaire, known: set[str] | None = None
 ) -> tuple[Questionnaire, list[Mapped]]:
-    """Give the controls that name no MITRE id the mitigations their wording points to."""
-    controls, report = [], []
+    """Link each control to the mitigations its wording points to, as proposals.
+
+    The proposals count for the controls nobody mapped; a control with a link made by
+    a person keeps them aside, to show where they disagree (see :mod:`vigie.assess.links`).
+    """
+    from vigie.assess.links import add_automatic
+
+    proposals: dict[str, list[Link]] = {}
+    found_by_id: dict[str, tuple[Suggestion, ...]] = {}
     for control in questionnaire.controls:
-        if control.mitigations or control.techniques:
-            controls.append(control)
-            report.append(Mapped(control, ()))
-            continue
         found = tuple(suggest(f"{control.title} {control.description}", known))
-        mapped = control
-        if found:
-            mapped = replace(control, mitigations=tuple(s.mitigation for s in found))
-        controls.append(mapped)
-        report.append(Mapped(mapped, found))
-    done = {item.control.id for item in report if item.suggestions}
-    warnings = [
-        warning
-        for warning in questionnaire.warnings
-        if not any(f"control {control_id} maps to no " in warning for control_id in done)
-    ]
-    return replace(questionnaire, controls=controls, warnings=warnings), report
+        found_by_id[control.id] = found
+        proposals[control.id] = [wording_link(s) for s in found]
+    mapped = add_automatic(questionnaire, proposals)
+    report = []
+    for control in mapped.controls:
+        counting = tuple(
+            s
+            for s in found_by_id.get(control.id, ())
+            if (link := control.link(s.mitigation)) is not None and link.source == "wording"
+        )
+        report.append(Mapped(control, counting))
+    return mapped, report
+
+
+def wording_link(suggestion: Suggestion) -> Link:
+    """The link a suggestion proposes: to validate, trusted after the words it rests on."""
+    from vigie.assess.links import CONFIDENCE
+
+    return Link(
+        suggestion.mitigation,
+        "wording",
+        "proposed",
+        CONFIDENCE[f"wording-{suggestion.confidence}"],
+        f"{suggestion.confidence} from the words: {', '.join(suggestion.terms)}",
+        "Vigie wording rules (data/keywords.json)",
+    )

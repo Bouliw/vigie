@@ -347,6 +347,8 @@ vigie assess audit.xlsx --map            # an audit's workbook, rated in words (
 vigie assess answers.csv --rule weakest  # each technique as hard as its weakest counter-measure
 vigie assess answers.csv --ai-offense    # ATLAS: the attacks where the adversary uses AI
 vigie assess answers.csv --lang fr       # the page and the summary in French
+vigie assess audit.xlsx --links review.xlsx      # links reviewed by an expert come first
+vigie assess answers.csv --convictions default   # add counter-measures MITRE does not list
 ```
 
 ![An assessment: the exposure index of ATT&CK and ATLAS, techniques by status, and the easiest way through](docs/assessment-preview.png)
@@ -363,12 +365,27 @@ The page, one HTML file that works offline, shows:
 
 - **The easiest way through**: the stages of an attack in order, for ATT&CK
   (information systems) and ATLAS (AI systems), each with the technique an
-  attacker would find the easiest given the maturity. The path is blocked at
-  the first stage where even the easiest technique is hindered. Click a stage
-  for all its techniques, their mitigations and the level of each one.
+  attacker would find the easiest given the maturity, and what the controls
+  hinder there. The path is blocked at the first stage where even the easiest
+  technique is hindered, never at a stage where a technique has no control in
+  place. Click a stage for all its techniques, their mitigations and the level
+  of each one.
+- **Why?** on any step or technique: the whole chain behind its status, from
+  the question, its rating and the auditor's comments, through the control and
+  the link to MITRE (who made it, how sure it is), to the MITRE mitigation and
+  its page, the rule and the computation. A **?** sits wherever a "Why?" does
+  not fit: the exposure index (what weighs most in it), each control (its links
+  and what it counters), each technique in the tables, the priorities (how they
+  are ranked) and the comparison with a baseline.
 - **An exposure index** from 0 to 100 per knowledge base, and the techniques
-  by status: facilitated, with no preventive control, partly hindered,
-  hindered, not assessed.
+  by status: facilitated, partly hindered, hindered, *no prevention possible*
+  (MITRE lists no counter-measure: only detection counts), *no control in
+  place* (MITRE lists some, none of your controls implements them), not
+  assessed.
+- **A trace** at the top: the versions of Vigie, ATT&CK and ATLAS, the rule,
+  the SHA-256 of each file read and of each rule set, and a fingerprint of the
+  results. The same files assessed the same way always give the same
+  fingerprint.
 - **The questionnaire**, to rate or change each control from 0 to 5: the whole
   page updates as you go. Answers are imported from and exported to CSV (it
   opens in Excel), Excel and JSON, and the page prints to PDF.
@@ -392,8 +409,9 @@ The page, one HTML file that works offline, shows:
   that became harder or easier to use, and the controls whose level changed.
 - **A one-page summary** to save as PDF (Export), for a steering committee.
 
-The generic questionnaire has one control per MITRE mitigation (86, in ten
-domains, from Identity and access to AI agents). Your own questionnaire works
+The generic questionnaire has one control per MITRE mitigation that can stop
+an attacker (84, in ten domains, from Identity and access to AI agents; threat
+intelligence programs inform defenders but counter no technique). Your own questionnaire works
 the same way: a table with a column naming each control, a column of MITRE
 mitigations or techniques it maps to, and a maturity column from 0 to 5
 (`--scale` for another top). Column names are matched loosely, in English or
@@ -424,6 +442,25 @@ questionnaire where every control speaks of AI. In "attaques augmentées par
 l'IA" or "AI-powered attacks" the AI is the attacker's, and it does not count.
 It is a reading aid: check the mapping with someone who knows the controls.
 
+Every link says who made it and how sure it is: an id in the questionnaire, an
+expert's review, the official mapping of a framework control the control cites
+(NIST SP 800-53, CRI Profile, CIS Controls, CSA CCM, from the
+[CTID Mappings Explorer](https://github.com/center-for-threat-informed-defense/mappings-explorer),
+upgraded to ATT&CK 19.2), or the words of the control. The links people made
+come first; automatic ones are kept aside until someone validates them. In the
+page, each proposed link can be validated (✓) or rejected (×), and the review
+exported as a mapping library that `--links` reads back for the next
+assessment. A links file can also be a CSV or an Excel table, one link per row
+(control, MITRE id or name, decision, and optionally `context` for a threat an
+expert relates to the control without saying it prevents it: shown, never
+counted). The page measures the automatic mapping
+on what was reviewed: the share of proposed links kept, and how far it agrees
+with the links people made.
+
+Expert convictions (`--convictions`, or the toggle in the page) add
+counter-measures MITRE does not list, each with its rationale and version. They
+are off by default, marked wherever they show, and recorded in the trace.
+
 ### Attacks augmented by AI
 
 ATLAS describes two kinds of techniques: attacks on your AI systems (prompt
@@ -452,20 +489,26 @@ with `vigie assess --demo`.
 
 ### How it is computed
 
+Every rule, with its formulas and weights, is in
+[`docs/assessment-method.md`](docs/assessment-method.md). In short:
+
 - A mitigation is as strong as the most mature control implementing it, and a
-  technique as hard as the strongest mitigation MITRE lists against it, its
-  sub-techniques' included. With `--rule weakest`, a technique is as hard as
-  the weakest of its assessed mitigations, and a control relieves a facilitated
-  technique only if raising it alone to level 4 would be enough.
+  technique as hard as the strongest mitigation MITRE lists against it (its
+  sub-techniques' only when MITRE lists none for the technique itself). With
+  `--rule weakest`, a technique is as hard as the weakest of its assessed
+  mitigations, and a control relieves a facilitated technique only if raising
+  it alone to level 4 would be enough.
 - With a maturity `m` on a 0-5 scale, `m/5` below 40% leaves a technique
   facilitated, below 80% partly hindered, and from 80% hindered. A technique
   MITRE lists no preventive mitigation for (most of Reconnaissance, many
-  Discovery techniques; "Pre-compromise" is not a control) has no preventive
-  control: detection is the defense.
+  Discovery techniques) cannot be prevented: detection is the defense.
+  "Pre-compromise", "Do Not Mitigate" and threat intelligence programs are not
+  counter-measures.
 - At each stage, the path takes a facilitated technique first, then one no
-  control prevents, then the least hindered; among equals, the one seen in the
-  logs, then the most common in real attacks: used by the most known groups,
-  campaigns and malware for ATT&CK, the most realized for ATLAS.
+  control can prevent, then the least hindered, unless a technique of the
+  stage has no control in place or no rated control; among equals, the one
+  seen in the logs, then the most common in real attacks: used by the most
+  known groups, campaigns and malware for ATT&CK, the most realized for ATLAS.
 - The exposure index is the mean of `1 - m/5` over the assessed techniques
   controls can prevent, weighted by how common each one is.
 - A group's sectors are read from its ATT&CK description ("has targeted
@@ -1218,6 +1261,10 @@ Vigie's code is released under the [MIT License](LICENSE), with these exceptions
 - `src/vigie/atlas/data/atlas.json` is a reduced copy of MITRE ATLAS,
   Copyright 2021-2026 MITRE, licensed under the
   [Apache License 2.0](src/vigie/atlas/data/LICENSE-ATLAS.txt).
+- `src/vigie/assess/data/ctid_mappings.json` is a modified extract of the
+  Mappings Explorer of the Center for Threat-Informed Defense (security control
+  frameworks mapped to ATT&CK), © 2024 MITRE, licensed under the
+  [Apache License 2.0](src/vigie/assess/data/LICENSE-CTID.txt).
 - The ids and names of the OWASP Top 10 for LLM Applications and for Agentic
   Applications in `src/vigie/owasp/` come from the OWASP GenAI Security
   Project, whose content is licensed under

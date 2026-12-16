@@ -1,0 +1,21 @@
+{
+  "format": "vigie-convictions",
+  "name": "Convictions shipped with Vigie",
+  "version": "2026.12.1",
+  "convictions": [
+    {
+      "id": "VC-001",
+      "mitigation": "M1017",
+      "techniques": ["T1589", "T1591"],
+      "rationale": "MITRE lists only Pre-compromise (M1056) against gathering identity and organization information, as it happens outside the organization. Much of what is gathered comes from people: professional profiles, posts on social networks, job offers, conference talks, answers to pretext calls. Training staff on what they disclose, and on pretexting, narrows what an adversary can collect. It does not remove what is already public: detection and monitoring of exposed data stay needed.",
+      "author": "Vigie maintainers",
+      "added": "2026-12-15",
+      "references": [
+        "https://attack.mitre.org/mitigations/M1056/",
+        "https://attack.mitre.org/mitigations/M1017/",
+        "https://attack.mitre.org/techniques/T1589/",
+        "https://attack.mitre.org/techniques/T1591/"
+      ]
+    }
+  ]
+}

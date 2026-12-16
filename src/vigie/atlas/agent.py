@@ -773,14 +773,24 @@ def _anthropic(env: Mapping[str, str]) -> Call:
             raise AgentError(f"the Anthropic API answered {exc.status_code}") from exc
         except anthropic.AnthropicError as exc:  # no credentials at all
             raise AgentError(f"the Anthropic API is not set up: {exc}") from exc
-        except TypeError as exc:  # an older SDK that does not know a parameter
-            raise AgentError("the anthropic package is too old: upgrade it") from exc
+        except TypeError as exc:
+            raise AgentError(_type_error(exc)) from exc
         if response.stop_reason == "refusal":
             raise AgentError("the model declined to answer this question")
         text = "".join(block.text for block in response.content if block.type == "text")
         return text, response.model
 
     return call
+
+
+def _type_error(exc: TypeError) -> str:
+    """What a ``TypeError`` from the SDK means: no credentials, or an SDK too old."""
+    text = str(exc).lower()
+    if "auth" in text or "api_key" in text or "api key" in text:
+        return "no Anthropic credentials: set ANTHROPIC_API_KEY"
+    if "unexpected keyword" in text:
+        return "the anthropic package is too old: upgrade it"
+    return f"the anthropic package failed: {exc}"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -19,6 +19,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from vigie import __version__, safeio
 from vigie.analysis import analyze
 from vigie.assess import questionnaire as questionnaires
+from vigie.assess.convictions import ConvictionError
+from vigie.assess.convictions import apply as apply_convictions
+from vigie.assess.convictions import load as load_convictions
 from vigie.assess.engine import (
     STATUS_LABELS,
     Assessment,
@@ -27,11 +30,24 @@ from vigie.assess.engine import (
     observed_techniques,
 )
 from vigie.assess.knowledge import ProfileError, default_knowledge
+from vigie.assess.links import (
+    LinkRecord,
+    LinksError,
+    add_automatic,
+    read_links,
+    reference_links,
+    resolve_named,
+)
+from vigie.assess.links import apply as apply_links
+from vigie.assess.links import library as links_library
+from vigie.assess.links import settle as settle_links
 from vigie.assess.offense import ai_offense, is_ai_offense
+from vigie.assess.references import data_info as references_info
 from vigie.assess.render import render_html as render_assessment_html
 from vigie.assess.render import render_json as render_assessment_json
 from vigie.assess.render import render_markdown as render_assessment_markdown
 from vigie.assess.suggest import map_questionnaire
+from vigie.assess.trace import Trace, package_digest, rules_digest
 from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import render_text, technique_context
 from vigie.attack import default_attack_data
@@ -373,6 +389,30 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="propose the MITRE mitigations of the controls that name none, from their "
         "wording (English or French), and write them to questionnaire-mapped.csv to check",
+    )
+    evaluate.add_argument(
+        "--links",
+        action="append",
+        type=Path,
+        metavar="FILE",
+        help="links made by people, to apply: an expert's mapping or a mapping library "
+        "exported from the page (.csv, .xlsx or .json, one row per control and MITRE id, "
+        "with an optional status validated/rejected/proposed); repeatable. People's links "
+        "come first: a control they map keeps Vigie's proposals aside",
+    )
+    evaluate.add_argument(
+        "--no-references",
+        action="store_true",
+        help="do not propose the ATT&CK techniques that official mappings (Center for "
+        "Threat-Informed Defense) relate to the framework controls a control cites "
+        "(NIST SP 800-53, CRI Profile, CIS Controls, CSA CCM)",
+    )
+    evaluate.add_argument(
+        "--convictions",
+        metavar="FILE",
+        help="expert convictions to count: links between mitigations and techniques that "
+        "MITRE does not make, versioned and justified (a .json file, or 'default' for the "
+        "set shipped with Vigie); they are marked as convictions wherever they count",
     )
     evaluate.add_argument(
         "--sector",
@@ -938,53 +978,93 @@ def _assess(args: argparse.Namespace) -> int:
         args.answers, logs, year = example.assessment, example.logs, example.year
         if example.sector and not (args.sector or args.group):
             args.sector = example.sector
+    trace = Trace()
     try:
         if args.answers:
-            questionnaire = questionnaires.load(args.answers, scale=scale, unmapped_ok=args.map)
+            questionnaire = questionnaires.load(args.answers, scale=scale, unmapped_ok=True)
+            trace.add_file("questionnaire", args.answers)
         else:
             questionnaire = questionnaires.generic()
+            trace.rules["generic questionnaire"] = package_digest("questionnaire.csv")
             if scale is not None and scale != questionnaire.scale:
                 questionnaire.scale = scale
     except questionnaires.QuestionnaireError as exc:
         hint = "vigie assess --template answers.csv writes a questionnaire to start from"
-        if "no column maps the controls to MITRE" in str(exc):
-            hint = "add --map: Vigie proposes the mitigations of each control from its wording"
         raise UsageError(str(exc), hint) from exc
-    knowledge = default_knowledge()
+    full = default_knowledge()  # names and ids are checked against all of MITRE
+    knowledge = full
     if args.ai_offense:
         knowledge = ai_offense(knowledge)
+        trace.rules["AI-augmented attacks profile"] = package_digest("ai_offense.json")
+    conviction_set = None
+    if args.convictions:
+        try:
+            conviction_set = load_convictions(args.convictions)
+            knowledge = apply_convictions(knowledge, conviction_set)
+        except ConvictionError as exc:
+            raise UsageError(f"--convictions: {exc}") from exc
+        if args.convictions != "default":
+            trace.add_file("convictions", args.convictions)
     profile = None
-    if args.sector or args.group:
+    if args.sector is not None or args.group:
         names = [name for value in args.group or [] for name in value.split(",") if name.strip()]
         try:
             profile = knowledge.profile(args.sector or "", names)
         except ProfileError as exc:
             raise UsageError(str(exc)) from exc
+    records: list[LinkRecord] = []
+    for path in args.links or []:
+        try:
+            records.extend(read_links(path))
+        except LinksError as exc:
+            raise UsageError(f"--links: {exc}") from exc
+        trace.add_file("links", path)
+    if args.no_references:
+        # Official mappings stay out, also as decisions kept in a mapping library.
+        records = [record for record in records if record.source != "reference"]
+    questionnaire = _link_questionnaire(
+        console, questionnaire, records, full, args.map, references=not args.no_references
+    )
+    if not args.no_references and any(
+        link.source == "reference"
+        for c in questionnaire.controls
+        for link in (*c.links, *c.standby)
+    ):
+        info = references_info()
+        trace.rules["framework mappings"] = (
+            f"CTID Mappings Explorer {info.get('source', {}).get('commit', '')[:12]}"
+        )
     baseline = None
     if args.baseline:
         try:
-            baseline = questionnaires.load(
-                args.baseline, scale=questionnaire.scale, unmapped_ok=args.map
-            )
+            # Its own scale: indexes and statuses are compared as shares of each scale.
+            baseline = questionnaires.load(args.baseline, scale=scale, unmapped_ok=True)
         except questionnaires.QuestionnaireError as exc:
             raise UsageError(f"--baseline: {exc}") from exc
+        trace.add_file("baseline", args.baseline)
+        baseline = _link_questionnaire(
+            console,
+            baseline,
+            records,
+            full,
+            args.map,
+            quiet=True,
+            references=not args.no_references,
+        )
+        for warning in baseline.warnings:
+            console.print(f"warning: baseline: {warning}", err=True)
+    if not args.map and not any(c.maps_to_something for c in questionnaire.controls):
+        raise UsageError(
+            "no control maps to a MITRE mitigation or technique",
+            "add --map: Vigie proposes the mitigations of each control from its wording",
+        )
     suggested: dict[str, list[dict[str, Any]]] = {}
     if args.map:
-        known = set(knowledge.mitigations)
-        questionnaire, mapped = map_questionnaire(questionnaire, known)
-        if baseline is not None:
-            baseline, _ = map_questionnaire(baseline, known)
-        for item in mapped:
-            if item.suggestions:
-                suggested[item.control.id] = [
-                    {
-                        "mitigation": s.mitigation,
-                        "score": s.score,
-                        "confidence": s.confidence,
-                        "terms": list(s.terms),
-                    }
-                    for s in item.suggestions
-                ]
+        trace.rules["wording rules"] = package_digest("keywords.json")
+        for control in questionnaire.controls:
+            wording = [link for link in control.links if link.source == "wording" and link.active]
+            if wording:
+                suggested[control.id] = [_suggestion_of(link) for link in wording]
     if example:
         questionnaire.title = example.title
     if args.title:
@@ -1000,6 +1080,7 @@ def _assess(args: argparse.Namespace) -> int:
         if args.rules
         else f"the {len(rules)} detection rules shipped with Vigie"
     )
+    trace.rules["detection rules"] = f"{len(rules)} rules, {rules_digest(rules)}"
     if logs:
         if example is None:
             what = f"analyzing {logs}"
@@ -1028,6 +1109,8 @@ def _assess(args: argparse.Namespace) -> int:
         detection_source=detection_source,
         baseline=baseline,
         rule=args.rule,
+        convictions=conviction_set,
+        trace=trace,
     )
     assessment.suggested = suggested
     args.output.mkdir(parents=True, exist_ok=True)
@@ -1037,6 +1120,15 @@ def _assess(args: argparse.Namespace) -> int:
         path.write_text("\ufeff" + _mapped_csv(questionnaire, suggested), encoding="utf-8")
         written.append(path)
         _mapping_summary(console, questionnaire, suggested)
+    if args.map or args.links:
+        path = args.output / "mapping-library.json"
+        library = links_library(
+            questionnaire,
+            generated_by=f"Vigie {assessment.vigie_version}",
+            digest=next((i.sha256 for i in trace.inputs if i.role == "questionnaire"), ""),
+        )
+        path.write_text(json.dumps(library, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        written.append(path)
     for fmt in formats:
         path = args.output / f"assessment.{fmt}"
         # The page and the summary are written in the chosen language; the JSON is data.
@@ -1068,6 +1160,62 @@ def _example(key: str) -> Demo:
         ) from None
 
 
+def _link_questionnaire(
+    console: Console,
+    questionnaire: questionnaires.Questionnaire,
+    records: list[LinkRecord],
+    knowledge: Any,
+    proposals: bool,
+    quiet: bool = False,
+    references: bool = True,
+) -> questionnaires.Questionnaire:
+    """Resolve the techniques named in words, apply people's links, then the official
+    mappings of the framework controls cited, then Vigie's reading of the wording."""
+    questionnaire = resolve_named(questionnaire, knowledge)
+    if records:
+        questionnaire, applied = apply_links(questionnaire, records, knowledge)
+        if not quiet:
+            context = sum(1 for record in records if record.role == "context")
+            console.print(
+                f"Links files: {applied.added} link(s) added, {applied.reviewed} reviewed"
+                + (f"; {context} give threat context only and do not count" if context else "")
+                + (
+                    f"; {applied.ignored} from another run left out (links this questionnaire"
+                    " or Vigie no longer makes)"
+                    if applied.ignored
+                    else ""
+                )
+                + "."
+            )
+            if applied.unmatched:
+                shown = ", ".join(sorted(set(applied.unmatched))[:8])
+                console.print(
+                    f"warning: --links: {len(applied.unmatched)} link(s) name no control: {shown}",
+                    err=True,
+                )
+            if applied.unknown:
+                shown = ", ".join(sorted(set(applied.unknown))[:8])
+                count = len(applied.unknown)
+                console.print(
+                    f"warning: --links: {count} unknown MITRE id(s) or name(s): {shown}", err=True
+                )
+    if references:
+        questionnaire = add_automatic(questionnaire, reference_links(questionnaire))
+    if proposals:
+        questionnaire, _ = map_questionnaire(questionnaire, set(knowledge.mitigations))
+    return settle_links(questionnaire)
+
+
+def _suggestion_of(link: questionnaires.Link) -> dict[str, Any]:
+    """A wording link as the suggestion it came from: "likely from the words: a, b"."""
+    confidence, _, words = link.basis.partition(" from the words: ")
+    return {
+        "mitigation": link.target,
+        "confidence": confidence or "possible",
+        "terms": [word for word in words.split(", ") if word],
+    }
+
+
 def _scale(value: int) -> int:
     try:
         return questionnaires.check_scale(value)
@@ -1077,6 +1225,22 @@ def _scale(value: int) -> int:
 
 def _write_template(console: Console, path: Path) -> int:
     questionnaire = questionnaires.generic()
+    if path.suffix.lower() not in (".json", ".csv", ".txt"):
+        raise UsageError("--template writes a .csv or a .json file")
+    if not path.parent.is_dir():
+        raise UsageError(f"--template: the folder {path.parent} does not exist")
+    try:
+        _write_template_file(questionnaire, path)
+    except OSError as exc:
+        raise UsageError(f"--template: cannot write {path}: {exc.strerror or exc}") from exc
+    console.print(
+        f"Wrote the generic questionnaire ({len(questionnaire.controls)} controls) to {path}. "
+        "Fill in the maturity column (0 to 5), then run: vigie assess " + str(path)
+    )
+    return 0
+
+
+def _write_template_file(questionnaire: questionnaires.Questionnaire, path: Path) -> None:
     if path.suffix.lower() == ".json":
         rows = questionnaires.to_rows(questionnaire)
         keys = ["id", "domain", "title", "description", "mitigations", "techniques"]
@@ -1090,18 +1254,11 @@ def _write_template(console: Console, path: Path) -> int:
             ensure_ascii=False,
         )
         path.write_text(text + "\n", encoding="utf-8")
-    elif path.suffix.lower() in (".csv", ".txt"):
+    else:
         # A byte order mark, so Excel opens the file as UTF-8; cells that a spreadsheet would
         # read as formulas are neutralized (vigie.safeio.csv_text).
         rows = questionnaires.to_rows(questionnaire)
         path.write_text("\ufeff" + safeio.csv_text(rows), encoding="utf-8")
-    else:
-        raise UsageError("--template writes a .csv or a .json file")
-    console.print(
-        f"Wrote the generic questionnaire ({len(questionnaire.controls)} controls) to {path}. "
-        "Fill in the maturity column (0 to 5), then run: vigie assess " + str(path)
-    )
-    return 0
 
 
 def _mapped_csv(

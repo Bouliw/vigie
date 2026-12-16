@@ -60,7 +60,12 @@ def ai_offense(knowledge: KnowledgeBase) -> KnowledgeBase:
         kept = tuple(
             sorted({m for m in mitigations if m not in not_counted and m in knowledge.mitigations})
         )
-        techniques.append(replace(technique, mitigations=kept, preventable=bool(kept)))
+        via = tuple(parent_id(a) for a in entry["attack"] if parent_id(a) in attack)
+        techniques.append(
+            replace(
+                technique, mitigations=kept, preventable=bool(kept), via=tuple(dict.fromkeys(via))
+            )
+        )
     profiled = replace(atlas, scope=SCOPE, techniques=tuple(techniques))
     frameworks = tuple(profiled if f.key == "atlas" else f for f in knowledge.frameworks)
     return replace(knowledge, frameworks=frameworks)

@@ -329,7 +329,7 @@ def test_sample_analysis_end_to_end(app):
     response, page = request(app, "GET", "/assess/assessment.html", token=None, cookie=TOKEN)
     assert response.status == 200
     data = json.loads(page.split(b'id="vigie-data">')[1].split(b"</script>")[0])
-    assert data["observed"] == {} and len(data["controls"]) == 86
+    assert data["observed"] == {} and len(data["controls"]) == 84
     # A late page gets the whole story again.
     assert events(app, f"/api/analyses/{job}/events", until={"done"})[-1][0] == "done"
     response, _ = request(app, "DELETE", f"/api/reports/{entry['id']}")

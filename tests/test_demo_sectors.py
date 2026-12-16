@@ -148,8 +148,8 @@ def test_the_questionnaires_are_the_generic_one_answered():
     generic = questionnaires.load(DEMO_ASSESSMENT)
     for key in SECTORS:
         questionnaire = questionnaires.load(demo_for(key).assessment)
-        assert len(questionnaire.controls) == 86
-        assert questionnaire.answered == 86
+        assert len(questionnaire.controls) == 84
+        assert questionnaire.answered == 84
         assert wording(questionnaire) == wording(generic)
         assert 6 <= sum(1 for c in questionnaire.controls if c.notes) <= 12
 
@@ -228,7 +228,7 @@ def test_assess_demo_uses_the_example(tmp_path, capsys, key):
     demo = demo_for(key)
     assert data["title"] == demo.title and data["source"] == "assessment.csv"
     assert data["profile"]["sector"] == demo.sector
-    assert data["controls"] == {"total": 86, "answered": 86}
+    assert data["controls"] == {"total": 84, "answered": 84}
     attack = next(f for f in data["frameworks"] if f["key"] == "attack")
     (low, high), seen_open, _ = EXPECTED_ASSESSMENT[key]
     assert low <= attack["exposure_index"] <= high
@@ -317,7 +317,7 @@ def test_the_app_analyzes_an_example_and_prefills_its_assessment(app):
     data = json.loads(page.split(b'id="vigie-data">')[1].split(b"</script>")[0])
     assert data["meta"]["title"] == "Fictitious bank (demo)"
     assert data["profile"]["sector"] == "financial"
-    assert len(data["controls"]) == 86
+    assert len(data["controls"]) == 84
     assert all(control["maturity"] is not None for control in data["controls"])
     mfa = next(control for control in data["controls"] if control["id"] == "M1032")
     assert mfa["maturity"] == 1 and mfa["notes"]

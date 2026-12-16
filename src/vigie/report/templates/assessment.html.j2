@@ -29,6 +29,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8 2.8 3.8v3.9c0 3.2 2.2 5.6 5.2 6.5 3-.9 5.2-3.3 5.2-6.5V3.8z"/></symbol>
   <symbol id="i-target" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-compare" viewBox="0 0 16 16"><path d="M5 2.5v11M11 2.5v11M2.5 5.5 5 3l2.5 2.5M8.5 10.5 11 13l2.5-2.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
   <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 7 9M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></symbol>
   <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
 </svg>
@@ -53,6 +54,8 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
         <div class="menu-list" id="export-menu" hidden>
           <button type="button" data-export="csv">{{ t("assess.export.csv") }}</button>
           <button type="button" data-export="json">{{ t("assess.export.json") }}</button>
+          <button type="button" data-export="library">{{ t("assess.export.library") }}</button>
+          <button type="button" data-export="library-csv">{{ t("assess.export.library_csv") }}</button>
           <button type="button" data-export="summary">{{ t("assess.export.summary") }}</button>
           <button type="button" data-export="md">{{ t("assess.export.md") }}</button>
         </div>
@@ -78,6 +81,11 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   </section>
   <p class="summary-only muted" id="summary-date"></p>
 
+  <details class="trace js-only" id="trace">
+    <summary><span class="ctx-k">{{ t("assess.page.trace") }}</span> <span id="trace-line"></span> <span class="edited" id="trace-edited" hidden>{{ t("assess.page.trace_edited") }}</span></summary>
+    <dl id="trace-details"></dl>
+  </details>
+
   <div class="context-bar js-only">
     <div class="ctx">
       <span class="ctx-k" id="ctx-profile"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg>{{ term("threat_profile", "assess.ctx.profile") }}</span>
@@ -88,6 +96,10 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       <span class="ctx-k" id="ctx-rule"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>{{ t("assess.ctx.rule") }}</span>
       <button type="button" class="pick" id="rule-btn" aria-pressed="false" aria-labelledby="ctx-rule rule-label" {{ ta(title="assess.ctx.rule_title") }}><span id="rule-label">{{ tx("assess.rule.strongest") }}</span></button>
       <span class="muted" id="offense-label" hidden>{{ t("assess.ctx.offense") }}</span>
+    </div>
+    <div class="ctx" id="conv-ctx" hidden>
+      <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>{{ t("assess.page.conv") }}</span>
+      <button type="button" class="pick" id="conv-btn" aria-pressed="true" {{ ta(title="assess.page.conv_title") }}><span id="conv-label"></span></button>
     </div>
     <div class="ctx">
       <span class="ctx-k" id="ctx-baseline"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>{{ t("assess.ctx.compare") }}</span>
@@ -100,6 +112,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 
   <p class="kpi-caption" id="kpi-caption"></p>
   <section class="kpis" id="kpis" {{ ta(aria_label="assess.kpi.label") }}></section>
+  <p class="coverage muted" id="coverage"></p>
   <p class="banner warn" id="warnings" hidden></p>
 
   <section class="section" id="chain" aria-labelledby="chain-h">
@@ -182,6 +195,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
         <h3>{{ t("assess.method.controls") }}</h3>
         <p>{{ prose("assess.method.controls_1_html") }}</p>
         <p>{{ prose("assess.method.controls_2_html", scale=meta.scale, facilitated=(meta.facilitated_below * 100) | round | int, hindered=(meta.hindered_from * 100) | round | int) }}</p>
+        <p>{{ prose("assess.method.no_level_html") }}</p>
       </div>
       <div>
         <h3>{{ t("assess.method.path") }}</h3>
@@ -192,6 +206,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
         <h3>{{ t("assess.method.profile") }}</h3>
         <p>{{ prose("assess.method.profile_1_html") }}{% if meta.ai_offense %} {{ prose("assess.method.profile_ai_html") }}{% endif %} {{ prose("assess.method.profile_2_html", source=method_source) }}</p>
         <p>{{ prose("assess.method.mapping_html") }}</p>
+        <p>{{ prose("assess.method.convictions_html") }}</p>
       </div>
       <div>
         <h3>{{ t("assess.method.limits") }}</h3>
@@ -213,7 +228,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <footer class="foot"><div class="wrap">
-  <p>{{ prose("assess.foot.made", version=meta.vigie_version, when=meta.generated_at) }}</p>
+  <p>{{ prose("assess.foot.made", version=meta.vigie_version, when=meta.generated_at) }}{% if meta.trace %} {{ prose("assess.foot.fingerprint_html", fp=meta.trace.fingerprint[:meta.trace.short]) }}{% endif %}</p>
   <p>{% for line in meta.copyright %}<span lang="en">{{ line }}</span> {% endfor %}{{ t("assess.foot.trademark") }}</p>
 </div></footer>
 
