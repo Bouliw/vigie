@@ -6,7 +6,7 @@ stable, versioned contract:
 | Format | Written by | Schema (JSON Schema draft 2020-12) |
 |---|---|---|
 | `vigie-assessment/1` | `vigie assess --format json` (`assessment.json`), and the `assess` tool of `vigie mcp` with `"detail": "full"` | [`assessment-1.schema.json`](../src/vigie/schemas/assessment-1.schema.json) |
-| `vigie-assessment-summary/1` | the `assess` tool of `vigie mcp`, by default | derived from the assessment's, served by `vigie mcp` as `vigie://schemas/assessment-summary-1` |
+| `vigie-assessment-summary/1` | the `assess` tool of `vigie mcp`, by default | [`assessment-summary-1.schema.json`](../src/vigie/schemas/assessment-summary-1.schema.json), derived from the assessment's |
 | `vigie-report/1` | `vigie analyze --format json` (`report.json`) | [`report-1.schema.json`](../src/vigie/schemas/report-1.schema.json) |
 
 The schemas ship inside the package (`vigie/schemas/`), so an installed Vigie always has
@@ -90,9 +90,12 @@ from vigie.schemas import schema
 Draft202012Validator(schema("assessment-1")).validate(document)
 ```
 
-`schema()` takes `assessment-1`, `assessment-summary-1` or `report-1`. The schemas
-use only local references (`#/$defs/...`): nothing is fetched to validate. Their `$id`
-is where the file lives in the repository, for reference.
+`schema()` takes `assessment-1`, `assessment-summary-1` or `report-1`; `vigie mcp`
+serves the same as `vigie://schemas/<name>`. The schemas use only local references
+(`#/$defs/...`): nothing is fetched to validate. Each `$id` is
+`https://bouliw.github.io/vigie/schemas/` followed by the schema's file name: a
+stable identifier of the format and its major version, which does not follow a
+branch or a release; the files themselves are the ones shipped in the package.
 
 ## Conventions
 
