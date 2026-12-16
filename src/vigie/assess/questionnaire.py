@@ -74,6 +74,8 @@ try:
     ZIP_ERRORS += (lzma.LZMAError,)
 except ImportError:  # a Python built without lzma cannot open such entries at all
     pass
+# A cell that starts like this is a formula to a spreadsheet (CSV injection).
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 NOT_ASSESSED = {
     "",
     "-",
@@ -356,7 +358,7 @@ def from_rows(
     unmapped_ok: bool = False,
 ) -> Questionnaire:
     """Build a questionnaire from table rows, the first recognizable one being the header."""
-    rows = [[str(cell).strip() for cell in row] for row in rows]
+    rows = [[read_cell(cell) for cell in row] for row in rows]
     header_index, columns = _find_header(rows)
     extra = _more_descriptions(rows[header_index] if rows else [], columns)
     if "title" not in columns and "id" not in columns:
@@ -469,8 +471,28 @@ def to_rows(questionnaire: Questionnaire) -> list[list[str]]:
 def to_csv(questionnaire: Questionnaire) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerows(to_rows(questionnaire))
+    writer.writerows([[csv_cell(cell) for cell in row] for row in to_rows(questionnaire)])
     return buffer.getvalue()
+
+
+def csv_cell(value: object) -> str:
+    """``value`` as a CSV cell a spreadsheet shows as text, never runs as a formula.
+
+    A cell that starts with = + - @, a tab or a carriage return gets an apostrophe
+    first, as Excel writes text that looks like a formula; :func:`read_cell` drops it
+    again, so a questionnaire written and read back keeps its values (a cell that
+    already starts with apostrophes before such a character gets one more).
+    """
+    text = str(value)
+    return "'" + text if text.lstrip("'").startswith(FORMULA_START) else text
+
+
+def read_cell(value: object) -> str:
+    """The text of a cell read from a table: the apostrophe of :func:`csv_cell` dropped."""
+    text = str(value)
+    if text[:1] == "'" and text.lstrip("'").startswith(FORMULA_START):
+        text = text[1:]
+    return text.strip()
 
 
 def read_xlsx(data: bytes) -> list[list[str]]:
@@ -487,7 +509,7 @@ def best_sheet(sheets: list[tuple[str, list[list[str]]]]) -> list[list[str]]:
     """
     best, best_count = sheets[0][1], 0
     for _name, rows in sheets:
-        clean = [[str(cell).strip() for cell in row] for row in rows]
+        clean = [[read_cell(cell) for cell in row] for row in rows]
         index, columns = _find_header(clean)
         if "id" not in columns and "title" not in columns:
             continue

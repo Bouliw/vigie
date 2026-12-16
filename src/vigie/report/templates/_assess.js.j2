@@ -402,6 +402,20 @@
     return n;
   }
 
+  // A cell that starts like a formula (= + - @, a tab, a carriage return) is exported with an
+  // apostrophe first, so that a spreadsheet shows it as text and never runs it; reading drops the
+  // apostrophe again (vigie/assess/questionnaire.py: csv_cell, read_cell).
+  var FORMULA = /^[=+\-@\t\r]/;
+  function csvCell(v) {
+    v = v === null || v === undefined ? "" : String(v);
+    if (FORMULA.test(v.replace(/^'+/, ""))) { v = "'" + v; }
+    return /[",\n\r;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function cellText(c) {
+    var v = String(c === undefined || c === null ? "" : c);
+    return (v.charAt(0) === "'" && FORMULA.test(v.replace(/^'+/, "")) ? v.slice(1) : v).trim();
+  }
+
   // ATT&CK groups named by id, name or alias, case ignored (vigie/assess/knowledge.py: profile).
   function groupIds(names) {
     var ids = [];
@@ -430,7 +444,7 @@
 
   // Exposed for the tests, which run this file in Node and compare with Python.
   if (typeof window.__vigieAssessTest === "function") {
-    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA, T: T, TN: TN, mapControls: mapControls, lang: LANG, normalizeText: normalizeText, presetProfile: presetProfile });
+    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA, T: T, TN: TN, mapControls: mapControls, lang: LANG, normalizeText: normalizeText, presetProfile: presetProfile, csvCell: csvCell });
     return;
   }
 
@@ -1368,7 +1382,7 @@
   function bestSheet(sheets) {
     var best = sheets[0], bestCount = 0;
     sheets.forEach(function (rows) {
-      var clean = rows.map(function (r) { return r.map(function (x) { return String(x === undefined || x === null ? "" : x).trim(); }); });
+      var clean = rows.map(function (r) { return r.map(cellText); });
       var h = findHeader(clean);
       if (!("id" in h.cols) && !("title" in h.cols)) { return; }
       var count = clean.slice(h.index + 1).filter(function (r) { return carriesAnswer(r, h.cols); }).length;
@@ -1378,7 +1392,7 @@
   }
 
   function fromRows(rows) {
-    rows = rows.map(function (r) { return r.map(function (c) { return String(c === undefined || c === null ? "" : c).trim(); }); });
+    rows = rows.map(function (r) { return r.map(cellText); });
     var best = findHeader(rows);
     var c = best.cols;
     var extra = moreDescriptions(rows[best.index] || [], c);
@@ -1555,15 +1569,15 @@
     var a = el("a"); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-    state.dirty = false;
   }
-  function csvCell(v) { v = v === null || v === undefined ? "" : String(v); return /[",\n\r;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  // Only a file of the answers keeps them: a pack's file, a report or a library does not.
   function exportCsv() {
     var rows = [["id", "domain", "control", "description", "mitigations", "techniques", "maturity", "notes"]];
     state.controls.forEach(function (c) {
       rows.push([c.id, c.domain, c.title, c.description, c.mitigations.join(" "), c.techniques.join(" "), c.maturity === null || c.maturity === undefined ? "" : c.maturity, c.notes]);
     });
     download(fileStem() + ".csv", "text/csv;charset=utf-8", "\ufeff" + rows.map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n");
+    state.dirty = false;
   }
   function resultsJson() {
     var r = state.result;
@@ -1963,7 +1977,7 @@
       var kind = e.target.getAttribute("data-export"); if (!kind) { return; }
       menu.hidden = true; menuBtn.setAttribute("aria-expanded", "false");
       if (kind === "csv") { exportCsv(); }
-      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
+      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); state.dirty = false; }
       else if (kind === "summary") { printSummary(); }
       else if (kind === "library") { exportLibrary(); }
       else if (kind === "report-pptx" || kind === "report-pdf") { openReport(kind === "report-pptx" ? "pptx" : "pdf"); }

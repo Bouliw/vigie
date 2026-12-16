@@ -718,7 +718,10 @@ const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
 const window = { __vigieAssessTest: function (api) {
   process.stdout.write(JSON.stringify({
     normalized: (input.texts || []).map(api.normalizeText),
-    profiles: (input.presets || []).map(api.presetProfile)
+    profiles: (input.presets || []).map(api.presetProfile),
+    cells: (input.cells || []).map(api.csvCell),
+    read: input.rows
+      ? api.fromRows(input.rows).controls.map(c => [c.title, c.domain, c.notes]) : null
   }));
 } };
 const document = { getElementById: () => ({ textContent: data }) };
@@ -778,6 +781,90 @@ def test_the_page_normalizes_wordings_as_python_does(tmp_path):
     ]
     html = render_html(assess(q.generic()))
     assert _page_api(tmp_path, html, texts=texts)["normalized"] == [normalize(t) for t in texts]
+
+
+HOSTILE_CELLS = [
+    '=HYPERLINK("http://attacker.example/","x")',
+    "+1+cmd|' /C calc'!A0",
+    "-2+3",
+    "@SUM(1)",
+    "\tTabbed",
+    "\rReturn",
+    "'=already quoted",
+    "''+twice",
+    "'not a formula",
+    "Plain text",
+    "a = b",
+]
+
+
+def test_csv_exports_never_start_a_cell_with_a_formula(tmp_path):
+    controls = [
+        q.Control(f"C{n}", text, domain=text, mitigations=("M1032",), notes=text)
+        for n, text in enumerate(HOSTILE_CELLS)
+    ]
+    questionnaire = q.Questionnaire(controls, title="t")
+    text = q.to_csv(questionnaire)
+    cells = [cell for row in csv_rows(text) for cell in row]
+    assert not [c for c in cells if c.startswith(q.FORMULA_START)]
+    assert "'=HYPERLINK" in text and "'@SUM(1)" in text
+    back = q.parse_csv(text)
+    assert [c.title for c in back.controls] == [t.strip() for t in HOSTILE_CELLS]
+    assert [c.notes for c in back.controls] == [t.strip() for t in HOSTILE_CELLS]
+    # vigie assess --map writes questionnaire-mapped.csv the same way.
+    answers = tmp_path / "answers.csv"
+    answers.write_text(
+        'id,control,maturity\nA,"=HYPERLINK(""http://x/"")",3\nB,MFA for remote access,2\n'
+    )
+    code = run("assess", str(answers), "--map", "-o", str(tmp_path / "out"), "--no-open")
+    assert code == 0
+    mapped = tmp_path / "out" / "questionnaire-mapped.csv"
+    first = csv_rows(mapped.read_text(encoding="utf-8-sig"))[1]
+    assert first[2] == '\'=HYPERLINK("http://x/")'
+    assert q.load(mapped).controls[0].title == '=HYPERLINK("http://x/")'
+
+
+def test_a_library_reads_back_the_cells_the_page_exports():
+    library = parse_library(
+        "control,mitigations,notes\n'=cmd|' /C calc'!A0,M1032,'@note\n", "lib.csv"
+    )
+    entry = next(iter(library.entries.values()))
+    assert entry.control == "=cmd|' /C calc'!A0" and entry.notes == "@note"
+
+
+def csv_rows(text: str) -> list[list[str]]:
+    import csv
+
+    return list(csv.reader(io.StringIO(text)))
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js")
+def test_the_page_writes_and_reads_csv_cells_as_python_does(tmp_path):
+    html = render_html(assess(q.generic()))
+    plain = [cell for cell in HOSTILE_CELLS if not set(cell) & set(',";\n\r')]
+    rows = [["id", "domain", "control", "notes", "mitigations"]]
+    rows += [
+        [f"C{n}", q.csv_cell(t), q.csv_cell(t), q.csv_cell(t), "M1032"]
+        for n, t in enumerate(HOSTILE_CELLS)
+    ]
+    got = _page_api(tmp_path, html, cells=plain, rows=rows)
+    assert got["cells"] == [q.csv_cell(cell) for cell in plain]
+    python = q.from_rows(rows)
+    assert got["read"] == [[c.title, c.domain, c.notes] for c in python.controls]
+    assert got["read"][0][0] == HOSTILE_CELLS[0]
+
+
+def test_only_an_export_of_the_answers_marks_them_saved():
+    script = (ROOT / "src" / "vigie" / "report" / "templates" / "_assess.js.j2").read_text()
+    download = script.split("function download(", 1)[1].split("\n  }\n", 1)[0]
+    assert "dirty" not in download  # a pack's file, a report or a library keeps the answers unsaved
+    export_csv = script.split("function exportCsv(", 1)[1].split("\n  }\n", 1)[0]
+    assert "state.dirty = false" in export_csv
+    json_export = next(line for line in script.splitlines() if 'kind === "json"' in line)
+    assert "state.dirty = false" in json_export
+    for name in ("exportLibrary", "exportMarkdown", "exportReport"):
+        body = script.split(f"function {name}(", 1)[1].split("\n  }\n", 1)[0]
+        assert "dirty" not in body, name
 
 
 def test_the_catalog_lists_what_a_translator_needs():

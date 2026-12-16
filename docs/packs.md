@@ -145,6 +145,9 @@ row whose wording matches its title, compared without case, accents,
 punctuation or plural marks. The page exports a questionnaire's mappings in
 this format (Export, *Mappings to MITRE, for a library*): a mapping proposed
 from wording is marked as such in `notes`, to check before it joins a library.
+A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is
+written with an apostrophe first, so that a spreadsheet never runs it as a
+formula; Vigie drops that apostrophe when it reads the file back.
 
 ## Extra words
 
