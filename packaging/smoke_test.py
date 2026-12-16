@@ -25,7 +25,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "authlog"
-ADDRESS = re.compile(r"Vigie is running at (http://127\.0\.0\.1:\d+)/\?token=([\w-]+)")
+ADDRESS = re.compile(r"Vigie is running at (http://127\.0\.0\.1:\d+)/\?code=([\w-]+)")
+TOKEN = re.compile(rb'<meta name="vigie-token" content="([\w-]+)">')
 PREFERRED_PORT = 47731
 
 
@@ -149,17 +150,39 @@ def check_time_zone(program: Path, work: Path, env: dict[str, str]) -> None:
     note("Time zone", f"analyze --tz Europe/Berlin read {events} events")
 
 
-def request(url: str, token: str, data: dict | None = None) -> tuple[int, bytes]:
-    headers = {"Cookie": f"vigie_token={token}"}
+def request(
+    url: str, cookie: str, token: str | None = None, data: dict | None = None
+) -> tuple[int, bytes]:
+    """As the app's page asks: the session cookie, and the token for the API."""
+    headers = {"Cookie": cookie}
+    if token:
+        headers["X-Vigie-Token"] = token
     body = None
     if data is not None:
         body = json.dumps(data).encode()
-        headers.update({"Content-Type": "application/json", "X-Vigie-Token": token})
+        headers["Content-Type"] = "application/json"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=60) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
+
+
+def open_app(base: str, code: str) -> tuple[str, str]:
+    """Open the printed address once, as the browser does: the session cookie and the token."""
+    with urllib.request.urlopen(f"{base}/?code={code}", timeout=60) as answer:
+        cookie = answer.headers["Set-Cookie"].split(";")[0]
+        found = TOKEN.search(answer.read())
+    if not found:
+        raise Failed("the page of the printed address carries no token")
+    try:
+        urllib.request.urlopen(f"{base}/?code={code}", timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 403:
+            raise Failed(f"the printed address opened twice: HTTP {exc.code}") from exc
+    else:
+        raise Failed("the printed address opens the app twice")
+    return cookie, found.group(1).decode()
 
 
 def check_app(program: Path, work: Path, env: dict[str, str]) -> None:
@@ -182,22 +205,23 @@ def check_app(program: Path, work: Path, env: dict[str, str]) -> None:
 
         found = wait_for("the app's address", started)
         assert isinstance(found, re.Match)
-        base, token = found.group(1), found.group(2)
+        base = found.group(1)
         print(f"The app answers at {base}")
-        status, page = request(base + "/", token)
+        cookie, token = open_app(base, found.group(2))
+        status, page = request(base + "/", cookie)
         if status != 200 or b"<title>Vigie" not in page:
             raise Failed(f"the app page: HTTP {status}")
-        status, body = request(base + "/api/analyses", token, {"source": "sample"})
+        status, body = request(base + "/api/analyses", cookie, token, {"source": "sample"})
         if status != 201:
             raise Failed(f"starting an analysis: HTTP {status} {body!r}")
         analysis = json.loads(body)["id"]
-        status, events = request(f"{base}/api/analyses/{analysis}/events", token)
+        status, events = request(f"{base}/api/analyses/{analysis}/events", cookie)
         if status != 200 or b"event: done" not in events:
             raise Failed(f"the analysis did not finish: {events[-500:]!r}")
-        status, report = request(f"{base}/reports/{analysis}/report.html", token)
+        status, report = request(f"{base}/reports/{analysis}/report.html", cookie)
         if status != 200 or b"AI Agent" not in report:
             raise Failed(f"the report of the analysis: HTTP {status}")
-        status, page = request(f"{base}/reports/{analysis}/assessment.html", token)
+        status, page = request(f"{base}/reports/{analysis}/assessment.html", cookie)
         if status != 200 or b'id="vigie-data"' not in page:
             raise Failed(f"the assessment crossed with the analysis: HTTP {status}")
         note("App", f"page served at {base}, sample analysis report of {len(report):,} bytes")

@@ -122,7 +122,8 @@ characters, very long events.
 - The Markdown report escapes every log value with `report/render.py:md`
   (backslash before `< > [ ] | * _` and the rest). Raw HTML and Markdown images
   never come from a log.
-- The app builds every value it shows with `textContent`.
+- The app builds every value it shows with `textContent`. Reports and
+  assessments run sandboxed, without the app's token (section 6).
 - Questionnaire, links and convictions text reaches Markdown in two ways:
   `assessment.md`, written by `assess/render.py` with `md`, and the Markdown
   export of the assessment page, built in the browser by
@@ -156,25 +157,55 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
   `assess`, error messages, and the HTML, Markdown and JSON reports).
 
-### 6. The local app: CSRF and DNS rebinding
+### 6. The local app: its session, CSRF and DNS rebinding
 
 `ui/server.py:Handler` takes the following counter-measures:
 
 - It listens on 127.0.0.1 only.
 - The `Host` header must name 127.0.0.1 or localhost with the app's port
   (`_check_host`), which defeats DNS rebinding.
-- A random token per launch becomes an HttpOnly, SameSite=Strict cookie
-  (`_login`).
-- Every request that changes something also needs the `X-Vigie-Token` header,
-  which another site cannot set. A foreign `Origin` is refused
-  (`_check_token`).
+- The address the browser is opened with carries a bootstrap code, never the
+  token: random, good once and for two minutes (`App.new_code`, `redeem`).
+  That address ends up in the browser's command line (`/proc/<pid>/cmdline` is
+  world-readable on Linux), in `app.log` and `install.log`, and in the
+  history: once opened, it is worth nothing. The page that answers the code
+  (`_bootstrap`) is the only one that carries the token; the page keeps it in
+  its origin's storage and drops the code from its address.
+- The session cookie (HttpOnly, SameSite=Strict, named after the port, a value
+  of its own) opens the pages and the event streams of jobs, nothing else
+  (`_check_token`, `DOCUMENT`). Browsers send the cookies of 127.0.0.1 to every
+  port of it, so another local web server can see it: with it alone, nobody
+  can start an analysis, read a path, upload, ask a model or open the user's
+  browser and file manager.
+- Every API request needs the `X-Vigie-Token` header, which another site
+  cannot set, reads included. A foreign `Origin` is refused (`_check_token`).
 - No CORS header is sent. Bodies have size limits. Pages carry a strict CSP
   and frame rules (`_send`).
 - A question names an alert of a report the app wrote, never the events, and
   the page cannot choose the provider (`_ask`).
 
-Tests: `test_ui.py` (section "Who may talk to it"),
-`test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`.
+The pages that show log content and third-party questionnaires (reports and
+assessments) run sandboxed: the app's iframes have `sandbox` without
+`allow-same-origin` (`app.html.j2`), and the server sends them with a CSP
+`sandbox` directive (`SANDBOX`), so they are sandboxed in a tab of their own
+too. They run in an origin of their own, without the app's token, cookie,
+storage or API: an escaping slip in a template could not drive the app. They
+get the theme from their address and from the app's messages, which must come
+from the parent window (`FRAMED_SCRIPT`). A report asks its questions through
+the app: it posts them to the parent at its own address, and the app sends them
+with its token, for the report it shows, then posts the answer back
+(`_app.js.j2`, `_report.js.j2`). The live report of a watch, which reloads
+itself from a sandboxed tab that the cookie does not follow, is opened by its
+address alone, which holds the 96 random bits of the watch. The standalone
+`report.html` carries a CSP of its own, as `assessment.html` does.
+
+Tests: `test_ui.py` (section "Who may talk to it",
+`test_pages_showing_log_content_are_sandboxed`,
+`test_the_report_asks_the_app_and_never_reads_its_page`),
+`test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`, and in
+Chrome, when Playwright is installed, `test_ui_browser.py` (the bootstrap, then
+every feature of the sandboxed pages: theme, questions, copy, links, exports,
+the live reload).
 
 ### 7. The update check
 
@@ -244,6 +275,12 @@ would run with the user's rights.
 
 ## Accepted risks
 
+- **The session cookie reaches other servers on 127.0.0.1.** Browsers do not
+  keep cookies apart by port. A local web server that logs cookies can open
+  the app's pages with it, reports included, as long as the app runs; it cannot
+  use the API. The pages' inline scripts are allowed by `'unsafe-inline'`
+  rather than by their hashes; the sandbox keeps a script injected in a report
+  away from the app.
 - **A model can still be wrong or steered.** Neutralizing the input lowers the
   odds, but no prompt is proof against injection. The answer stays an aid:
   it is labelled as such, flagged when it dismisses the alert, and never

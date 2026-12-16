@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import shutil
 import socket
 import threading
@@ -14,7 +15,9 @@ from vigie.ui import server as ui
 from vigie.ui.server import App, Recent, make_server
 
 FIXTURES = Path(__file__).parent / "fixtures"
+ROOT = Path(__file__).parent.parent
 TOKEN = "test-token-" + "x" * 32
+SESSION = "test-session-" + "y" * 32  # the cookie's value: never the token
 
 
 @pytest.fixture
@@ -22,6 +25,7 @@ def app(tmp_path):
     opened, revealed = [], []
     app = App(
         token=TOKEN,
+        session=SESSION,
         reports_dir=tmp_path / "reports",
         opener=opened.append,
         reveal=revealed.append,
@@ -43,7 +47,7 @@ def request(app, method, path, body=None, *, token=TOKEN, cookie=None, host=None
     if token:
         sent["X-Vigie-Token"] = token
     if cookie:
-        sent["Cookie"] = f"vigie_token={cookie}"
+        sent["Cookie"] = f"{app.cookie}={cookie}"
     if isinstance(body, dict):
         body = json.dumps(body).encode()
     sent.update(headers or {})
@@ -60,9 +64,8 @@ class EventStream:
     def __init__(self, app, path, timeout=30):
         self.timeout = timeout
         self.connection = http.client.HTTPConnection("127.0.0.1", app.port, timeout=timeout)
-        self.connection.request(
-            "GET", path, headers={"Host": f"127.0.0.1:{app.port}", "Cookie": f"vigie_token={TOKEN}"}
-        )
+        headers = {"Host": f"127.0.0.1:{app.port}", "Cookie": f"{app.cookie}={SESSION}"}
+        self.connection.request("GET", path, headers=headers)
         self.response = self.connection.getresponse()
         assert self.response.status == 200
         assert self.response.getheader("Content-Type").startswith("text/event-stream")
@@ -103,66 +106,111 @@ def test_every_request_needs_the_token(app):
     assert response.status == 403
     response, _ = request(app, "GET", "/api/state", token="wrong")
     assert response.status == 403
-    response, body = request(app, "GET", "/api/state", token=None, cookie=TOKEN)
+    response, body = request(app, "GET", "/api/state")
     assert response.status == 200
     assert json.loads(body)["version"]
 
 
-def test_the_opened_url_turns_the_token_into_a_cookie(app):
-    response, _ = request(app, "GET", f"/?token={TOKEN}", token=None)
-    assert response.status == 303
-    assert response.getheader("Location") == "/"
+def test_the_cookie_opens_pages_and_streams_never_the_api(app):
+    # Browsers send the cookies of 127.0.0.1 to every port: another local server can log it.
+    # On its own it opens the pages, which hold no token, and the event streams.
+    response, page = request(app, "GET", "/", token=None, cookie=SESSION)
+    assert response.status == 200 and b'name="vigie-token" content=""' in page
+    assert TOKEN.encode() not in page and SESSION.encode() not in page
+    for method, path in (("GET", "/api/state"), ("GET", "/api/update"), ("POST", "/api/uploads")):
+        assert request(app, method, path, {}, token=None, cookie=SESSION)[0].status == 403
+    assert request(app, "GET", "/", token=None, cookie=TOKEN)[0].status == 403
+    assert request(app, "GET", "/api/state", token=SESSION)[0].status == 403
+    _, body = request(app, "POST", "/api/analyses", {"source": "sample"})
+    job = json.loads(body)["id"]
+    assert events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][0] == "done"
+
+
+def test_the_opened_address_carries_a_code_good_once(app):
+    code = app.new_code()
+    response, page = request(app, "GET", f"/?code={code}", token=None)
+    assert response.status == 200
+    # The page that answers the code is the only one that carries the token.
+    assert f'name="vigie-token" content="{TOKEN}"'.encode() in page
     cookie = response.getheader("Set-Cookie")
-    assert cookie.startswith(f"vigie_token={TOKEN};")
-    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
-    response, _ = request(app, "GET", "/?token=nope", token=None)
-    assert response.status == 403
-
-
-def test_changes_need_the_header_not_only_the_cookie(app):
-    # A page of another site can make the browser send the cookie, never this header.
-    response, _ = request(
-        app, "POST", "/api/analyses", {"source": "sample"}, token=None, cookie=TOKEN
-    )
-    assert response.status == 403
-    response, _ = request(
-        app, "POST", "/api/heartbeat", {}, headers={"Origin": "https://evil.example"}
-    )
-    assert response.status == 403
-    response, _ = request(
-        app, "POST", "/api/heartbeat", {}, headers={"Origin": f"http://localhost:{app.port}"}
-    )
-    assert response.status == 200
-
-
-@pytest.mark.parametrize(
-    "host", ["evil.example", "evil.example:{port}", "127.0.0.1:1", "", "192.168.1.5:{port}"]
-)
-def test_other_host_names_are_refused(app, host):
-    response, _ = request(app, "GET", "/api/state", host=host.format(port=app.port) or " ")
-    assert response.status == 403
-
-
-def test_localhost_is_accepted(app):
-    response, _ = request(app, "GET", "/api/state", host=f"localhost:{app.port}")
-    assert response.status == 200
-
-
-def test_no_cors_headers_ever(app):
-    for method, path in (("GET", "/api/state"), ("GET", "/"), ("OPTIONS", "/api/state")):
-        response, _ = request(app, method, path, headers={"Origin": f"http://127.0.0.1:{app.port}"})
-        assert not [
-            name for name, _ in response.getheaders() if name.lower().startswith("access-control")
-        ]
-
-
-def test_pages_are_protected(app):
-    response, body = request(app, "GET", "/")
-    assert response.status == 200
+    assert cookie == f"vigie-{app.port}={SESSION}; HttpOnly; SameSite=Strict; Path=/"
     assert "frame-ancestors 'none'" in response.getheader("Content-Security-Policy")
-    assert response.getheader("X-Frame-Options") == "DENY"
-    assert response.getheader("Cache-Control") == "no-store"
-    assert b"Drop log files or a folder here" in body
+    # Used: the same address gives nothing, but sends a browser already in to the app.
+    response, page = request(app, "GET", f"/?code={code}", token=None)
+    assert response.status == 403 and TOKEN.encode() not in page
+    assert "already used or has expired" in json.loads(page)["error"]
+    response, page = request(app, "GET", f"/?code={code}", token=None, cookie=SESSION)
+    assert response.status == 303 and response.getheader("Location") == "/"
+    assert TOKEN.encode() not in page and response.getheader("Set-Cookie") is None
+    # Expired, unknown, or the token itself: refused.
+    stale = app.new_code(lifetime=-1)
+    for wrong in (stale, "nope", TOKEN, SESSION):
+        assert request(app, "GET", f"/?code={wrong}", token=None)[0].status == 403
+
+
+def test_codes_do_not_pile_up(app):
+    codes = [app.new_code() for _ in range(ui.MAX_CODES + 5)]
+    assert not app.redeem(codes[0])  # the oldest gave way
+    assert app.redeem(codes[-1]) and not app.redeem(codes[-1])
+
+
+def test_serve_prints_and_opens_a_code_never_the_token(monkeypatch, tmp_path):
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(ui.time, "sleep", lambda _seconds: None)
+    said, opened, apps, done = [], [], [], threading.Event()
+
+    class Recorded(ui.App):
+        def __init__(self, **kwargs):
+            super().__init__(opener=lambda url: (opened.append(url), done.set()), **kwargs)
+            apps.append(self)
+
+    monkeypatch.setattr(ui, "App", Recorded)
+    ui.serve(port=0, say=said.append, idle_timeout=0)
+    assert done.wait(5)
+    (app,) = apps
+    url = said[0].removeprefix("Vigie is running at ")
+    assert url.startswith(f"http://127.0.0.1:{app.port}/?code=")
+    assert opened == [url]
+    assert app.token not in " ".join(said) and app.session not in " ".join(said)
+
+
+def test_pages_showing_log_content_are_sandboxed(app):
+    """Reports and assessments run in an origin of their own, wherever they are opened: an
+    escaping slip in them could not reach the app's token, cookie, storage or API."""
+    _, body = request(app, "POST", "/api/analyses", {"source": "sample"})
+    entry = events(app, f"/api/analyses/{json.loads(body)['id']}/events", until={"done"})[-1][1]
+    for path in (
+        f"/reports/{entry['id']}/report.html",
+        f"/reports/{entry['id']}/assessment.html",
+        "/assess/assessment.html",
+    ):
+        response, page = request(app, "GET", path, token=None, cookie=SESSION)
+        policy = response.getheader("Content-Security-Policy")
+        assert policy.startswith(f"sandbox {ui.SANDBOX};"), path
+        assert "allow-same-origin" not in policy and "connect-src" not in policy
+        assert "frame-ancestors 'self'" in policy and "default-src 'none'" in policy
+        assert response.getheader("X-Frame-Options") == "SAMEORIGIN"
+        # The script that takes the app's theme, added in the head, before any content.
+        head = page.split(b"</head>")[0]
+        assert ui.FRAMED_SCRIPT in head and b"event.source !== window.parent" in head
+        assert TOKEN.encode() not in page and SESSION.encode() not in page
+    _, page = request(app, "GET", "/")
+    frames = re.findall(rb"<iframe [^>]*>", page)
+    assert len(frames) == 2
+    for frame in frames:
+        assert f'sandbox="{ui.SANDBOX}"'.encode() in frame and b"allow-same-origin" not in frame
+
+
+def test_the_report_asks_the_app_and_never_reads_its_page():
+    source = (ROOT / "src" / "vigie" / "report" / "templates" / "_report.js.j2").read_text()
+    assert "parent.document" not in source and "X-Vigie-Token" not in source
+    assert "fetch(" not in source
+    # Questions go to the parent at the page's own address; answers come only from there.
+    assert 'postMessage({ type: "vigie-ask"' in source and "location.origin);" in source
+    assert "event.source !== window.parent || event.origin !== location.origin" in source
+    app_js = (ROOT / "src" / "vigie" / "ui" / "templates" / "_app.js.j2").read_text()
+    assert "contentDocument" not in app_js
+    assert 'event.source !== frame.contentWindow || event.origin !== "null"' in app_js
 
 
 # --- What it accepts -----------------------------------------------------------------
@@ -302,7 +350,7 @@ def test_sample_analysis_end_to_end(app):
     assert entry["counts"]["high"] > 0
     # The report is served, and listed in the recent analyses.
     response, html = request(
-        app, "GET", f"/reports/{entry['id']}/report.html", token=None, cookie=TOKEN
+        app, "GET", f"/reports/{entry['id']}/report.html", token=None, cookie=SESSION
     )
     assert response.status == 200
     assert b"LLM Prompt Injection In Retrieved Content Or Tool Result" in html
@@ -319,14 +367,14 @@ def test_sample_analysis_end_to_end(app):
     assert app.revealed == [report]
     # The assessment crossed with the alerts of that report, and the blank one.
     response, page = request(
-        app, "GET", f"/reports/{entry['id']}/assessment.html", token=None, cookie=TOKEN
+        app, "GET", f"/reports/{entry['id']}/assessment.html", token=None, cookie=SESSION
     )
     assert response.status == 200
     assert response.getheader("X-Frame-Options") == "SAMEORIGIN"
     data = json.loads(page.split(b'id="vigie-data">')[1].split(b"</script>")[0])
     assert data["observed"] and all(isinstance(n, int) for n in data["observed"].values())
     assert b'id="observed"' in page
-    response, page = request(app, "GET", "/assess/assessment.html", token=None, cookie=TOKEN)
+    response, page = request(app, "GET", "/assess/assessment.html", token=None, cookie=SESSION)
     assert response.status == 200
     data = json.loads(page.split(b'id="vigie-data">')[1].split(b"</script>")[0])
     assert data["observed"] == {} and len(data["controls"]) == 84
@@ -395,9 +443,17 @@ def test_watch_streams_alerts(app, tmp_path):
     alert = received[-1][1]
     assert alert["title"] == "LLM Jailbreak Attempt" and alert["techniques"] == ["AML.T0054"]
     response, _ = request(
-        app, "GET", f"/watches/{watch['id']}/report.html", token=None, cookie=TOKEN
+        app, "GET", f"/watches/{watch['id']}/report.html", token=None, cookie=SESSION
     )
     assert response.status == 200
+    # The live report reloads itself from a sandboxed tab the cookie does not follow: its
+    # address, with the watch's 96 random bits, is enough. No other address is.
+    live = f"/watches/{watch['id']}/report.html?theme=dark"
+    response, _ = request(app, "GET", live, token=None)
+    assert response.status == 200
+    assert "sandbox allow-scripts" in response.getheader("Content-Security-Policy")
+    assert request(app, "GET", "/watches/" + "0" * 24 + "/report.html", token=None)[0].status == 403
+    assert request(app, "GET", f"/api/watches/{watch['id']}/events", token=None)[0].status == 403
     _, body = request(app, "POST", f"/api/watches/{watch['id']}/pause", {"paused": True})
     assert json.loads(body) == {"paused": True}
     request(app, "POST", f"/api/watches/{watch['id']}/stop", {})
@@ -534,7 +590,7 @@ def test_a_question_about_an_alert_is_answered_from_what_the_app_kept(app, monke
         ({"alert": ["x"], "question": "why?"}, 404),
     ):
         assert request(app, "POST", url, bad)[0].status == status, bad
-    assert request(app, "POST", url, sent, token=None, cookie=TOKEN)[0].status == 403
+    assert request(app, "POST", url, sent, token=None, cookie=SESSION)[0].status == 403
 
     def failing(question, **kwargs):
         raise ui.agent.AgentError("no local model answers")

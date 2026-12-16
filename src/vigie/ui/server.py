@@ -4,10 +4,17 @@ The server listens on 127.0.0.1 and hands out the same HTML report as
 ``vigie analyze``. Because it runs on the machine of a security analyst and
 reads logs, it is strict about who talks to it:
 
-* a random token is made at each launch and sent in the URL the browser opens;
-  the first page turns it into a cookie (HttpOnly, SameSite=Strict), and
-  every request needs it: as the cookie, and as an ``X-Vigie-Token`` header
-  for anything that changes something (a page of another site cannot set it);
+* the URL the browser opens carries a bootstrap code, good once and for a minute
+  or two: the first page exchanges it for a session cookie (HttpOnly,
+  SameSite=Strict, named after the port) and gives the page the app's token.
+  The address the browser was started with, printed in the log and kept in the
+  history, is useless once opened. The API needs the token, in an
+  ``X-Vigie-Token`` header that a page of another site cannot set; the cookie,
+  which browsers also send to every other server on 127.0.0.1, only opens the
+  pages and their event streams;
+* the pages that show log content (reports, the assessment) are sandboxed: they
+  run in an origin of their own, without the token, cookies or storage of the
+  app, and ask it for what they need with ``postMessage``;
 * the Host header must be ``127.0.0.1:<port>`` or ``localhost:<port>``, so a
   web page cannot reach the server through DNS rebinding;
 * no CORS header is ever sent, and request bodies have a size limit;
@@ -40,7 +47,6 @@ import webbrowser
 from collections.abc import Callable
 from datetime import datetime, timezone
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -80,7 +86,12 @@ MAX_UPLOAD_FILES = 5000
 MAX_DRAIN = 16 * 1024 * 1024  # a refused body up to this size is read away so the 413 gets through
 IDLE_TIMEOUT = 300.0  # seconds without any request before the server stops
 RECENT_LIMIT = 20
-COOKIE = "vigie_token"
+CODE_LIFETIME = 120.0  # seconds a bootstrap code can wait to be opened
+MAX_CODES = 16
+# What the pages showing log content may do, as an iframe of the app and on their own: run
+# their script, open links in new tabs (outside the sandbox), download exports and print.
+# Never allow-same-origin: they get an origin of their own, without the app's token.
+SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
 REPORT_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 # Questions answered at once: a local model serves one or two, more would only queue.
 ASKING = threading.BoundedSemaphore(2)
@@ -100,6 +111,34 @@ class _Slot:
 
 
 TOKEN_ID = re.compile(r"^[0-9a-f]{24}$")
+# Requests a browser makes without the header: page loads, and the event streams of jobs.
+DOCUMENT = re.compile(
+    r"^/(?:|reports/[^/]+/[^/]+|assess/[^/]+|watches/[^/]+/[^/]+|api/(?:analyses|watches)/[^/]+/events)$"
+)
+WATCH_REPORT = re.compile(r"^/watches/([0-9a-f]{24})/report\.html$")
+# Added by the app to the pages it frames: the theme comes from the address the app gave
+# (?theme=) and from the app's messages, which only the parent window may send; the
+# language follows the app's the same way.
+FRAMED_SCRIPT = b"""<script>
+(function () {
+  var root = document.documentElement;
+  var asked = /[?&]theme=(light|dark)(?:&|$)/.exec(location.search);
+  if (asked) { root.setAttribute("data-theme", asked[1]); }
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source !== window.parent || event.origin !== location.origin || !data) { return; }
+    if (data.type !== "vigie-theme") { return; }
+    if (data.theme === "light" || data.theme === "dark") {
+      root.setAttribute("data-theme", data.theme);
+    }
+    var lang = typeof data.lang === "string" && /^[a-z]{2}$/.test(data.lang) ? data.lang : null;
+    if (lang && window.VigieI18n) {
+      window.VigieI18n.set(lang, data.sources === "fr" ? "fr" : "en", true);
+    }
+  });
+})();
+</script>
+"""
 
 
 class HTTPError(Exception):
@@ -434,6 +473,7 @@ class App:
         self,
         *,
         token: str | None = None,
+        session: str | None = None,
         reports_dir: Path | None = None,
         idle_timeout: float = IDLE_TIMEOUT,
         opener: Callable[[str], Any] = webbrowser.open,
@@ -441,7 +481,9 @@ class App:
         updates: UpdateCheck | None = None,
         pack: Pack | None = None,
     ) -> None:
-        self.token = token or secrets.token_urlsafe(32)
+        self.token = token or secrets.token_urlsafe(32)  # the API's, in X-Vigie-Token
+        self.session = session or secrets.token_urlsafe(32)  # the cookie's: pages only
+        self._codes: dict[str, float] = {}  # bootstrap code -> when it expires (monotonic)
         self.pack = pack
         # Reports hold evidence: Vigie's data folder is for the user only (0700), even
         # when an earlier version made it readable by others.
@@ -473,6 +515,29 @@ class App:
 
     def touch(self) -> None:
         self.last_seen = time.monotonic()
+
+    @property
+    def cookie(self) -> str:
+        """Named after the port: two apps on this machine never take each other's cookie."""
+        return f"vigie-{self.port}"
+
+    def new_code(self, lifetime: float = CODE_LIFETIME) -> str:
+        """A bootstrap code for the address to open: good once, for ``lifetime`` seconds."""
+        code = secrets.token_urlsafe(24)
+        now = time.monotonic()
+        with self._lock:
+            self._codes = {c: end for c, end in self._codes.items() if end > now}
+            while len(self._codes) >= MAX_CODES:
+                del self._codes[next(iter(self._codes))]
+            self._codes[code] = now + lifetime
+        return code
+
+    def redeem(self, code: str) -> bool:
+        """Whether ``code`` is a bootstrap code still good; it is burned either way."""
+        with self._lock:
+            found = next((c for c in self._codes if hmac.compare_digest(c, code)), None)
+            end = self._codes.pop(found, 0.0) if found is not None else 0.0
+        return end > time.monotonic()
 
     def idle(self) -> bool:
         return time.monotonic() - self.last_seen > self.idle_timeout
@@ -521,12 +586,14 @@ class App:
                 return lang
         return "en"
 
-    def page(self, accept_language: str = "") -> str:
+    def page(self, accept_language: str = "", *, with_token: bool) -> str:
+        """The app's page; it carries the token only when it answers a bootstrap code."""
         icon = (ICONS_DIR / "vigie.svg").read_text(encoding="utf-8")
         texts = Texts(self.lang(accept_language), ("common", "glossary", "app", "tour"))
         template = self.templates.get_template("app.html.j2")
         return template.render(
-            token=self.token,
+            token=self.token if with_token else "",
+            sandbox=SANDBOX,
             max_upload=MAX_UPLOAD,
             version=__version__,
             rules=rule_count(self.ruleset()),
@@ -636,10 +703,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             url = urlsplit(self.path)
             self._check_host()
-            if method == "GET" and url.path == "/" and "token" in parse_qs(url.query):
-                self._login(parse_qs(url.query)["token"][0])
+            if method == "GET" and url.path == "/" and "code" in parse_qs(url.query):
+                self._bootstrap(parse_qs(url.query)["code"][0])
                 return
-            self._check_token(state_changing=method != "GET")
+            watch = WATCH_REPORT.match(url.path) if method == "GET" else None
+            if not (watch and watch.group(1) in self.app.watches):
+                # The live report of a watch is opened, and reloads itself, from a sandboxed
+                # tab that the cookie does not follow: its address, with the 96 random bits
+                # of the watch, is the key. Everything else needs the token or the cookie.
+                self._check_token(method, url.path)
             self.app.touch()
             self._route(method, url.path)
         except HTTPError as exc:
@@ -651,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         parts = [unquote(part) for part in path.strip("/").split("/")] if path != "/" else []
         if method == "GET" and not parts:
-            page = app.page(self.headers.get("Accept-Language") or "")
+            page = app.page(self.headers.get("Accept-Language") or "", with_token=False)
             self._send(page.encode("utf-8"), "text/html; charset=utf-8", page=True)
         elif method == "GET" and parts == ["api", "state"]:
             self._send_json(
@@ -747,29 +819,48 @@ class Handler(BaseHTTPRequestHandler):
         if host not in allowed:
             raise HTTPError(HTTPStatus.FORBIDDEN, "this server only answers to 127.0.0.1")
 
-    def _check_token(self, *, state_changing: bool) -> None:
+    def _check_token(self, method: str, path: str) -> None:
+        """The token in the header, for anything; the session cookie, for page loads and
+        event streams only (browsers send cookies of 127.0.0.1 to every port of it)."""
         header = self.headers.get("X-Vigie-Token")
-        cookie = SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
-        given = header if state_changing else (header or (cookie.value if cookie else None))
-        if not given or not hmac.compare_digest(given.encode(), self.app.token.encode()):
+        if header is not None:
+            if not hmac.compare_digest(header.encode(), self.app.token.encode()):
+                raise HTTPError(HTTPStatus.FORBIDDEN, "missing or wrong token")
+        elif not (method == "GET" and DOCUMENT.match(path) and self._has_session()):
             raise HTTPError(HTTPStatus.FORBIDDEN, "missing or wrong token")
         origin = self.headers.get("Origin")
         port = self.app.port
         if origin and origin not in {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}:
             raise HTTPError(HTTPStatus.FORBIDDEN, "cross-origin request")
 
-    def _login(self, token: str) -> None:
-        if not hmac.compare_digest(token.encode(), self.app.token.encode()):
-            raise HTTPError(HTTPStatus.FORBIDDEN, "wrong token")
+    def _has_session(self) -> bool:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == self.app.cookie:
+                return hmac.compare_digest(value.encode(), self.app.session.encode())
+        return False
+
+    def _bootstrap(self, code: str) -> None:
+        """The address the browser opened: its code, good once, gives the page with the
+        token and sets the session cookie."""
+        if not self.app.redeem(code):
+            if self._has_session():  # opened again in a browser already in: no new token
+                self.send_response(HTTPStatus.SEE_OTHER)
+                self.send_header("Location", "/")
+                self._common_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            raise HTTPError(
+                HTTPStatus.FORBIDDEN,
+                "this link was already used or has expired: open Vigie again from its icon, "
+                "or run vigie ui",
+            )
         self.app.touch()
-        self.send_response(HTTPStatus.SEE_OTHER)
-        self.send_header("Location", "/")
-        self.send_header(
-            "Set-Cookie", f"{COOKIE}={self.app.token}; HttpOnly; SameSite=Strict; Path=/"
-        )
-        self._common_headers()
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        accept = self.headers.get("Accept-Language") or ""
+        body = self.app.page(accept, with_token=True).encode("utf-8")
+        cookie = f"{self.app.cookie}={self.app.session}; HttpOnly; SameSite=Strict; Path=/"
+        self._send(body, "text/html; charset=utf-8", page=True, cookie=cookie)
 
     def _length(self, limit: int) -> int:
         if self.headers.get("Transfer-Encoding"):
@@ -1090,6 +1181,11 @@ class Handler(BaseHTTPRequestHandler):
     def _send_file(self, path: Path) -> None:
         self._send(path.read_bytes(), "text/html; charset=utf-8", report=True)
 
+    @staticmethod
+    def _framed(body: bytes) -> bytes:
+        """A report or assessment page with the script that takes the app's theme."""
+        return body.replace(b"</head>", FRAMED_SCRIPT + b"</head>", 1)
+
     def _send_json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         self._send(json.dumps(data).encode(), "application/json", status=status)
 
@@ -1101,20 +1197,35 @@ class Handler(BaseHTTPRequestHandler):
         status: HTTPStatus = HTTPStatus.OK,
         page: bool = False,
         report: bool = False,
+        cookie: str | None = None,
     ) -> None:
+        if report:
+            body = self._framed(body)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self._common_headers()
-        if page or report:
-            ancestors = "'self'" if report else "'none'"
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        if page:
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                f"img-src data: 'self'; connect-src 'self'; frame-src 'self'; "
-                f"frame-ancestors {ancestors}; base-uri 'none'; form-action 'none'",
+                "img-src data: 'self'; connect-src 'self'; frame-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
-            self.send_header("X-Frame-Options", "SAMEORIGIN" if report else "DENY")
+            self.send_header("X-Frame-Options", "DENY")
+        elif report:
+            # Log content and third-party questionnaires: sandboxed wherever the page is
+            # opened (in the app's iframe or in a tab of its own), an origin of its own,
+            # nothing to fetch. It asks the app for what it needs (postMessage).
+            self.send_header(
+                "Content-Security-Policy",
+                f"sandbox {SANDBOX}; default-src 'none'; script-src 'unsafe-inline'; "
+                "style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; "
+                "base-uri 'none'; form-action 'none'",
+            )
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1178,7 +1289,9 @@ def serve(
     say = say or _say
     app = App(idle_timeout=idle_timeout, pack=pack)
     server = bind(app, port)
-    url = f"http://127.0.0.1:{app.port}/?token={app.token}"
+    # A bootstrap code, not the token: this address ends up in the browser's command line,
+    # the app's log and the history, and is useless once opened.
+    url = f"http://127.0.0.1:{app.port}/?code={app.new_code()}"
 
     def watchdog() -> None:
         while True:

@@ -96,8 +96,25 @@
   // ---- State, kept for this tab across reloads (and across `vigie watch` rewrites) ----
   var refresh = parseInt(doc.body.getAttribute("data-refresh") || "0", 10);
   var KEY = "vigie:" + location.pathname;
+  // A page the Vigie app serves runs sandboxed, without storage: there the state of the tab
+  // lives in window.name, which a reload keeps (and a page of another site does not see).
+  var store = (function () {
+    try {
+      var session = window.sessionStorage;
+      session.getItem(KEY);
+      return { get: function () { return session.getItem(KEY); }, set: function (v) { session.setItem(KEY, v); } };
+    } catch (e) {
+      return {
+        get: function () {
+          try { var all = JSON.parse(window.name || "{}"); return typeof all[KEY] === "string" ? all[KEY] : null; } catch (x) { return null; }
+        },
+        set: function (v) { var all = {}; all[KEY] = v; window.name = JSON.stringify(all); }
+      };
+    }
+  })();
   var saved = null;
-  try { saved = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (e) { saved = null; }
+  try { saved = JSON.parse(store.get() || "null"); } catch (e) { saved = null; }
+  if (!saved || typeof saved !== "object") { saved = null; }
   var returning = !!(refresh && saved && saved.live);
   var state = { levels: [], q: "", fw: "all", facet: null, open: {}, seen: {}, paused: false };
   if (saved) {
@@ -111,7 +128,7 @@
     copy.live = !!refresh;
     copy.y = window.scrollY;
     if (extra) { Object.keys(extra).forEach(function (k) { copy[k] = extra[k]; }); }
-    try { sessionStorage.setItem(KEY, JSON.stringify(copy)); } catch (e) { /* private mode */ }
+    try { store.set(JSON.stringify(copy)); } catch (e) { /* private mode */ }
   }
 
   // ---- Theme ----
@@ -739,14 +756,20 @@
   }
 
 {% endraw %}{% if r.atlas_context %}{% raw %}
-  // ---- Agent mode: a question about an alert, when the Vigie app serves this page ----
+  // ---- Agent mode: a question about an alert, when the Vigie app shows this page ----
+  // The app shows it sandboxed, in an origin of its own, without the app's token: questions
+  // go to the app (the parent window, at this page's own address) with postMessage, and the
+  // app sends the answer back. Nothing else is taken from a message.
   var served = /^\/reports\/([0-9a-f-]+)\/report\.html$/.exec(location.pathname);
-  var appToken = null;
-  try {
-    if (served && window.parent !== window) {
-      appToken = window.parent.document.querySelector('meta[name="vigie-token"]').getAttribute("content");
-    }
-  } catch (e) { appToken = null; }
+  var pending = {};
+  var asked = 0;
+  var askApp = function (alertId, question) {
+    return new Promise(function (resolve, reject) {
+      asked += 1;
+      pending[asked] = { resolve: resolve, reject: reject };
+      window.parent.postMessage({ type: "vigie-ask", id: asked, alert: alertId, question: question, lang: VigieI18n.lang() }, location.origin);
+    });
+  };
   var ATLAS_REF = /(AML\.(?:TA|T|M|CS)\d+(?:\.\d+)?(?: \[unverified: [^\]]*\])?)/;
   var el = function (tag, cls, text) {
     var node = doc.createElement(tag);
@@ -803,7 +826,8 @@
       status === 400 ? "report.ask.err_invalid" : "report.ask.err_provider";
     return { text: T(key, { max: 1000 }), detail: reply && reply.error };
   };
-  if (served && appToken) {
+  var enableAsk = function () {
+    enableAsk = function () {};  // once
     $$("[data-ask]").forEach(function (box) {
       var card = box.closest(".card");
       var input = $("input", box);
@@ -817,15 +841,8 @@
         out.textContent = "";
         out.appendChild(el("p", "ask-q", question));
         out.appendChild(el("p", "ask-meta", T("report.ask.waiting")));
-        fetch("/api/reports/" + served[1] + "/ask", {
-          method: "POST",
-          headers: { "X-Vigie-Token": appToken, "Content-Type": "application/json" },
-          body: JSON.stringify({ alert: card.id, question: question, lang: VigieI18n.lang() })
-        }).then(function (res) {
-          return res.json().catch(function () { return {}; }).then(function (reply) {
-            if (!res.ok) { var err = new Error("ask"); err.problem = askError(res.status, reply); throw err; }
-            showAnswer(out, question, reply);
-          });
+        askApp(card.id, question).then(function (reply) {
+          showAnswer(out, question, reply);
         }).catch(function (err) {
           var problem = err.problem || { text: T("report.ask.err_network") };
           out.textContent = "";
@@ -844,6 +861,23 @@
       });
       $(".ask-send", box).addEventListener("click", function () { send(input.value); });
       input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); send(input.value); } });
+    });
+  };
+  if (served && window.parent !== window) {
+    window.addEventListener("message", function (event) {
+      var data = event.data;
+      if (event.source !== window.parent || event.origin !== location.origin || !data) { return; }
+      if (data.type === "vigie-app" && data.ask === true) { enableAsk(); }
+      if (data.type === "vigie-answer" && pending[data.id]) {
+        var waiting = pending[data.id];
+        delete pending[data.id];
+        if (data.ok === true && data.answer && typeof data.answer === "object") { waiting.resolve(data.answer); }
+        else {
+          var err = new Error("ask");
+          err.problem = askError(typeof data.status === "number" ? data.status : 0, { error: data.error, code: data.code, args: data.args });
+          waiting.reject(err);
+        }
+      }
     });
   }
 {% endraw %}{% endif %}{% raw %}

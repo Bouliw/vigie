@@ -1,0 +1,207 @@
+"""The app in a real browser: its session, and the sandboxed pages that show log content.
+
+The report and the assessment run in sandboxed frames, in an origin of their own
+without the app's token, cookies or storage; the live report of a watch runs
+sandboxed in a tab of its own. These tests check, in Chrome, that every feature
+of those pages still works that way: the theme, questions to the model, copy
+buttons, links, exports, and the live reload. They need Playwright and Chrome
+and are skipped without them.
+"""
+
+import json
+import os
+import re
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+from vigie.ui import server as ui  # noqa: E402
+from vigie.updates import UpdateCheck  # noqa: E402
+
+CHROME = os.environ.get("VIGIE_TEST_CHROME") or shutil.which("google-chrome")
+pytestmark = pytest.mark.skipif(not CHROME, reason="needs Chrome (or VIGIE_TEST_CHROME)")
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIGIE_CONFIG_DIR", str(tmp_path / "config"))
+    opened = []
+    app = ui.App(
+        reports_dir=tmp_path / "reports",
+        opener=opened.append,
+        reveal=lambda path: None,
+        updates=UpdateCheck(environ={"VIGIE_NO_UPDATE_CHECK": "1"}),
+    )
+    server = ui.make_server(app, 0)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.start()
+    yield app
+    server.shutdown()
+    server.server_close()
+    thread.join()
+    app.close()
+
+
+@pytest.fixture
+def page(browser, app):
+    context = browser.new_context()
+    origin = f"http://127.0.0.1:{app.port}"
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    # Nothing leaves this machine: links to MITRE get a stand-in page.
+    context.route(re.compile(r"^https://"), lambda route: route.fulfill(body="elsewhere"))
+    page = context.new_page()
+    page.goto(f"{origin}/?code={app.new_code()}")
+    page.wait_for_selector("#home-title")
+    yield page
+    context.close()
+
+
+def until(target, expression, timeout=30.0):
+    """Wait for ``expression`` to be true in a page or frame. (Playwright's wait_for_function
+    evaluates a string in the page, which the pages' policy refuses: no eval.)"""
+    deadline = time.monotonic() + timeout
+    while not target.evaluate(expression):
+        assert time.monotonic() < deadline, expression
+        time.sleep(0.05)
+
+
+def frame_at(page, part):
+    for _ in range(200):
+        for frame in page.frames:
+            if part in frame.url:
+                frame.wait_for_load_state()
+                return frame
+        page.wait_for_timeout(50)
+    raise AssertionError(f"no frame at {part}")
+
+
+def test_the_app_opens_from_its_code_then_forgets_it(page, app):
+    origin = f"http://127.0.0.1:{app.port}"
+    assert page.url == f"{origin}/"  # the code is gone from the address and the history
+    assert page.evaluate("localStorage.getItem('vigie-token')") == app.token
+    assert page.evaluate("document.querySelector('meta[name=\"vigie-token\"]')") is None
+    token = "{headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}}"
+    assert page.evaluate(f"fetch('/api/state', {token}).then(r => r.status)") == 200
+    # A reload, then another tab: the page has no token, the app takes it from storage.
+    page.reload()
+    page.wait_for_selector("#home-title")
+    other = page.context.new_page()
+    other.goto(f"{origin}/")
+    other.wait_for_selector("#check-updates:not([disabled]), #check-updates[disabled]")
+    assert other.evaluate("localStorage.getItem('vigie-token')") == app.token
+    # The cookie alone does not open the API.
+    assert other.evaluate("fetch('/api/state').then(r => r.status)") == 403
+
+
+def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch):
+    def fake(question, **kwargs):
+        text, citations = ui.agent.verify(
+            f"About {kwargs['alert'].title}: apply AML.M0024.", kwargs["atlas"]
+        )
+        return ui.agent.Answer(text, "local", "stub-model", citations)
+
+    monkeypatch.setattr(ui.agent, "ask", fake)
+    page.click("#sample")
+    until(page, "/^#\\/report\\//.test(location.hash)", timeout=60)
+    report = frame_at(page, "/reports/")
+    assert "?theme=" in report.url
+    # An origin of its own: no app token, no parent page, no storage.
+    assert report.evaluate("self.origin") == "null"
+    for reach in ("parent.document.title", "localStorage.length", "document.cookie"):
+        tried = f"(() => {{ try {{ {reach}; return 'open'; }} catch (e) {{ return 'blocked'; }}"
+        tried += " })()"
+        assert report.evaluate(tried) == "blocked", reach
+    assert app.token not in report.content()
+    # The theme follows the app's switch.
+    before = page.evaluate("document.documentElement.getAttribute('data-theme') || ''")
+    page.click("#theme")
+    after = page.evaluate("document.documentElement.getAttribute('data-theme')")
+    assert after != before
+    until(report, f"document.documentElement.getAttribute('data-theme') === '{after}'")
+    # A question about an alert goes through the app and comes back.
+    card = report.locator(".card:has([data-ask])").first
+    card.locator(".why").click()
+    box = card.locator("[data-ask]")
+    box.wait_for(state="visible")
+    box.locator("input").fill("How do I fix it?")
+    box.locator(".ask-send").click()
+    answer = box.locator(".ask-a")
+    answer.wait_for(timeout=30_000)
+    assert "apply AML.M0024" in answer.inner_text()
+    assert box.locator(".id-ok").first.inner_text() == "AML.M0024"
+    # A copy button writes the clipboard.
+    copy = card.locator(".tech-head .copy").first
+    copy.click()
+    page.wait_for_timeout(200)
+    copied = page.evaluate("navigator.clipboard.readText()")
+    assert re.fullmatch(r"(T|AML\.T)\d{4}(\.\d{3})?", copied)
+    # "Read more" in a technique's popover opens MITRE in a tab of its own, out of the sandbox.
+    card.locator("[data-technique]").first.click()
+    more = report.locator("#popover a[target=_blank]")
+    more.wait_for(state="visible")
+    with page.context.expect_page() as popup:
+        more.click()
+    popup.value.wait_for_load_state()
+    assert popup.value.url.startswith("https://")
+    assert popup.value.evaluate("self.origin") == re.match(r"https://[^/]+", popup.value.url)[0]
+
+
+def test_the_assessment_runs_sandboxed_and_exports(page, app):
+    page.click('a[data-tab="assess"]')
+    assess = frame_at(page, "/assess/assessment.html")
+    assert assess.evaluate("self.origin") == "null"
+    theme = page.evaluate("document.documentElement.getAttribute('data-theme') || 'light'")
+    page.click("#theme")
+    flipped = "dark" if theme == "light" else "light"
+    until(assess, f"document.documentElement.getAttribute('data-theme') === '{flipped}'")
+    assess.click("#export-btn")
+    with page.expect_download() as download:
+        assess.click('[data-export="csv"]')
+    assert download.value.suggested_filename.endswith(".csv")
+
+
+def test_the_live_report_of_a_watch_reloads_sandboxed(page, app, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    shutil.copy(FIXTURES / "agentlog" / "agent_benign.jsonl", log)
+    page.click('a[data-tab="watch"]')
+    page.fill("#watch-path", str(tmp_path))
+    page.click("#watch-form button[type=submit]")
+    page.wait_for_selector("#watching:not([hidden])")
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write((FIXTURES / "agentlog" / "agent_jailbreak.jsonl").read_text("utf-8"))
+    page.wait_for_selector("#feed li", timeout=30_000)
+    loads = []
+    with page.context.expect_page() as popup:
+        page.click("#w-report")
+    live = popup.value
+    live.on("response", lambda r: loads.append(r.status) if "/watches/" in r.url else None)
+    live.wait_for_selector(".card")
+    assert live.evaluate("self.origin") == "null"
+    theme = page.evaluate("document.documentElement.getAttribute('data-theme') || ''")
+    if theme:
+        assert live.evaluate("document.documentElement.getAttribute('data-theme')") == theme
+    # A filter set before the page reloads itself is still set after (kept in window.name).
+    chip = live.locator(".chip-sev:not(:disabled)").first
+    level = chip.get_attribute("data-level")
+    chip.click()
+    deadline = time.monotonic() + 30
+    while len(loads) < 1 and time.monotonic() < deadline:
+        live.wait_for_timeout(250)
+    assert loads and all(status == 200 for status in loads), loads
+    live.wait_for_selector(f'.chip-sev[data-level="{level}"][aria-pressed="true"]')
+    state = json.loads(live.evaluate("window.name"))
+    assert any(key.startswith("vigie:/watches/") for key in state)

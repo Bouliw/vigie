@@ -143,7 +143,7 @@ def test_the_app_wears_the_pack(tmp_path):
     )
     app = App(token="t" * 32, reports_dir=tmp_path / "reports", pack=load_pack(folder))
     try:
-        page = app.page("en-US,en;q=0.9")
+        page = app.page("en-US,en;q=0.9", with_token=True)
     finally:
         app.close()
     assert "--accent: #0b5fff;" in page

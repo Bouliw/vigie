@@ -182,7 +182,7 @@ def test_live_and_final_report(tmp_path, auth_log):
     assert ">events analyzed</span>" in html
     watcher.write_report(live=False)
     html = watcher.report_path.read_text(encoding="utf-8")
-    assert "http-equiv" not in html
+    assert 'http-equiv="refresh"' not in html
     assert "ran from 2024-03-11 00:00:00Z to 2024-03-11 00:00:00Z" in html
     assert not list(watcher.report_path.parent.glob(".*.tmp"))
 
@@ -210,7 +210,7 @@ def test_run_writes_the_final_report_on_ctrl_c(tmp_path):
     watcher, _ = make_watcher(tmp_path, [source])
     watcher.run(interval=0)
     assert source.closed
-    assert "http-equiv" not in watcher.report_path.read_text(encoding="utf-8")
+    assert 'http-equiv="refresh"' not in watcher.report_path.read_text(encoding="utf-8")
 
 
 # --- Command line --------------------------------------------------------------------
