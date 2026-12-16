@@ -223,8 +223,13 @@ class Answer:
     provider: str
     model: str
     citations: tuple[Citation, ...]
-    # What the reader should know before trusting the answer (see warnings_for).
-    warnings: tuple[str, ...] = ()
+    # What the reader should know before trusting the answer: codes of WARNINGS.
+    warning_codes: tuple[str, ...] = ()
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """The warnings in English, for the terminal (the pages translate the codes)."""
+        return tuple(WARNINGS[code] for code in self.warning_codes)
 
     @property
     def unverified(self) -> tuple[str, ...]:
@@ -331,7 +336,7 @@ def ask(
         provider=name,
         model=neutralize(clean(model))[:200],
         citations=citations,
-        warnings=warnings_for(marked, alert),
+        warning_codes=warning_codes(marked, alert),
     )
 
 

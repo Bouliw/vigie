@@ -1001,9 +1001,7 @@ class Handler(BaseHTTPRequestHandler):
             "citations": [vars(citation) for citation in answer.citations],
             "warnings": list(answer.warnings),
             # The same warnings as codes, for the page to show in its language.
-            "warning_codes": [
-                code for code, text in agent.WARNINGS.items() if text in answer.warnings
-            ],
+            "warning_codes": list(answer.warning_codes),
         }
 
     def _assessment(self, report_id: str | None) -> bytes:

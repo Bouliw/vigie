@@ -724,9 +724,9 @@
     "word.mitigations": "mesures",
     "word.logs": "journaux",
     "word.detection_rules": "règles de détection",
-    "ask.answer_label": "Réponse d'un modèle de langage : une aide, pas un verdict",
-    "ask.warn.injection": "Les événements de cette alerte contiennent du texte destiné à un modèle de langage (instructions, fausses balises ou rôles, caractères cachés) : la réponse a pu être orientée par lui.",
-    "ask.warn.dismissal": "La réponse qualifie l'alerte d'inoffensive, de faux positif ou de test, ou emploie ces mots : la réponse d'un modèle ne clôt jamais une alerte. Vérifiez les événements vous-même.",
-    "ask.warn.links": "La réponse contient des adresses web ou des liens. Ils sont affichés en texte brut : ne les ouvrez que si vous savez où ils mènent."
+    "ask.answer_label": "Réponse d'un modèle de langage : une aide, pas un verdict",
+    "ask.warn.injection": "Les événements de cette alerte contiennent du texte destiné à un modèle de langage (instructions, fausses balises ou rôles, caractères cachés) : la réponse a pu être orientée par lui.",
+    "ask.warn.dismissal": "La réponse qualifie l'alerte d'inoffensive, de faux positif ou de test, ou emploie ces mots : la réponse d'un modèle ne clôt jamais une alerte. Vérifiez les événements vous-même.",
+    "ask.warn.links": "La réponse contient des adresses web ou des liens. Ils sont affichés en texte brut : ne les ouvrez que si vous savez où ils mènent."
   }
 }

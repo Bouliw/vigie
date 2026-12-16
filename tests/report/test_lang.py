@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from vigie.analysis import analyze
+from vigie.atlas import agent
 from vigie.cli import main
 from vigie.demo import DEMO_LOGS, DEMO_YEAR
 from vigie.i18n import namespace
@@ -91,6 +92,7 @@ def test_every_text_the_page_names_is_in_both_languages():
         used |= {f"report.maturity.{value}", f"report.maturity.{value}_note"}
     used |= {f"report.duration.{unit}" for unit in ("year", "month", "day", "hour", "minute")}
     used |= {f"report.ask.q_{name}" for name in ("serious", "next", "fix")}
+    used |= {f"report.ask.warn.{code}" for code in agent.WARNINGS}
     used |= {f"report.techniques.{key}" for key in ("attack_rest", "atlas", "atlas_rest")}
     used |= {"report.duration.second", "report.ctx.type_exercise", "report.ctx.type_incident"}
     used |= {
