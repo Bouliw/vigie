@@ -18,6 +18,7 @@ import copy
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -88,9 +89,12 @@ class Sandbox:
 
     A path is resolved to its real location (links followed) before it is checked, so a
     link inside an allowed folder cannot lead outside it. Only regular files of a
-    questionnaire's extension, up to 20 MB, are read, through a descriptor whose identity
-    is checked against the path's, so a file swapped between the check and the read is
-    refused. Nothing is ever written.
+    questionnaire's extension, up to 20 MB, are read, through a descriptor opened without
+    following a link at its last step, whose identity is checked against the path's: a
+    file swapped between the check and the read is refused. A folder on the way swapped
+    for a link after the path was resolved (which takes write access to an allowed
+    folder) is caught by asking the system where the open file really is, on Linux, macOS
+    and Windows; elsewhere only the identity check applies. Nothing is ever written.
     """
 
     def __init__(self, folders: Sequence[str | Path] = ()) -> None:
@@ -161,10 +165,52 @@ class Sandbox:
                 before.st_ino,
             ):
                 raise ToolError(f"{shown}: the file changed while it was opened")
+            opened = _opened_path(handle.fileno())
+            if opened is not None and not any(_within(Path(opened), r) for r in self.roots):
+                raise ToolError(
+                    f"{shown}: outside the folders allowed with --allow-dir once opened (a "
+                    "folder on the way changed)"
+                )
             data = handle.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             raise ToolError(f"{shown}: the file is larger than 20 MB")
         return real.name, data
+
+
+def _opened_path(descriptor: int) -> str | None:
+    """Where the open file ``descriptor`` really is, links resolved; None when unknown."""
+    try:
+        if sys.platform.startswith("linux"):
+            return os.readlink(f"/proc/self/fd/{descriptor}")
+        if sys.platform == "darwin":
+            import fcntl
+
+            raw = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+            return os.fsdecode(raw.split(b"\0", 1)[0]) or None
+        if os.name == "nt":
+            return _windows_final_path(descriptor)
+    except (OSError, AttributeError, ValueError):
+        return None
+    return None
+
+
+def _windows_final_path(descriptor: int) -> str | None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    final_path = ctypes.windll.kernel32.GetFinalPathNameByHandleW  # type: ignore[attr-defined]
+    final_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    final_path.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    handle = msvcrt.get_osfhandle(descriptor)  # type: ignore[attr-defined]
+    length = final_path(handle, buffer, len(buffer), 0)
+    if not 0 < length < len(buffer):
+        return None
+    path = buffer.value
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
 
 
 def _within(path: Path, root: Path) -> bool:
@@ -625,48 +671,77 @@ EXPLAIN_OUTPUT: dict[str, Any] = {
         "assessment": EXPLAIN_ASSESSMENT,
     },
 }
+MAP_MITIGATION: dict[str, Any] = _fixed(
+    {
+        "id": _string("Mitigation id."),
+        "name": _string("Its name."),
+        "framework": FRAMEWORK_KEY,
+        "score": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0 for a validated mapping; otherwise one point per word of each "
+            "phrase found, plus one.",
+        },
+        "confidence": {
+            "enum": ["validated", "likely", "possible"],
+            "description": "validated: taken from the library of mappings a person checked "
+            "(score 0); otherwise likely from 4 points.",
+        },
+        "terms": _list(
+            _string("A word or phrase."),
+            "The words of the control the proposal rests on.",
+        ),
+    },
+    "A proposed mitigation.",
+)
+MAP_TECHNIQUE: dict[str, Any] = _fixed(
+    {
+        "id": _string("Technique id: T1078, AML.T0051."),
+        "name": _string("Its name (a sub-technique's includes its technique's)."),
+        "framework": FRAMEWORK_KEY,
+    },
+    "A technique the control counters directly.",
+)
+MAP_VALIDATED: dict[str, Any] = _fixed(
+    {
+        "by": _string("Who validated the mapping."),
+        "on": _string("When, YYYY-MM-DD; empty when not recorded."),
+        "source": _string("The questionnaire it was validated for."),
+    },
+    "Present only when the mapping comes from the library of mappings a person checked.",
+)
+MAP_CONTROL: dict[str, Any] = _fixed(
+    {
+        "id": _string("The control's id, or C1, C2... by position."),
+        "mitigations": _list(
+            MAP_MITIGATION,
+            "Up to three proposals, best first, or the mitigations of a validated mapping; "
+            "empty when no word matched.",
+        ),
+        "techniques": _list(
+            MAP_TECHNIQUE,
+            "The techniques of a validated mapping (a library may map a control technique "
+            "by technique); empty for a proposal from words.",
+        ),
+    },
+    "One control.",
+)
+MAP_CONTROL["properties"]["validated"] = MAP_VALIDATED  # optional: not in "required"
 MAP_OUTPUT: dict[str, Any] = _fixed(
     {
         "note": _string("What the proposals are worth: a reading aid to check."),
-        "mapped": {"type": "integer", "minimum": 0, "description": "Controls with a proposal."},
+        "mapped": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Controls with a validated mapping or a proposal.",
+        },
+        "validated": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Of the mapped controls, those that took a validated mapping.",
+        },
         "unmapped": {"type": "integer", "minimum": 0, "description": "Controls without any."},
-        "controls": _list(
-            _fixed(
-                {
-                    "id": _string("The control's id, or C1, C2... by position."),
-                    "mitigations": _list(
-                        _fixed(
-                            {
-                                "id": _string("Mitigation id."),
-                                "name": _string("Its name."),
-                                "framework": FRAMEWORK_KEY,
-                                "score": {
-                                    "type": "integer",
-                                    "minimum": 0,
-                                    "description": "0 for a validated mapping; otherwise one "
-                                    "point per word of each phrase found, "
-                                    "plus one.",
-                                },
-                                "confidence": {
-                                    "enum": ["validated", "likely", "possible"],
-                                    "description": "validated: taken from the library of "
-                                    "mappings a person checked (score 0); otherwise likely from "
-                                    "4 points.",
-                                },
-                                "terms": _list(
-                                    _string("A word or phrase."),
-                                    "The words of the control the proposal rests on.",
-                                ),
-                            },
-                            "A proposed mitigation.",
-                        ),
-                        "Up to three proposals, best first; empty when no word matched.",
-                    ),
-                },
-                "One control.",
-            ),
-            "The controls, in the order given.",
-        ),
+        "controls": _list(MAP_CONTROL, "The controls, in the order given."),
     },
     "Mitigations proposed from the wording of each control.",
 )
@@ -880,6 +955,7 @@ class Toolbox:
     def map_controls(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         known = default_knowledge().mitigations
         results = []
+        validated = 0
         for number, item in enumerate(args["controls"], start=1):
             control_id, text = (
                 (f"C{number}", item) if isinstance(item, str) else (item.get("id"), item["text"])
@@ -887,6 +963,7 @@ class Toolbox:
             control_id = control_id or f"C{number}"
             entry = self.library.lookup(text) if self.library else None
             if entry is not None:
+                validated += 1
                 results.append(
                     {
                         "id": control_id,
@@ -907,6 +984,7 @@ class Toolbox:
                             for m in entry.mitigations
                             if m in known
                         ],
+                        "techniques": _technique_refs(entry.techniques),
                     }
                 )
                 continue
@@ -924,22 +1002,24 @@ class Toolbox:
                         }
                         for s in suggest(text, set(known), self.words)
                     ],
+                    "techniques": [],
                 }
             )
-        mapped = sum(1 for result in results if result["mitigations"])
-        likely = sum(
-            1 for r in results if r["mitigations"] and r["mitigations"][0]["confidence"] == "likely"
-        )
+        mapped = sum(1 for r in results if r["mitigations"] or r["techniques"] or "validated" in r)
+        proposed = [r for r in results if "validated" not in r and r["mitigations"]]
+        likely = sum(1 for r in proposed if r["mitigations"][0]["confidence"] == "likely")
         data = {
             "note": READING_AID,
             "mapped": mapped,
+            "validated": validated,
             "unmapped": len(results) - mapped,
             "controls": results,
         }
         text = (
-            f"Proposed mitigations for {mapped} of {len(results)} control(s) ({likely} likely, "
-            f"{mapped - likely} possible); {len(results) - mapped} left without proposal. "
-            + READING_AID
+            (f"{validated} control(s) took a validated mapping; " if validated else "")
+            + f"proposed mitigations for {len(proposed)} of {len(results) - validated} "
+            f"control(s) ({likely} likely, {len(proposed) - likely} possible); "
+            f"{len(results) - mapped} left without proposal. " + READING_AID
         )
         return data, text
 
@@ -1267,6 +1347,20 @@ def _mitigation_ref(mitigation_id: str, knowledge: KnowledgeBase, note: str = ""
         "framework": mitigation.framework,
         "note": note,
     }
+
+
+def _technique_refs(ids: Sequence[str]) -> list[dict[str, Any]]:
+    """The techniques ``ids`` names, as MITRE names them (ids MITRE does not know left out)."""
+    found = []
+    for technique_id in ids:
+        framework = "atlas" if technique_id.upper().startswith("AML.") else "attack"
+        data = default_atlas_data() if framework == "atlas" else default_attack_data()
+        technique = data.technique(technique_id)
+        if technique is not None:
+            found.append(
+                {"id": technique.id, "name": technique.display_name, "framework": framework}
+            )
+    return found
 
 
 def _technique_ref(technique: AttackTechnique) -> dict[str, Any]:
