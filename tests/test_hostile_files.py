@@ -13,6 +13,7 @@ import gzip
 import io
 import json
 import re
+import sys
 import time
 import tracemalloc
 import zipfile
@@ -206,6 +207,17 @@ def test_a_zip64_record_counts_even_when_the_end_record_says_little():
         safeio.open_zip(forged, max_entries=2000)
     # An honest archive under the limit opens as before.
     assert len(safeio.open_zip(many_entries(100), max_entries=2000).infolist()) == 100
+
+
+def test_an_end_record_at_the_far_edge_of_the_search_is_checked():
+    # 65,536 bytes after the end record put it 65,558 bytes before the end of the file: the
+    # first byte zipfile searches up to Python 3.12, one byte before what later ones search.
+    data = many_entries(3000) + bytes(1 << 16)
+    assert data.rfind(b"PK\x05\x06") == len(data) - 65_558
+    if sys.version_info < (3, 13):
+        assert len(zipfile.ZipFile(io.BytesIO(data)).infolist()) == 3000
+    with pytest.raises(safeio.LimitError, match="more than 2,000 files"):
+        safeio.open_zip(data, max_entries=2000)
 
 
 def test_too_many_shared_strings_are_refused(tmp_path, monkeypatch):
