@@ -2,6 +2,7 @@
 no field of version 1 can disappear without a test failing."""
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -251,11 +252,24 @@ def documents(tmp_path_factory) -> dict[str, dict[str, Any]]:
 
 
 def test_the_schemas_are_valid_draft_2020_12():
+    shipped = Path(schemas.__file__).parent
     for name in schemas.NAMES:
         data = schemas.schema(name)
         Draft202012Validator.check_schema(data)
         assert data["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-        assert data["$id"].endswith(f"/{name}.schema.json")
+        # A stable identifier: the file's own name, under a base no branch or release moves.
+        assert data["$id"] == schemas.BASE_ID + schemas.FILES[name]
+        assert (shipped / schemas.FILES[name]).is_file()
+    assert not re.search(r"/(main|master|refs|v\d[^/]*)/", schemas.BASE_ID)
+
+
+def test_the_summary_schema_is_the_assessment_s_without_the_techniques():
+    # tools/build_schemas.py writes it again after assessment-1.schema.json changes.
+    expected = schemas.summary_schema(schemas.schema("assessment-1"))
+    assert schemas.schema("assessment-summary-1") == expected
+    shipped = Path(schemas.__file__).parent / schemas.FILES["assessment-summary-1"]
+    text = json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+    assert shipped.read_text(encoding="utf-8") == text
 
 
 def _subschemas(node: Any, where: str = "#"):

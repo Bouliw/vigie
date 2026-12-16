@@ -538,7 +538,7 @@ the same result as JSON.
 |---|---|
 | `assess` | Evaluates a questionnaire given inline (`controls`: id, title, domain, mitigations, techniques, maturity as a number or a rating in words, notes) or as a file (`path`, under an `--allow-dir` folder), with `rule`, `sector`, `groups`, `ai_offense`, `scale` and `map` as for `vigie assess`. Returns the exposure index per knowledge base, the counts by status, where the easiest path is blocked, the path, the priorities, the blind spots and the warnings (`vigie-assessment-summary/1`), or with `"detail": "full"` the whole `vigie-assessment/1` document |
 | `explain` | For an ATT&CK or ATLAS technique, sub-technique, mitigation or tactic id: its name, link, MITRE summary, stages, and the mitigations of a technique or the techniques a mitigation counters. With controls or a path, also its status, which controls implement which mitigations at which level, and one paragraph on why it has that status under the rule, written from the data (no language model) |
-| `map_controls` | For control wordings (strings, or `{id, text}`), up to three proposed mitigations each with the words they rest on, and a note that it is a reading aid to check |
+| `map_controls` | For control wordings (strings, or `{id, text}`), up to three proposed mitigations each with the words they rest on, and a note that it is a reading aid to check; a wording in a library of validated mappings (`--pack`, `--mappings`) takes its mitigations and techniques from it, counted apart |
 | `questionnaire_template` | The generic questionnaire, one control per MITRE mitigation, to fill in |
 | `threat_profiles` | The sectors and ATT&CK groups usable in `sector` and `groups`, with a search filter and pages |
 
@@ -554,8 +554,10 @@ injection), so the server treats its arguments as untrusted data:
   per text, 4000 per wording to map).
 - No file is read unless you allow a folder with `--allow-dir DIR` (repeatable). A
   path is resolved, links included, before it is checked, so a link cannot lead
-  outside; only regular `.csv`, `.xlsx` and `.json` files up to 20 MB are read, as
-  `vigie assess` reads them. The tool descriptions name the allowed folders, so that
+  outside, and on Linux, macOS and Windows the file once opened is checked again
+  where it really is, in case a folder on the way changed in between; only regular
+  `.csv`, `.xlsx` and `.json` files up to 20 MB are read, as `vigie assess` reads
+  them. The tool descriptions name the allowed folders, so that
   the agent knows where to look.
 - No network, no file written, no shell or subprocess, no language model, no telemetry
   (the SDK's OpenTelemetry spans are turned off). The tools compute from their inputs

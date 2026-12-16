@@ -34,6 +34,7 @@ from vigie.assess.questionnaire import (
     MITIGATION_ID,
     TECHNIQUE_ID,
     QuestionnaireError,
+    read_cell,
 )
 from vigie.assess.suggest import normalize
 
@@ -149,7 +150,7 @@ def parse_library(text: str, source: str = "") -> MappingLibrary:
             position = index.get(name)
             if position is None or position >= len(row):
                 return ""
-            return row[position].strip()[:MAX_TEXT]
+            return read_cell(row[position])[:MAX_TEXT]
 
         control = cell("control")
         mitigations = _ids(MITIGATION_ID, cell("mitigations"))

@@ -19,7 +19,8 @@ its arguments are data, checked and capped, never code.
   ``--allow-dir`` (none by default, so no file at all). Its real path is resolved
   (links followed) before the check, so a link cannot lead outside; only regular files
   with a questionnaire's extension, up to 20 MB as for ``vigie assess``, are read,
-  through a descriptor checked to be the file that was checked.
+  through a descriptor checked to be the file that was checked and, on Linux, macOS
+  and Windows, to lie in an allowed folder still (``Sandbox``).
 * No network, no writes, no shell, no subprocess, no language model: the tools compute
   from the inputs and the MITRE data and detection rules shipped with Vigie. The SDK's
   OpenTelemetry middleware is removed, so not even a trace span leaves the process.

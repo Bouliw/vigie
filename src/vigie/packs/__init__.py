@@ -31,7 +31,9 @@ Every entry but ``pack_format``, ``id`` and ``name`` is optional. A pack holds
 no code: Vigie reads JSON, CSV, Excel, PNG and PowerPoint files from it, checks
 each one, and never runs anything. Paths are relative to the root and stay
 inside it; a .zip may not hold links, absolute paths or ``..``, and the sizes of
-the pack, of each file and of what a .zip expands to are capped.
+the pack, of each file and of what a .zip expands to are capped. Each file is
+read once, and what the pack uses counts against one budget, a file named twice
+counting twice: what a pack puts in a page stays within the same cap.
 
 Vigie uses the pack given with ``--pack``, else the one named by the
 ``VIGIE_PACK`` environment variable, else the one bundled in an app (the
@@ -53,7 +55,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from vigie.assess import questionnaire as questionnaires
+from vigie.assess.knowledge import default_knowledge, sector_key
 from vigie.assess.library import LibraryError, MappingLibrary, parse_library
+from vigie.assess.questionnaire import ZIP_ERRORS
 from vigie.packs.theme import ThemeError, check_theme, default_theme
 
 PACK_FORMAT = 1
@@ -67,7 +71,8 @@ MAX_FILES = 400
 MAX_RATIO = 200  # how much a file of a .zip may expand: more is a zip bomb
 MAX_MESSAGES = 10000
 MAX_MESSAGE = 4000
-MAX_ITEMS = 100  # questionnaires, presets, downloads, mapping files
+MAX_ITEMS = 100  # questionnaires, presets, downloads, mapping files, locales
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 DOWNLOAD_TYPES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -139,7 +144,6 @@ class Pack:
     name: str
     version: str = ""
     description: str = ""
-    source: str = ""
     default_locale: str = ""
     locales: dict[str, dict[str, str]] = field(default_factory=dict)
     theme: dict[str, Any] = field(default_factory=default_theme)
@@ -176,15 +180,44 @@ class Pack:
 
 
 class _Files:
-    """The files of a pack, read through checks whatever they are stored in."""
+    """The files of a pack, read through checks whatever they are stored in.
+
+    A file is read once, however many entries name it. Every file handed out counts
+    against a budget of MAX_PACK_BYTES, each time it is used: a download listed thirty
+    times would be thirty copies in a page. At most MAX_FILES different files are read,
+    from a folder as from a .zip.
+    """
 
     label: str
 
+    def __init__(self) -> None:
+        self._read: dict[str, bytes] = {}
+        self._spent = 0
+
     def read(self, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
+        data = self._read.get(name)
+        if data is None:
+            if len(self._read) >= MAX_FILES:
+                raise PackError(f"{name}: the pack uses more than {MAX_FILES} files")
+            data = self._load(name, limit)
+            self._read[name] = data
+        if len(data) > limit:
+            raise PackError(f"{name}: larger than {_megabytes(limit)} MB")
+        self._spent += len(data)
+        if self._spent > MAX_PACK_BYTES:
+            raise PackError(
+                f"{name}: the files the pack uses add up to more than "
+                f"{MAX_PACK_BYTES >> 20} MB (a file used twice counts twice)"
+            )
+        return data
+
+    def _load(self, name: str, limit: int) -> bytes:
+        """The bytes of ``name``, at most ``limit`` of them, else a PackError."""
         raise NotImplementedError
 
-    def exists(self, name: str) -> bool:
-        raise NotImplementedError
+
+def _megabytes(limit: int) -> int:
+    return limit // (1024 * 1024) or 1
 
 
 def _relative(name: object, where: str) -> str:
@@ -203,6 +236,7 @@ def _relative(name: object, where: str) -> str:
 
 class _Folder(_Files):
     def __init__(self, root: Path) -> None:
+        super().__init__()
         self.root = root.resolve()
         self.label = str(root)
 
@@ -222,38 +256,37 @@ class _Folder(_Files):
             raise PackError(f"{name}: not a regular file")
         return path
 
-    def exists(self, name: str) -> bool:
-        try:
-            self._path(name)
-        except PackError:
-            return False
-        return True
-
-    def read(self, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
+    def _load(self, name: str, limit: int) -> bytes:
         path = self._path(name)
         if path.stat().st_size > limit:
-            raise PackError(f"{name}: larger than {limit // (1024 * 1024) or 1} MB")
-        return path.read_bytes()
+            raise PackError(f"{name}: larger than {_megabytes(limit)} MB")
+        with path.open("rb") as handle:
+            data = handle.read(limit + 1)  # the file may have grown since
+        if len(data) > limit:
+            raise PackError(f"{name}: larger than {_megabytes(limit)} MB")
+        return data
 
 
 class _Zip(_Files):
     def __init__(self, path: Path) -> None:
+        super().__init__()
         self.label = str(path)
         if path.stat().st_size > MAX_PACK_BYTES:
             raise PackError(f"{path.name}: the pack is larger than {MAX_PACK_BYTES >> 20} MB")
         try:
             self.zip = zipfile.ZipFile(io.BytesIO(path.read_bytes()))
-        except zipfile.BadZipFile as exc:
-            raise PackError(f"{path.name}: not a zip file") from exc
+        except ZIP_ERRORS as exc:
+            raise PackError(f"{path.name}: not a zip file, or a damaged one") from exc
         infos = self.zip.infolist()
         if len(infos) > MAX_FILES:
             raise PackError(f"{path.name}: more than {MAX_FILES} files")
         total = 0
         self.files: dict[str, zipfile.ZipInfo] = {}
+        infos = [info for info in infos if not info.is_dir() and not _finder_extra(info.filename)]
         prefix = self._prefix(infos)
         for info in infos:
-            if info.is_dir():
-                continue
+            if not info.filename.startswith(prefix):
+                continue  # beside the pack's folder: not part of the pack
             mode = info.external_attr >> 16
             if stat.S_ISLNK(mode):
                 raise PackError(f"{info.filename}: links are not allowed in a pack")
@@ -274,31 +307,37 @@ class _Zip(_Files):
 
     @staticmethod
     def _prefix(infos: list[zipfile.ZipInfo]) -> str:
-        """A single top folder, as a .zip of a folder often has, is not part of the paths."""
-        names = [info.filename for info in infos if not info.is_dir()]
+        """A single top folder, as a .zip of a folder often has, is not part of the paths.
+
+        It is the folder that holds the manifest when the root does not: only the files
+        under it are the pack's.
+        """
+        names = [info.filename for info in infos]
         if MANIFEST in names:
             return ""
         tops = {name.split("/", 1)[0] for name in names if "/" in name}
-        if len(tops) == 1:
-            top = tops.pop() + "/"
-            if f"{top}{MANIFEST}" in names:
-                return top
-        return ""
+        found = [top + "/" for top in sorted(tops) if f"{top}/{MANIFEST}" in names]
+        return found[0] if len(found) == 1 else ""
 
-    def exists(self, name: str) -> bool:
-        return name in self.files
-
-    def read(self, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
+    def _load(self, name: str, limit: int) -> bytes:
         info = self.files.get(name)
         if info is None:
             raise PackError(f"{name}: no such file in the pack")
         if info.file_size > limit:
-            raise PackError(f"{name}: larger than {limit // (1024 * 1024) or 1} MB")
-        with self.zip.open(info) as handle:
-            data = handle.read(limit + 1)
+            raise PackError(f"{name}: larger than {_megabytes(limit)} MB")
+        try:
+            with self.zip.open(info) as handle:
+                data = handle.read(limit + 1)
+        except ZIP_ERRORS as exc:
+            raise PackError(f"{name}: damaged in the .zip ({type(exc).__name__})") from exc
         if len(data) > limit:
             raise PackError(f"{name}: larger than declared")
         return data
+
+
+def _finder_extra(name: str) -> bool:
+    """What the Finder of macOS adds to a .zip it makes: not part of the pack."""
+    return name.startswith("__MACOSX/") or PurePosixPath(name).name.startswith("._")
 
 
 def load_pack(path: str | Path) -> Pack:
@@ -370,7 +409,6 @@ class _Reader:
             name=name,
             version=version,
             description=self._text(m.get("description", ""), "description", 600),
-            source=self.files.label,
             default_locale=default_locale,
             locales=locales,
             theme=self._theme(m.get("theme")),
@@ -405,6 +443,8 @@ class _Reader:
     def _locales(self, value: object) -> dict[str, dict[str, str]]:
         if not isinstance(value, dict):
             raise PackError(f"{MANIFEST}: locales must map a language code to a file")
+        if len(value) > MAX_ITEMS:
+            raise PackError(f"{MANIFEST}: locales has more than {MAX_ITEMS} entries")
         locales: dict[str, dict[str, str]] = {}
         for lang, name in value.items():
             if not isinstance(lang, str) or not LANG.match(lang) or lang == "en":
@@ -467,8 +507,8 @@ class _Reader:
             name = _relative(item.get("file"), f"{where}.file")
             title = self._text(item.get("title"), f"{where}.title", 160, required=True)
             try:
-                parsed = questionnaires.load_data(
-                    PurePosixPath(name).name, self.files.read(name), unmapped_ok=True
+                parsed = questionnaires.parse_bytes(
+                    self.files.read(name), PurePosixPath(name).name, unmapped_ok=True
                 )
             except questionnaires.QuestionnaireError as exc:
                 raise PackError(f"{name}: {exc}") from exc
@@ -546,13 +586,18 @@ class _Reader:
             ai_offense = item.get("ai_offense", False)
             if not isinstance(ai_offense, bool):
                 raise PackError(f"{MANIFEST}: {where}.ai_offense must be true or false")
+            sector = self._text(item.get("sector", ""), f"{where}.sector", 40).strip()
+            if sector:
+                # Its key, as the page needs it: "Healthcare" or "health" name "healthcare".
+                # A sector ATT&CK does not know is kept, for vigie pack check to report.
+                sector = sector_key(sector, default_knowledge().sectors) or sector
             presets.append(
                 Preset(
                     id=pid,
                     title=self._text(item.get("title"), f"{where}.title", 120, required=True),
                     description=self._text(item.get("description", ""), where, 600),
                     rule=rule,
-                    sector=self._text(item.get("sector", ""), f"{where}.sector", 40),
+                    sector=sector,
                     groups=tuple(g[:80] for g in groups[:50]),
                     ai_offense=ai_offense,
                     questionnaire=questionnaire_id,
@@ -574,7 +619,7 @@ class _Reader:
                 Download(
                     title=self._text(item.get("title"), f"{where}.title", 120, required=True),
                     name=PurePosixPath(name).name,
-                    data=self.files.read(name, 10 * 1024 * 1024),
+                    data=self.files.read(name, MAX_DOWNLOAD_BYTES),
                     description=self._text(item.get("description", ""), where, 600),
                 )
             )
@@ -591,10 +636,13 @@ def _text_of(data: bytes) -> str:
 
 
 def _json(files: _Files, name: str, limit: int = MAX_FILE_BYTES) -> Any:
+    data = files.read(name, limit)  # a PackError of its own, kept as it is
     try:
-        return json.loads(files.read(name, limit).decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError) as exc:
+        return json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PackError(f"{name}: not valid JSON ({exc})") from exc
+    except RecursionError as exc:
+        raise PackError(f"{name}: not valid JSON (nested too deeply)") from exc
 
 
 # --------------------------------------------------------------------------- which pack

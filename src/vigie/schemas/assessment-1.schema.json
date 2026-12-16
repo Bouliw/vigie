@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/Bouliw/vigie/main/src/vigie/schemas/assessment-1.schema.json",
+  "$id": "https://bouliw.github.io/vigie/schemas/assessment-1.schema.json",
   "title": "Vigie assessment, version 1",
   "description": "What `vigie assess --format json` writes (assessment.json): a maturity questionnaire mapped to MITRE ATT&CK and ATLAS, with the status of every technique, the easiest path through the stages of an attack, an exposure index per knowledge base and the controls to raise first. Within version 1 fields are only added: objects with fixed keys accept other keys, so documents of later 1.x releases validate against this schema. Levels are maturity levels on the questionnaire's scale, from 0 to `scale`. See docs/json-output.md.",
   "type": "object",

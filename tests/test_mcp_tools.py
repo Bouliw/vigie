@@ -87,6 +87,30 @@ def test_a_link_cannot_lead_outside(folder, tmp_path):
     assert sandbox.read("inside.csv")[0] == "answers.csv"
 
 
+@pytest.mark.skipif(
+    not Path("/proc/self/fd").is_dir()
+    if sys.platform.startswith("linux")
+    else sys.platform != "darwin",
+    reason="the system does not tell where an open file is",
+)
+def test_a_folder_swapped_for_a_link_after_the_check_is_caught(folder, tmp_path, monkeypatch):
+    from vigie import mcp_tools
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.csv").write_text("id,control,mitigations,maturity\n", encoding="utf-8")
+    try:
+        (folder / "sub").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not allow symbolic links here")
+    sandbox = Sandbox([folder])
+    # As if "sub" had been a real folder when the path was resolved, and a link by the open.
+    monkeypatch.setattr(mcp_tools.os.path, "realpath", lambda path: os.path.abspath(path))
+    with pytest.raises(ToolError, match="once opened"):
+        sandbox.read("sub/secret.csv")
+    assert sandbox.read("answers.csv")[0] == "answers.csv"
+
+
 def test_only_regular_questionnaire_files_up_to_20_mb(folder):
     sandbox = Sandbox([folder])
     (folder / "folder.csv").mkdir()
@@ -320,3 +344,42 @@ def test_map_controls_takes_the_validated_library_first():
     assert "validated" not in second and second["mitigations"]
     jsonschema = pytest.importorskip("jsonschema")
     jsonschema.validate(data, MAP_OUTPUT)
+
+
+def test_map_controls_keeps_a_validated_mapping_made_of_techniques():
+    from vigie.assess.library import parse_library
+    from vigie.mcp_tools import MAP_OUTPUT, Toolbox
+
+    library = parse_library(
+        "control,mitigations,techniques,validated_by,validated_on\n"
+        "Second factor for remote access,M1032,,Security team,2026-11-02\n"
+        "Exposed services are scanned weekly,,T1190 AML.T0051.001,Red team,2026-11-03\n",
+        "lib.csv",
+    )
+    data, text = Toolbox(library=library).map_controls(
+        {
+            "controls": [
+                "Second factor for remote access",
+                "Exposed services are scanned weekly",
+                "Offline backups tested",
+                "Nothing to see here",
+            ]
+        }
+    )
+    first, techniques, proposed, nothing = data["controls"]
+    assert nothing == {"id": "C4", "mitigations": [], "techniques": []}
+    assert first["techniques"] == [] and proposed["techniques"] == []
+    assert techniques["validated"]["by"] == "Red team" and techniques["mitigations"] == []
+    assert [(t["id"], t["framework"]) for t in techniques["techniques"]] == [
+        ("T1190", "attack"),
+        ("AML.T0051.001", "atlas"),
+    ]
+    assert techniques["techniques"][0]["name"] == "Exploit Public-Facing Application"
+    assert proposed["mitigations"] and "validated" not in proposed
+    assert (data["mapped"], data["validated"], data["unmapped"]) == (3, 2, 1)
+    assert text.startswith("2 control(s) took a validated mapping; proposed mitigations for 1 of 2")
+    assert "0 likely, 1 possible" in text or "1 likely, 0 possible" in text
+    jsonschema = pytest.importorskip("jsonschema")
+    jsonschema.validate(data, MAP_OUTPUT)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**data, "controls": [{"id": "x", "mitigations": []}]}, MAP_OUTPUT)

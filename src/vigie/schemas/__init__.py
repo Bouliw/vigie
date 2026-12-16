@@ -10,8 +10,12 @@ version>``. Within a version fields are only added, never removed, renamed or re
 objects with fixed keys accept other keys, so a document written by a later 1.x Vigie
 still validates against the schema a consumer pinned. ``vigie-assessment-summary/1`` is
 the assessment without the per-technique map of each framework, which the MCP server
-returns by default; its schema is derived from the assessment's here rather than kept
-in a third file.
+returns by default: ``assessment-summary-1.schema.json`` is derived from the
+assessment's (``summary_schema``), and ``tools/build_schemas.py`` writes it again
+after the assessment's changes.
+
+Each schema's ``$id`` is ``BASE_ID`` followed by its file name: an identifier that
+names the format's major version, not a branch or a release.
 """
 
 from __future__ import annotations
@@ -29,16 +33,15 @@ REPORT_FORMAT = "vigie-report/1"
 # The schema of each format, by the name the MCP server serves it under.
 FILES = {
     "assessment-1": "assessment-1.schema.json",
+    "assessment-summary-1": "assessment-summary-1.schema.json",
     "report-1": "report-1.schema.json",
 }
 NAMES = ("assessment-1", "assessment-summary-1", "report-1")
-BASE_ID = "https://raw.githubusercontent.com/Bouliw/vigie/main/src/vigie/schemas/"
+BASE_ID = "https://bouliw.github.io/vigie/schemas/"
 
 
 @cache
 def _load(name: str) -> dict[str, Any]:
-    if name == "assessment-summary-1":
-        return _summary(_load("assessment-1"))
     if name not in FILES:
         raise KeyError(name)
     path = resources.files("vigie.schemas").joinpath(FILES[name])
@@ -51,10 +54,10 @@ def schema(name: str) -> dict[str, Any]:
     return copy.deepcopy(_load(name))
 
 
-def _summary(full: dict[str, Any]) -> dict[str, Any]:
+def summary_schema(full: dict[str, Any]) -> dict[str, Any]:
     """The schema of the summary: the assessment's, without ``frameworks[].techniques``."""
     data = copy.deepcopy(full)
-    data["$id"] = BASE_ID + "assessment-summary-1.schema.json"
+    data["$id"] = BASE_ID + FILES["assessment-summary-1"]
     data["title"] = "Vigie assessment summary, version 1"
     data["description"] = (
         "The summary of a Vigie assessment: the vigie-assessment/1 document without the "

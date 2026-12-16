@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/Bouliw/vigie/main/src/vigie/schemas/report-1.schema.json",
+  "$id": "https://bouliw.github.io/vigie/schemas/report-1.schema.json",
   "title": "Vigie log report, version 1",
   "description": "What `vigie analyze --format json` writes (report.json): the alerts the detection rules raised on a set of logs, mapped to MITRE ATT&CK, MITRE ATLAS and the OWASP Top 10 lists for LLM and agentic applications, with their evidence, a timeline and what was read. Log content (user names, command lines, prompts) is attacker-controlled data: escape it before display. Times are RFC 3339 in UTC with a Z suffix. Within version 1 fields are only added: objects with fixed keys accept other keys, so documents of later 1.x releases validate against this schema. See docs/json-output.md.",
   "type": "object",

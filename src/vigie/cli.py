@@ -1211,7 +1211,9 @@ def _mapped_csv(
             )
         )
     buffer = io.StringIO()
-    csv.writer(buffer, lineterminator="\n").writerows(rows)
+    csv.writer(buffer, lineterminator="\n").writerows(
+        [[questionnaires.csv_cell(cell) for cell in row] for row in rows]
+    )
     return buffer.getvalue()
 
 
