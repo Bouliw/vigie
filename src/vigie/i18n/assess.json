@@ -1,0 +1,930 @@
+{
+  "en": {
+    "doc_title": "{title} · Vigie",
+    "brand": "assessment",
+    "headline": "Maturity assessment",
+    "noscript_html": "This page computes the assessment in the browser: turn JavaScript on to see it, or run <code>vigie assess --format md</code> for a static summary.",
+    "title.default": "Maturity assessment",
+    "title.generic": "Generic questionnaire on the MITRE ATT&CK and ATLAS mitigations",
+    "title.demo": "Sample organization (demo)",
+    "title.bank": "Fictitious bank (demo)",
+    "title.health": "Fictitious hospital (demo)",
+    "title.industry": "Fictitious manufacturer (demo)",
+    "nav.label": "Sections",
+    "nav.chain": "Kill chain",
+    "nav.questionnaire": "Questionnaire",
+    "nav.priorities": "Priorities",
+    "nav.observed": "Seen in the logs",
+    "nav.blind": "Blind spots",
+    "nav.techniques": "Techniques",
+    "nav.method": "Method",
+    "import.label": "Import",
+    "import.title": "Load answers from a CSV, Excel or JSON file",
+    "export.label": "Export",
+    "export.title": "Export the answers or a summary",
+    "export.csv": "Answers (CSV, opens in Excel)",
+    "export.json": "Answers and results (JSON)",
+    "export.summary": "One-page summary (PDF, from the print dialog)",
+    "export.md": "Summary (Markdown)",
+    "print": "Print or save as PDF",
+    "undo": "Undo",
+    "reset": "Clear the filters",
+    "and_more": {
+      "one": "and {n} more",
+      "other": "and {n} more"
+    },
+    "list_sep": "; ",
+    "n_techniques": {
+      "one": "{n} technique",
+      "other": "{n} techniques"
+    },
+    "n_rules": {
+      "one": "{n} rule",
+      "other": "{n} rules"
+    },
+    "n_alerts_logs": {
+      "one": "{n} alert in the logs",
+      "other": "{n} alerts in the logs"
+    },
+    "summary_date": "Vigie {version} · {date}",
+    "warnings": {
+      "one": "{n} warning while reading the questionnaire: {list}",
+      "other": "{n} warnings while reading the questionnaire: {list}"
+    },
+    "status.facilitated": "Facilitated",
+    "status.unpreventable": "No preventive control",
+    "status.partial": "Partly hindered",
+    "status.hindered": "Hindered",
+    "status.unassessed": "Not assessed",
+    "short.facilitated": "Facilitated",
+    "short.unpreventable": "No control",
+    "short.partial": "Partly hindered",
+    "short.hindered": "Hindered",
+    "short.unassessed": "Not assessed",
+    "hint.facilitated": "A control gap leaves the technique without its main counter-measure.",
+    "hint.unpreventable": "MITRE lists no preventive mitigation: detection is the defense.",
+    "hint.partial": "Its counter-measures are in place, but not fully.",
+    "hint.hindered": "A mature control counters it.",
+    "hint.unassessed": "None of its mitigations was assessed.",
+    "count.facilitated": {
+      "one": "{n} facilitated",
+      "other": "{n} facilitated"
+    },
+    "count.unpreventable": {
+      "one": "{n} with no preventive control",
+      "other": "{n} with no preventive control"
+    },
+    "count.partial": {
+      "one": "{n} partly hindered",
+      "other": "{n} partly hindered"
+    },
+    "count.hindered": {
+      "one": "{n} hindered",
+      "other": "{n} hindered"
+    },
+    "count.unassessed": {
+      "one": "{n} not assessed",
+      "other": "{n} not assessed"
+    },
+    "scope.enterprise": "Enterprise",
+    "scope.ai_systems": "AI systems",
+    "scope.ai_offense": "AI-augmented attacks",
+    "level.none": "Not assessed",
+    "level.named": "{n} · {name}",
+    "level.0": "Absent",
+    "level.1": "Initial",
+    "level.2": "Partial",
+    "level.3": "Defined",
+    "level.4": "Managed",
+    "level.5": "Optimized",
+    "prev.used": {
+      "one": "Used by {n} known group, campaign or software",
+      "other": "Used by {n} known groups, campaigns or software"
+    },
+    "prev.unused": "No known use recorded by MITRE",
+    "prev.feasible": "Feasible",
+    "prev.demonstrated": "Demonstrated",
+    "prev.realized": "Realized",
+    "prev.cases_with": {
+      "one": "{maturity}, employed in {n} case study",
+      "other": "{maturity}, employed in {n} case studies"
+    },
+    "prev.cases": {
+      "one": "Employed in {n} case study",
+      "other": "Employed in {n} case studies"
+    },
+    "prev.no_case": "No case study yet",
+    "source.shipped": {
+      "one": "the {n} detection rule shipped with Vigie",
+      "other": "the {n} detection rules shipped with Vigie"
+    },
+    "source.custom": {
+      "one": "the {n} detection rule of {paths}",
+      "other": "the {n} detection rules of {paths}"
+    },
+    "source.default": "the detection rules",
+    "source.method_default": "Vigie's Sigma rules",
+    "hero.progress": {
+      "one": "{n} of {total} controls answered",
+      "other": "{n} of {total} controls answered"
+    },
+    "hero.empty_title": "Rate your controls to see where an attack would get through",
+    "hero.empty_lede": "Each [[control]] maps to the [[mitre_attack|MITRE ATT&CK]] and [[mitre_atlas|ATLAS]] [[technique|techniques]] it counters. As you rate them, the page shows which techniques your [[maturity]] leaves [[facilitated]] and the [[easiest_path|easiest way through]] an attack, stage by stage.",
+    "hero.title_html": {
+      "one": "<em>{n} technique</em> facilitated by the current maturity",
+      "other": "<em>{n} techniques</em> facilitated by the current maturity"
+    },
+    "hero.title_none": "No assessed technique is facilitated",
+    "hero.against": {
+      "one": "Against {who} ({n} ATT&CK group).",
+      "other": "Against {who} ({n} ATT&CK groups)."
+    },
+    "hero.of_assessed": {
+      "one": "of the {n} preventable technique assessed",
+      "other": "of the {n} preventable techniques assessed"
+    },
+    "hero.facilitated": {
+      "one": "{n} {of} is [[facilitated]].",
+      "other": "{n} {of} are [[facilitated]]."
+    },
+    "hero.facilitated_across": {
+      "one": "Across {fws}, {n} {of} is [[facilitated]].",
+      "other": "Across {fws}, {n} {of} are [[facilitated]]."
+    },
+    "hero.blocked": "In {fw}, the [[easiest_path|easiest path]] is blocked at {stage}.",
+    "hero.through": {
+      "one": "In {fw}, the [[easiest_path|easiest path]] goes through the {n} stage of an attack.",
+      "other": "In {fw}, the [[easiest_path|easiest path]] goes through all {n} stages of an attack."
+    },
+    "hero.top": {
+      "one": "Raising {control} to level {level} would stop {n} technique from being facilitated.",
+      "other": "Raising {control} to level {level} would stop {n} techniques from being facilitated."
+    },
+    "gauge.of": "out of 100",
+    "gauge.label": "Exposure · {fw}",
+    "gauge.value": "{n} out of 100",
+    "gauge.sr": ": {value}, show its techniques",
+    "gauge.unassessed": "not assessed",
+    "kpi.label": "Techniques by status",
+    "kpi.caption": "Techniques of {fw} {version} ({scope}){who}, by status: click one to list them",
+    "kpi.who": " used by {who}",
+    "ctx.profile": "Threat profile",
+    "ctx.profile_clear": "Remove the threat profile",
+    "ctx.rule": "Rule",
+    "ctx.rule_title": "A technique is as hard as its strongest assessed mitigation, or as its weakest one (the weakest link)",
+    "ctx.offense": "ATLAS: attacks augmented by AI",
+    "ctx.compare": "Compare with",
+    "ctx.baseline_title": "Load a previous questionnaire with its answers (CSV, Excel or JSON)",
+    "ctx.baseline_clear": "Remove the comparison",
+    "rule.strongest": "Strongest counter-measure",
+    "rule.weakest": "Weakest link",
+    "baseline.pick": "a previous assessment…",
+    "baseline.previous": "previous assessment",
+    "profile.none": "Every ATT&CK technique",
+    "profile.no_profile": "no profile",
+    "profile.sector": "Groups that target {sector}",
+    "profile.sector_inline": "the groups that target {sector}",
+    "profile.and_more": {
+      "one": "{names} and {n} more",
+      "other": "{names} and {n} more"
+    },
+    "profile.eyebrow": "Threat profile",
+    "profile.title": "Which attackers?",
+    "profile.intro": "A [[threat_profile]] keeps the ATT&CK techniques of the groups you fear: those whose ATT&CK description names your sector, or groups you pick. The chain, the counts and the priorities then follow them. ATLAS has no groups and stays whole.",
+    "profile.by_sector": "By sector",
+    "profile.by_group": "Or by group",
+    "profile.search": "Search groups",
+    "profile.n_groups": {
+      "one": "{n} group",
+      "other": "{n} groups"
+    },
+    "profile.use": "Use the groups picked",
+    "profile.use_n": {
+      "one": "Use the {n} group picked",
+      "other": "Use the {n} groups picked"
+    },
+    "profile.no_match_title": "No group matches.",
+    "profile.no_match": "Nothing is named or aliased “{query}”: try a name (APT29), an alias (Cozy Bear) or an id (G0016).",
+    "profile.note": "Sectors are read from MITRE's own description of each group: a group appears under every sector it is said to target.",
+    "since.label": "What changed since the previous assessment",
+    "since.title": "Since {title}",
+    "since.previous": "the previous assessment",
+    "since.index": "exposure index",
+    "since.facilitated": "Facilitated: {before} → {after}",
+    "since.improved": {
+      "one": "{n} technique harder to use",
+      "other": "{n} techniques harder to use"
+    },
+    "since.worsened": {
+      "one": "{n} technique easier to use",
+      "other": "{n} techniques easier to use"
+    },
+    "since.blocked": "The easiest path is now blocked at {stage}",
+    "since.unblocked": "The easiest path is no longer blocked",
+    "since.controls": {
+      "one": "{n} control changed",
+      "other": "{n} controls changed"
+    },
+    "since.control": "{title}: {before} → {after}",
+    "since.same": "Same answers as the previous assessment.",
+    "chain.title": "The easiest way through",
+    "chain.intro": "The [[kill_chain|stages of an attack]], in order. Each stage shows the [[technique]] an attacker would find the easiest given your [[maturity]]; click a stage to see all its techniques.",
+    "chain.tabs": "Knowledge base",
+    "chain.none_rated": "Rate a few controls below: the chain fills in as you go.",
+    "chain.blocked_html": "The [[easiest_path|easiest path]] is <span class=\"blocked\">blocked at {stage}</span>: even its easiest technique is [[hindered]] by a mature control.",
+    "chain.open_html": {
+      "one": "<span class=\"open\">Nothing blocks the [[easiest_path|easiest path]]</span>: {n} of its {total} stages goes through a [[facilitated]] technique.",
+      "other": "<span class=\"open\">Nothing blocks the [[easiest_path|easiest path]]</span>: {n} of its {total} stages go through a [[facilitated]] technique."
+    },
+    "chain.no_technique": "No technique",
+    "chain.share": {
+      "one": "{n} of {total} facilitated",
+      "other": "{n} of {total} facilitated"
+    },
+    "chain.blocked_here": "Blocked here",
+    "chip.gap": "No control of the questionnaire implements it",
+    "tech.best": "Best level {level}",
+    "tech.detected": {
+      "one": "Detected by {n} rule",
+      "other": "Detected by {n} rules"
+    },
+    "tech.undetected": "No detection rule",
+    "tech.no_mitigation": "MITRE lists no preventive mitigation for this technique: detection and response are the defenses.",
+    "tech.title": "All techniques",
+    "tech.intro": "Every [[technique]] of the selected knowledge base, its status and the [[mitigation|mitigations]] behind it.",
+    "tech.search": "Search techniques…",
+    "tech.search_label": "Search techniques",
+    "tech.all_statuses": "All statuses",
+    "tech.stage": "Stage",
+    "tech.all_stages": "All stages",
+    "tech.none_preventive": "None preventive",
+    "tech.none": "None",
+    "tech.showing": "Showing {shown} of {n}.",
+    "tech.show_all": "Show all",
+    "tech.empty_title": "No technique matches.",
+    "tech.empty_body": "Nothing in this knowledge base matches the search and the filters above.",
+    "col.technique": "Technique",
+    "col.alerts": "Alerts",
+    "col.status": "Status",
+    "col.controls": "Controls",
+    "col.stages": "Stages",
+    "col.best": "Best level",
+    "col.mitigations": "Mitigations",
+    "col.common": "How common",
+    "col.detection": "Detection",
+    "q.title": "Questionnaire",
+    "q.intro": "Rate each [[control]] from 0 (absent) to {scale}, its [[maturity|maturity level]]. Everything on the page updates as you go. Leave a control on “–” when it was not assessed.",
+    "q.search": "Search controls, MITRE ids…",
+    "q.search_label": "Search controls",
+    "q.domain": "Domain",
+    "q.all_domains": "All domains",
+    "q.open": "Unanswered only",
+    "q.bulk": "Set unanswered to",
+    "q.bulk_label": "Set every unanswered control to",
+    "q.no_domain": "Controls",
+    "q.empty_title": "No control matches.",
+    "q.empty_body": "Nothing matches the search and the filters above.",
+    "q.maturity_of": "Maturity of {control}",
+    "q.maturity_number": "Maturity of {control}, as a number",
+    "q.answered": {
+      "one": "{done}/{n} answered",
+      "other": "{done}/{n} answered"
+    },
+    "q.average": "average {avg}",
+    "q.counters": {
+      "one": "Counters {n} technique",
+      "other": "Counters {n} techniques"
+    },
+    "q.facilitated_now": {
+      "one": "{n} facilitated now",
+      "other": "{n} facilitated now"
+    },
+    "map.unknown": "unknown to MITRE data",
+    "map.proposed": "Proposed by Vigie ({confidence}), from: {terms}",
+    "map.likely": "likely",
+    "map.possible": "possible",
+    "map.remove": "Remove {id}",
+    "map.none": "No MITRE id: it does not count",
+    "map.edit": "Edit ids",
+    "map.edit_label": "Edit ids of {control}",
+    "map.ids_of": "MITRE ids of {control}",
+    "map.note_html": {
+      "one": "<b>{n} control mapped from its wording.</b> The dashed ids are a [[mapping]] proposed by Vigie from the words of the control: check them, remove the wrong ones (×) or edit the ids.",
+      "other": "<b>{n} controls mapped from their wording.</b> The dashed ids are a [[mapping]] proposed by Vigie from the words of each control: check them, remove the wrong ones (×) or edit the ids."
+    },
+    "map.unmapped": {
+      "one": "{n} control names no MITRE id and does not count yet.",
+      "other": "{n} controls name no MITRE id and do not count yet."
+    },
+    "prio.title": "What to raise first",
+    "prio.intro": "The assessed controls whose raise to level {level} would stop the most techniques from being [[facilitated]]. Techniques on the [[easiest_path|easiest path]] count double, those seen in the logs triple.",
+    "prio.none_title": "Nothing to raise first.",
+    "prio.none_body": "No assessed control below level {level} leaves a technique facilitated.",
+    "prio.empty_title": "No priority yet.",
+    "prio.empty_body": "Priorities appear once controls are rated.",
+    "prio.empty_action": "Go to the questionnaire",
+    "prio.stops_html": {
+      "one": "Stops <b>{n} technique</b> from being facilitated",
+      "other": "Stops <b>{n} techniques</b> from being facilitated"
+    },
+    "prio.on_path_html": "<b>{n}</b> on the easiest path",
+    "prio.seen_html": {
+      "one": "<b>{n}</b> seen in the logs",
+      "other": "<b>{n}</b> seen in the logs"
+    },
+    "prio.lift": "from level {from} to level {to}",
+    "prio.apply": "Apply",
+    "prio.apply_title": "Set {control} to level {level} to see the effect",
+    "prio.apply_label": "Apply: {control} at level {level}",
+    "prio.which": "Which techniques",
+    "observed.title": "Seen in the logs",
+    "observed.intro": "Techniques the [[alert|alerts]] of the analysis map to, with what your maturity says about each one. Seen and facilitated is where to look first.",
+    "observed.no_control": "No control maps to it",
+    "observed.empty_title": "Nothing to show here.",
+    "observed.empty_body": "The techniques seen in the logs are outside the threat profile: remove the profile to see them.",
+    "blind.title": "Neither prevented nor detected",
+    "blind.intro": "Techniques your maturity leaves open (facilitated, or with no preventive control) that {source} do not detect: [[blind_spot|blind spots]], where an attacker would go unseen. Stage by stage, facilitated ones first.",
+    "blind.none_rated": "Rate a few controls: the techniques left open and undetected show here.",
+    "blind.all_detected": "Every technique left open in {fw} is detected by {source}.",
+    "blind.verdict_html": {
+      "one": "<b>{n} technique</b> of {fw} left open and not detected: {facilitated}, {unpreventable}.",
+      "other": "<b>{n} techniques</b> of {fw} left open and not detected: {facilitated}, {unpreventable}."
+    },
+    "method.title": "How it is computed",
+    "method.controls": "From controls to techniques",
+    "method.controls_1_html": "Each [[control]] implements MITRE [[mitigation|mitigations]], from [[@attack_mitigations|ATT&amp;CK]] (M1032) or [[@atlas_mitigations|ATLAS]] (AML.M0020), or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it (its sub-techniques' included). With the <b>[[weakest_link|weakest link]]</b> rule (<i>Rule</i>, above), a technique is as hard as the weakest of its assessed mitigations instead, so that one mature control does not hide an immature one.",
+    "method.controls_2_html": "With a maturity <i>m</i> on a scale of {scale}: <i>m</i>/{scale} below {facilitated}% leaves a technique <b>[[facilitated]]</b>, below {hindered}% <b>[[partial|partly hindered]]</b>, and from {hindered}% <b>[[hindered]]</b>. A technique MITRE lists no preventive mitigation for, such as most of Reconnaissance, has <b>[[unpreventable|no preventive control]]</b>.",
+    "method.path": "The easiest way through",
+    "method.path_1_html": "At each stage, the [[easiest_path|easiest path]] takes a facilitated technique first, then one no control prevents, then the least hindered, and among equals the one seen in the logs, then the most common in real attacks: used by the most known groups, campaigns and malware for ATT&amp;CK, the most realized for ATLAS. It is blocked at the first stage where even the easiest technique is hindered.",
+    "method.path_2_html": "The <b>[[exposure_index|exposure index]]</b> (0 to 100) is the mean of 1&nbsp;−&nbsp;<i>m</i>/{scale} over the assessed preventable techniques, weighted by how common each one is.",
+    "method.profile": "Profile, detection, comparison",
+    "method.profile_1_html": "A <b>[[threat_profile|threat profile]]</b> keeps the ATT&amp;CK techniques of the groups you fear: those whose ATT&amp;CK description names your sector, or groups you pick.",
+    "method.profile_ai_html": "For ATLAS, the profile of <b>attacks augmented by AI</b> keeps the techniques where the adversary uses AI, each countered through the ATT&amp;CK techniques it speeds up; threat intelligence does not count as a counter-measure.",
+    "method.profile_2_html": "A technique is <b>[[detection|detected]]</b> when a detection rule ({source}) is mapped to it; open and undetected, it is a <b>[[blind_spot|blind spot]]</b>. <b>Comparing</b> with a [[baseline|previous questionnaire]] shows how each exposure index and each status moved.",
+    "method.mapping_html": "Controls that name no MITRE id can be <b>[[mapping|mapped from their wording]]</b>: Vigie looks for English and French words tied to each mitigation (MFA, bastion, sauvegardes hors ligne…) and proposes up to three, dashed, to check. A mitigation of AI systems needs a word of AI near the phrase, and the attacker's AI (“attaques augmentées par l'IA”) does not count. Ratings in words (“Maîtrisée”, “À renforcer”, “Insufficient”) are read as levels.",
+    "method.limits": "What it does not say",
+    "method.limits_1": "“Facilitated” says that a control gap leaves a known technique without its main counter-measure, as MITRE maps them. It is not a probability of attack, and a real attack does not go through every stage. Read it with the people who know the systems.",
+    "method.scale_named": "Scale 0-{scale}: {levels}.",
+    "method.scale": "Scale 0-{scale}.",
+    "foot.made": "Made with Vigie {version} on {when}. Everything is computed in this page, [[offline]]: nothing you enter leaves your computer.",
+    "foot.trademark": "MITRE ATT&CK® and ATT&CK® are registered trademarks of The MITRE Corporation.",
+    "toast.compared": "Compared with {title}.",
+    "toast.read_failed": "Could not read {name}: {reason}",
+    "toast.answers": {
+      "one": "Answers loaded for {n} control.",
+      "other": "Answers loaded for {n} controls."
+    },
+    "toast.loaded": {
+      "one": "Questionnaire loaded: {n} control.",
+      "other": "Questionnaire loaded: {n} controls."
+    },
+    "toast.loaded_mapped": {
+      "one": "Questionnaire loaded: {n} control, {mapped} mapped to MITRE from their wording: check the dashed ids.",
+      "other": "Questionnaire loaded: {n} controls, {mapped} mapped to MITRE from their wording: check the dashed ids."
+    },
+    "toast.ratings": "Ratings read as levels: {list}.",
+    "toast.warnings": {
+      "one": "{n} warning: {first}",
+      "other": "{n} warnings: {first}"
+    },
+    "toast.set": "{control} set to level {level}.",
+    "toast.bulk": {
+      "one": "{n} unanswered control set to {level}.",
+      "other": "{n} unanswered controls set to {level}."
+    },
+    "toast.bulk_none": "Every control is already rated: nothing changed.",
+    "toast.rule_weakest": "Weakest link: a technique is as hard as its weakest assessed mitigation.",
+    "toast.rule_strongest": "A technique is as hard as its strongest assessed mitigation.",
+    "toast.profile_removed": "Threat profile removed.",
+    "toast.baseline_removed": "Comparison removed.",
+    "err.no_control_column": "no column names the controls. Name one “control” or “id”, or start from this page's export (Export, Answers).",
+    "err.out_of_scale": "a maturity of {value} is outside 0-{scale}. For another scale, run vigie assess --scale.",
+    "err.no_control": "no control was found under the header row. Check that the file lists one control per row.",
+    "err.json_shape": "the JSON holds no list of controls. Give a list, or an object with a “controls” list.",
+    "err.not_xlsx": "it is not an Excel .xlsx file. Save the sheet as .xlsx or CSV and try again.",
+    "err.browser_xlsx": "this browser cannot read .xlsx files. Save the sheet as CSV and import that.",
+    "err.xlsx_cell": "a cell of the workbook lies beyond the last column of Excel (XFD). Save the sheet as CSV and import that.",
+    "err.no_sheet": "the workbook has no readable sheet. Save the sheet as CSV and import that.",
+    "err.too_large": "the file is larger than 20 MB. Keep only the sheet of the questionnaire.",
+    "err.bad_json": "the file is not valid JSON. Export it again, or save it as CSV.",
+    "err.other": "the file could not be read ({reason}). Save it as CSV and try again.",
+    "warn.duplicate": "row {row}: control id {id} appears twice, renamed",
+    "warn.rating": "row {row}: maturity “{value}” is neither a number nor a known rating, left unassessed",
+    "warn.outside": "row {row}: maturity {value} is outside 0-{scale}, left unassessed",
+    "warn.unmapped": "row {row}: control {id} maps to no MITRE mitigation or technique, it does not count",
+    "md.answered": {
+      "one": "{n} of {total} controls answered, on a 0-{scale} scale.",
+      "other": "{n} of {total} controls answered, on a 0-{scale} scale."
+    },
+    "md.made": "Made with Vigie {version} on {when}.",
+    "md.ratings": "Ratings in words read as levels: {list}.",
+    "md.rule_weakest": "Rule: the weakest link. A technique is as hard as the weakest of its assessed mitigations, not the strongest.",
+    "md.ai_offense": "Threat profile for MITRE ATLAS: attacks augmented by AI. Only the techniques where the adversary uses AI are kept, each countered through the ATT&CK techniques it speeds up; threat intelligence does not count as a counter-measure.",
+    "md.profile": {
+      "one": "Threat profile: the MITRE ATT&CK techniques of {who} ({n} group).",
+      "other": "Threat profile: the MITRE ATT&CK techniques of {who} ({n} groups)."
+    },
+    "md.index": "Exposure index: {index}. {counts}.",
+    "md.out_of_100": "{n}/100",
+    "md.not_assessed": "not assessed",
+    "md.count": "{status}: {n}",
+    "md.blocked": "The easiest path is blocked at {stage}.",
+    "md.open": "Nothing blocks the easiest path.",
+    "md.path_head": "| Stage | Easiest technique | Status |",
+    "md.priority": {
+      "one": "{rank}. **{id} {title}**: {current} → {target}, stops {n} technique from being facilitated",
+      "other": "{rank}. **{id} {title}**: {current} → {target}, stops {n} techniques from being facilitated"
+    },
+    "md.on_path": ", {n} on the easiest path",
+    "md.seen": {
+      "one": ", {n} seen in the logs",
+      "other": ", {n} seen in the logs"
+    },
+    "md.seen_title": "Seen in the logs and left open",
+    "md.seen_item": {
+      "one": "- {id} {name}: {n} alert, {status}",
+      "other": "- {id} {name}: {n} alerts, {status}"
+    },
+    "md.blind_all": "Every technique left open is detected by {source}.",
+    "md.blind_intro": {
+      "one": "{n} technique left open (facilitated, or with no preventive control) that {source} do not detect, most common first:",
+      "other": "{n} techniques left open (facilitated, or with no preventive control) that {source} do not detect, most common first:"
+    },
+    "md.blind_item": "- {id} {name}: {status}",
+    "md.and_more": {
+      "one": "- and {n} more",
+      "other": "- and {n} more"
+    },
+    "md.warnings": "Warnings",
+    "md.unknown_ids": "- ids unknown to the MITRE data: {ids}",
+    "md.note": "Facilitated means that a control gap leaves a known technique without its main counter-measure, as MITRE maps them; it is not a probability of attack.",
+    "md.since_line": "- {fw}: exposure index {index}; facilitated techniques {before} → {after}; {improved} improved, {worsened} worsened.",
+    "md.not_comparable": "not comparable",
+    "md.index_change": "{before} → {after} ({delta})",
+    "md.controls_head": "| Control | Before | Now |"
+  },
+  "fr": {
+    "doc_title": "{title} · Vigie",
+    "brand": "évaluation",
+    "headline": "Évaluation de maturité",
+    "noscript_html": "Cette page calcule l'évaluation dans le navigateur : activez JavaScript pour la voir, ou lancez <code>vigie assess --format md</code> pour obtenir une synthèse statique.",
+    "title.default": "Évaluation de maturité",
+    "title.generic": "Questionnaire générique sur les mesures MITRE ATT&CK et ATLAS",
+    "title.demo": "Organisation fictive (démo)",
+    "title.bank": "Banque fictive (démo)",
+    "title.health": "Hôpital fictif (démo)",
+    "title.industry": "Industriel fictif (démo)",
+    "nav.label": "Sections",
+    "nav.chain": "Chaîne d'attaque",
+    "nav.questionnaire": "Questionnaire",
+    "nav.priorities": "Priorités",
+    "nav.observed": "Vu dans les journaux",
+    "nav.blind": "Angles morts",
+    "nav.techniques": "Techniques",
+    "nav.method": "Méthode",
+    "import.label": "Importer",
+    "import.title": "Charger des réponses depuis un fichier CSV, Excel ou JSON",
+    "export.label": "Exporter",
+    "export.title": "Exporter les réponses ou une synthèse",
+    "export.csv": "Réponses (CSV, s'ouvre dans Excel)",
+    "export.json": "Réponses et résultats (JSON)",
+    "export.summary": "Synthèse d'une page (PDF, via la fenêtre d'impression)",
+    "export.md": "Synthèse (Markdown)",
+    "print": "Imprimer ou enregistrer en PDF",
+    "undo": "Annuler",
+    "reset": "Effacer les filtres",
+    "and_more": {
+      "one": "et {n} autre",
+      "other": "et {n} autres"
+    },
+    "list_sep": " ; ",
+    "n_techniques": {
+      "one": "{n} technique",
+      "other": "{n} techniques"
+    },
+    "n_rules": {
+      "one": "{n} règle",
+      "other": "{n} règles"
+    },
+    "n_alerts_logs": {
+      "one": "{n} alerte dans les journaux",
+      "other": "{n} alertes dans les journaux"
+    },
+    "summary_date": "Vigie {version} · {date}",
+    "warnings": {
+      "one": "{n} avertissement à la lecture du questionnaire : {list}",
+      "other": "{n} avertissements à la lecture du questionnaire : {list}"
+    },
+    "status.facilitated": "Facilitée",
+    "status.unpreventable": "Sans contrôle préventif",
+    "status.partial": "En partie freinée",
+    "status.hindered": "Freinée",
+    "status.unassessed": "Non évaluée",
+    "short.facilitated": "Facilitée",
+    "short.unpreventable": "Sans contrôle",
+    "short.partial": "En partie freinée",
+    "short.hindered": "Freinée",
+    "short.unassessed": "Non évaluée",
+    "hint.facilitated": "Un manque dans les contrôles prive la technique de sa principale contre-mesure.",
+    "hint.unpreventable": "MITRE ne liste aucune mesure préventive : la détection est la seule défense.",
+    "hint.partial": "Ses contre-mesures sont en place, mais pas complètement.",
+    "hint.hindered": "Un contrôle mature la contre.",
+    "hint.unassessed": "Aucune de ses mesures n'a été évaluée.",
+    "count.facilitated": {
+      "one": "{n} facilitée",
+      "other": "{n} facilitées"
+    },
+    "count.unpreventable": {
+      "one": "{n} sans contrôle préventif",
+      "other": "{n} sans contrôle préventif"
+    },
+    "count.partial": {
+      "one": "{n} en partie freinée",
+      "other": "{n} en partie freinées"
+    },
+    "count.hindered": {
+      "one": "{n} freinée",
+      "other": "{n} freinées"
+    },
+    "count.unassessed": {
+      "one": "{n} non évaluée",
+      "other": "{n} non évaluées"
+    },
+    "scope.enterprise": "Entreprise",
+    "scope.ai_systems": "Systèmes d'IA",
+    "scope.ai_offense": "Attaques augmentées par l'IA",
+    "level.none": "Non évalué",
+    "level.named": "{n} · {name}",
+    "level.0": "Absent",
+    "level.1": "Initial",
+    "level.2": "Partiel",
+    "level.3": "Défini",
+    "level.4": "Maîtrisé",
+    "level.5": "Optimisé",
+    "prev.used": {
+      "one": "Utilisée par {n} groupe, campagne ou logiciel connu",
+      "other": "Utilisée par {n} groupes, campagnes ou logiciels connus"
+    },
+    "prev.unused": "Aucune utilisation connue recensée par MITRE",
+    "prev.feasible": "Faisable",
+    "prev.demonstrated": "Démontrée",
+    "prev.realized": "Observée en conditions réelles",
+    "prev.cases_with": {
+      "one": "{maturity}, employée dans {n} étude de cas",
+      "other": "{maturity}, employée dans {n} études de cas"
+    },
+    "prev.cases": {
+      "one": "Employée dans {n} étude de cas",
+      "other": "Employée dans {n} études de cas"
+    },
+    "prev.no_case": "Pas encore d'étude de cas",
+    "source.shipped": {
+      "one": "la {n} règle de détection fournie avec Vigie",
+      "other": "les {n} règles de détection fournies avec Vigie"
+    },
+    "source.custom": {
+      "one": "la {n} règle de détection de {paths}",
+      "other": "les {n} règles de détection de {paths}"
+    },
+    "source.default": "les règles de détection",
+    "source.method_default": "les règles Sigma de Vigie",
+    "hero.progress": {
+      "one": "{n} contrôle noté sur {total}",
+      "other": "{n} contrôles notés sur {total}"
+    },
+    "hero.empty_title": "Notez vos contrôles pour voir par où une attaque passerait",
+    "hero.empty_lede": "Chaque [[control|contrôle]] est relié aux [[technique|techniques]] [[mitre_attack|MITRE ATT&CK]] et [[mitre_atlas|ATLAS]] qu'il contre. Au fil de vos notes, la page montre quelles techniques votre [[maturity|maturité]] laisse [[facilitated|facilitées]] et le [[easiest_path|chemin le plus facile]] pour une attaque, étape par étape.",
+    "hero.title_html": {
+      "one": "<em>{n} technique</em> facilitée par la maturité actuelle",
+      "other": "<em>{n} techniques</em> facilitées par la maturité actuelle"
+    },
+    "hero.title_none": "Aucune technique évaluée n'est facilitée",
+    "hero.against": {
+      "one": "Profil retenu : {who} ({n} groupe ATT&CK).",
+      "other": "Profil retenu : {who} ({n} groupes ATT&CK)."
+    },
+    "hero.of_assessed": {
+      "one": "sur {n} technique évaluée qu'un contrôle peut prévenir",
+      "other": "sur les {n} techniques évaluées qu'un contrôle peut prévenir"
+    },
+    "hero.facilitated": {
+      "one": "{n} {of} est [[facilitated|facilitée]].",
+      "other": "{n} {of} sont [[facilitated|facilitées]]."
+    },
+    "hero.facilitated_across": {
+      "one": "Pour {fws}, {n} {of} est [[facilitated|facilitée]].",
+      "other": "Pour {fws}, {n} {of} sont [[facilitated|facilitées]]."
+    },
+    "hero.blocked": "Dans {fw}, le [[easiest_path|chemin le plus facile]] est bloqué à l'étape {stage}.",
+    "hero.through": {
+      "one": "Dans {fw}, le [[easiest_path|chemin le plus facile]] traverse l'unique étape d'une attaque.",
+      "other": "Dans {fw}, le [[easiest_path|chemin le plus facile]] traverse les {n} étapes d'une attaque."
+    },
+    "hero.top": {
+      "one": "Porter « {control} » au niveau {level} empêcherait {n} technique d'être facilitée.",
+      "other": "Porter « {control} » au niveau {level} empêcherait {n} techniques d'être facilitées."
+    },
+    "gauge.of": "sur 100",
+    "gauge.label": "Exposition · {fw}",
+    "gauge.value": "{n} sur 100",
+    "gauge.sr": " : {value}, afficher ses techniques",
+    "gauge.unassessed": "non évalué",
+    "kpi.label": "Techniques par statut",
+    "kpi.caption": "Techniques de {fw} {version} ({scope}){who}, par statut : cliquez sur un statut pour les lister",
+    "kpi.who": " utilisées par {who}",
+    "ctx.profile": "Profil de menace",
+    "ctx.profile_clear": "Retirer le profil de menace",
+    "ctx.rule": "Règle",
+    "ctx.rule_title": "Une technique est aussi difficile que sa mesure évaluée la plus forte, ou que la plus faible (le maillon faible)",
+    "ctx.offense": "ATLAS : attaques augmentées par l'IA",
+    "ctx.compare": "Comparer avec",
+    "ctx.baseline_title": "Charger un questionnaire précédent avec ses réponses (CSV, Excel ou JSON)",
+    "ctx.baseline_clear": "Retirer la comparaison",
+    "rule.strongest": "Meilleure contre-mesure",
+    "rule.weakest": "Maillon faible",
+    "baseline.pick": "une évaluation précédente…",
+    "baseline.previous": "évaluation précédente",
+    "profile.none": "Toutes les techniques ATT&CK",
+    "profile.no_profile": "aucun profil",
+    "profile.sector": "Groupes qui ciblent : {sector}",
+    "profile.sector_inline": "les groupes qui ciblent le secteur « {sector} »",
+    "profile.and_more": {
+      "one": "{names} et {n} autre",
+      "other": "{names} et {n} autres"
+    },
+    "profile.eyebrow": "Profil de menace",
+    "profile.title": "Quels attaquants ?",
+    "profile.intro": "Un [[threat_profile|profil de menace]] ne garde que les techniques ATT&CK des groupes que vous craignez : ceux dont la description ATT&CK cite votre secteur, ou ceux que vous choisissez. La chaîne, les décomptes et les priorités suivent alors ces techniques. ATLAS ne recense pas de groupes et reste entier.",
+    "profile.by_sector": "Par secteur",
+    "profile.by_group": "Ou par groupe",
+    "profile.search": "Rechercher un groupe",
+    "profile.n_groups": {
+      "one": "{n} groupe",
+      "other": "{n} groupes"
+    },
+    "profile.use": "Utiliser les groupes choisis",
+    "profile.use_n": {
+      "one": "Utiliser le groupe choisi",
+      "other": "Utiliser les {n} groupes choisis"
+    },
+    "profile.no_match_title": "Aucun groupe ne correspond.",
+    "profile.no_match": "Aucun nom ni alias ne correspond à « {query} » : essayez un nom (APT29), un alias (Cozy Bear) ou un identifiant (G0016).",
+    "profile.note": "Les secteurs sont tirés de la description que MITRE donne de chaque groupe : un groupe apparaît sous chaque secteur qu'il est réputé cibler.",
+    "since.label": "Ce qui a changé depuis l'évaluation précédente",
+    "since.title": "Depuis {title}",
+    "since.previous": "l'évaluation précédente",
+    "since.index": "indice d'exposition",
+    "since.facilitated": "Facilitées : {before} → {after}",
+    "since.improved": {
+      "one": "{n} technique plus difficile à utiliser",
+      "other": "{n} techniques plus difficiles à utiliser"
+    },
+    "since.worsened": {
+      "one": "{n} technique plus facile à utiliser",
+      "other": "{n} techniques plus faciles à utiliser"
+    },
+    "since.blocked": "Le chemin le plus facile est désormais bloqué à l'étape {stage}",
+    "since.unblocked": "Le chemin le plus facile n'est plus bloqué",
+    "since.controls": {
+      "one": "{n} contrôle modifié",
+      "other": "{n} contrôles modifiés"
+    },
+    "since.control": "{title} : {before} → {after}",
+    "since.same": "Mêmes réponses que lors de l'évaluation précédente.",
+    "chain.title": "Le chemin le plus facile",
+    "chain.intro": "Les [[kill_chain|étapes d'une attaque]], dans l'ordre. Chaque étape montre la [[technique]] qu'un attaquant trouverait la plus facile compte tenu de votre [[maturity|maturité]] ; cliquez sur une étape pour voir toutes ses techniques.",
+    "chain.tabs": "Base de connaissances",
+    "chain.none_rated": "Notez quelques contrôles plus bas : la chaîne se remplit au fur et à mesure.",
+    "chain.blocked_html": "Le [[easiest_path|chemin le plus facile]] est <span class=\"blocked\">bloqué à l'étape {stage}</span> : même sa technique la plus facile y est [[hindered|freinée]] par un contrôle mature.",
+    "chain.open_html": {
+      "one": "<span class=\"open\">Rien ne bloque le [[easiest_path|chemin le plus facile]]</span> : {n} de ses {total} étapes passe par une technique [[facilitated|facilitée]].",
+      "other": "<span class=\"open\">Rien ne bloque le [[easiest_path|chemin le plus facile]]</span> : {n} de ses {total} étapes passent par une technique [[facilitated|facilitée]]."
+    },
+    "chain.no_technique": "Aucune technique",
+    "chain.share": {
+      "one": "{n} facilitée sur {total}",
+      "other": "{n} facilitées sur {total}"
+    },
+    "chain.blocked_here": "Bloqué ici",
+    "chip.gap": "Aucun contrôle du questionnaire ne la met en place",
+    "tech.best": "Meilleur niveau {level}",
+    "tech.detected": {
+      "one": "Détectée par {n} règle",
+      "other": "Détectée par {n} règles"
+    },
+    "tech.undetected": "Aucune règle de détection",
+    "tech.no_mitigation": "MITRE ne liste aucune mesure préventive pour cette technique : la détection et la réponse sont les défenses.",
+    "tech.title": "Toutes les techniques",
+    "tech.intro": "Chaque [[technique]] de la base de connaissances choisie, son statut et les [[mitigation|mesures]] qui la contrent.",
+    "tech.search": "Rechercher une technique…",
+    "tech.search_label": "Rechercher des techniques",
+    "tech.all_statuses": "Tous les statuts",
+    "tech.stage": "Étape",
+    "tech.all_stages": "Toutes les étapes",
+    "tech.none_preventive": "Aucune préventive",
+    "tech.none": "Aucune",
+    "tech.showing": "{shown} affichées sur {n}.",
+    "tech.show_all": "Tout afficher",
+    "tech.empty_title": "Aucune technique ne correspond.",
+    "tech.empty_body": "Rien dans cette base de connaissances ne correspond à la recherche et aux filtres ci-dessus.",
+    "col.technique": "Technique",
+    "col.alerts": "Alertes",
+    "col.status": "Statut",
+    "col.controls": "Contrôles",
+    "col.stages": "Étapes",
+    "col.best": "Meilleur niveau",
+    "col.mitigations": "Mesures",
+    "col.common": "Fréquence",
+    "col.detection": "Détection",
+    "q.title": "Questionnaire",
+    "q.intro": "Notez chaque [[control|contrôle]] de 0 (absent) à {scale}, selon son [[maturity|niveau de maturité]]. Toute la page se met à jour au fil de vos notes. Laissez un contrôle sur « – » s'il n'a pas été évalué.",
+    "q.search": "Contrôle ou identifiant MITRE…",
+    "q.search_label": "Rechercher des contrôles",
+    "q.domain": "Domaine",
+    "q.all_domains": "Tous les domaines",
+    "q.open": "Non notés seulement",
+    "q.bulk": "Noter les non notés à",
+    "q.bulk_label": "Donner un niveau à tous les contrôles non notés",
+    "q.no_domain": "Contrôles",
+    "q.empty_title": "Aucun contrôle ne correspond.",
+    "q.empty_body": "Rien ne correspond à la recherche et aux filtres ci-dessus.",
+    "q.maturity_of": "Maturité de « {control} »",
+    "q.maturity_number": "Maturité de « {control} », en nombre",
+    "q.answered": {
+      "one": "{done}/{n} noté",
+      "other": "{done}/{n} notés"
+    },
+    "q.average": "moyenne {avg}",
+    "q.counters": {
+      "one": "Couvre {n} technique",
+      "other": "Couvre {n} techniques"
+    },
+    "q.facilitated_now": {
+      "one": "{n} facilitée actuellement",
+      "other": "{n} facilitées actuellement"
+    },
+    "map.unknown": "inconnu des données MITRE",
+    "map.proposed": "Proposé par Vigie ({confidence}), d'après : {terms}",
+    "map.likely": "probable",
+    "map.possible": "possible",
+    "map.remove": "Retirer {id}",
+    "map.none": "Aucun identifiant MITRE : ne compte pas",
+    "map.edit": "Modifier les identifiants",
+    "map.edit_label": "Modifier les identifiants de « {control} »",
+    "map.ids_of": "Identifiants MITRE de « {control} »",
+    "map.note_html": {
+      "one": "<b>{n} contrôle relié à MITRE d'après son libellé.</b> Les identifiants en pointillés sont une [[mapping|correspondance]] proposée par Vigie à partir des mots du contrôle : vérifiez-les, retirez ceux qui sont faux (×) ou modifiez les identifiants.",
+      "other": "<b>{n} contrôles reliés à MITRE d'après leur libellé.</b> Les identifiants en pointillés sont une [[mapping|correspondance]] proposée par Vigie à partir des mots de chaque contrôle : vérifiez-les, retirez ceux qui sont faux (×) ou modifiez les identifiants."
+    },
+    "map.unmapped": {
+      "one": "{n} contrôle ne cite aucun identifiant MITRE et ne compte pas encore.",
+      "other": "{n} contrôles ne citent aucun identifiant MITRE et ne comptent pas encore."
+    },
+    "prio.title": "Ce qu'il faut renforcer en premier",
+    "prio.intro": "Les contrôles évalués dont le passage au niveau {level} empêcherait le plus de techniques d'être [[facilitated|facilitées]]. Les techniques du [[easiest_path|chemin le plus facile]] comptent double, celles vues dans les journaux triple.",
+    "prio.none_title": "Rien à renforcer en priorité.",
+    "prio.none_body": "Aucun contrôle évalué sous le niveau {level} ne laisse de technique facilitée.",
+    "prio.empty_title": "Pas encore de priorité.",
+    "prio.empty_body": "Les priorités apparaissent dès que des contrôles sont notés.",
+    "prio.empty_action": "Aller au questionnaire",
+    "prio.stops_html": {
+      "one": "Empêche <b>{n} technique</b> d'être facilitée",
+      "other": "Empêche <b>{n} techniques</b> d'être facilitées"
+    },
+    "prio.on_path_html": "<b>{n}</b> sur le chemin le plus facile",
+    "prio.seen_html": {
+      "one": "<b>{n}</b> vue dans les journaux",
+      "other": "<b>{n}</b> vues dans les journaux"
+    },
+    "prio.lift": "du niveau {from} au niveau {to}",
+    "prio.apply": "Appliquer",
+    "prio.apply_title": "Passer « {control} » au niveau {level} pour voir l'effet",
+    "prio.apply_label": "Appliquer : « {control} » au niveau {level}",
+    "prio.which": "Quelles techniques",
+    "observed.title": "Vu dans les journaux",
+    "observed.intro": "Les techniques auxquelles se rattachent les [[alert|alertes]] de l'analyse, avec ce que votre maturité dit de chacune. Une technique vue et facilitée est à regarder en premier.",
+    "observed.no_control": "Aucun contrôle ne s'y rattache",
+    "observed.empty_title": "Rien à afficher ici.",
+    "observed.empty_body": "Les techniques vues dans les journaux sont hors du profil de menace : retirez le profil pour les voir.",
+    "blind.title": "Ni prévenues ni détectées",
+    "blind.intro": "Les techniques que votre maturité laisse ouvertes (facilitées, ou sans contrôle préventif) et que {source} ne détectent pas : des [[blind_spot|angles morts]], où un attaquant passerait inaperçu. Étape par étape, les facilitées d'abord.",
+    "blind.none_rated": "Notez quelques contrôles : les techniques laissées ouvertes et non détectées s'afficheront ici.",
+    "blind.all_detected": "Toutes les techniques laissées ouvertes dans {fw} sont détectées par {source}.",
+    "blind.verdict_html": {
+      "one": "<b>{n} technique</b> de {fw} laissée ouverte et non détectée : {facilitated}, {unpreventable}.",
+      "other": "<b>{n} techniques</b> de {fw} laissées ouvertes et non détectées : {facilitated}, {unpreventable}."
+    },
+    "method.title": "Comment c'est calculé",
+    "method.controls": "Des contrôles aux techniques",
+    "method.controls_1_html": "Chaque [[control|contrôle]] met en place des [[mitigation|mesures]] MITRE, issues d'[[@attack_mitigations|ATT&amp;CK]] (M1032) ou d'[[@atlas_mitigations|ATLAS]] (AML.M0020), ou contre directement des techniques. Une mesure est aussi solide que le contrôle le plus mature qui la met en place, et une technique aussi difficile que la mesure la plus solide que MITRE liste contre elle (y compris celles de ses sous-techniques). Avec la règle du <b>[[weakest_link|maillon faible]]</b> (<i>Règle</i>, plus haut), une technique est plutôt aussi difficile que la plus faible de ses mesures évaluées, pour qu'un contrôle mature ne masque pas un contrôle immature.",
+    "method.controls_2_html": "Avec une maturité <i>m</i> sur une échelle de {scale} : si <i>m</i>/{scale} est sous {facilitated} %, la technique est <b>[[facilitated|facilitée]]</b> ; sous {hindered} %, <b>[[partial|en partie freinée]]</b> ; à partir de {hindered} %, <b>[[hindered|freinée]]</b>. Une technique pour laquelle MITRE ne liste aucune mesure préventive, comme l'essentiel de la reconnaissance, est <b>[[unpreventable|sans contrôle préventif]]</b>.",
+    "method.path": "Le chemin le plus facile",
+    "method.path_1_html": "À chaque étape, le [[easiest_path|chemin le plus facile]] prend d'abord une technique facilitée, puis une technique qu'aucun contrôle ne prévient, puis la moins freinée ; à égalité, celle vue dans les journaux, puis la plus courante dans les attaques réelles : utilisée par le plus de groupes, campagnes et logiciels malveillants connus pour ATT&amp;CK, la plus souvent observée en conditions réelles pour ATLAS. Il est bloqué à la première étape où même la technique la plus facile est freinée.",
+    "method.path_2_html": "L'<b>[[exposure_index|indice d'exposition]]</b> (de 0 à 100) est la moyenne de 1&nbsp;−&nbsp;<i>m</i>/{scale} sur les techniques évaluées qu'un contrôle peut prévenir, pondérée par la fréquence de chacune.",
+    "method.profile": "Profil, détection, comparaison",
+    "method.profile_1_html": "Un <b>[[threat_profile|profil de menace]]</b> ne garde que les techniques ATT&amp;CK des groupes que vous craignez : ceux dont la description ATT&amp;CK cite votre secteur, ou ceux que vous choisissez.",
+    "method.profile_ai_html": "Pour ATLAS, le profil des <b>attaques augmentées par l'IA</b> ne garde que les techniques où l'attaquant utilise l'IA, chacune contrée au travers des techniques ATT&amp;CK qu'elle accélère ; le renseignement sur la menace ne compte pas comme une contre-mesure.",
+    "method.profile_2_html": "Une technique est <b>[[detection|détectée]]</b> quand une règle de détection ({source}) s'y rattache ; ouverte et non détectée, c'est un <b>[[blind_spot|angle mort]]</b>. La <b>comparaison</b> avec un [[baseline|questionnaire précédent]] montre comment chaque indice d'exposition et chaque statut ont évolué.",
+    "method.mapping_html": "Les contrôles qui ne citent aucun identifiant MITRE peuvent être <b>[[mapping|reliés d'après leur libellé]]</b> : Vigie cherche des mots anglais et français liés à chaque mesure (MFA, bastion, sauvegardes hors ligne…) et en propose jusqu'à trois, en pointillés, à vérifier. Une mesure propre aux systèmes d'IA exige un mot lié à l'IA à proximité, et l'IA de l'attaquant (« attaques augmentées par l'IA ») ne compte pas. Les appréciations en mots (« Maîtrisée », « À renforcer », « Insufficient ») sont lues comme des niveaux.",
+    "method.limits": "Ce que cela ne dit pas",
+    "method.limits_1": "« Facilitée » signifie qu'un manque dans les contrôles laisse une technique connue sans sa principale contre-mesure, selon la correspondance établie par MITRE. Ce n'est pas une probabilité d'attaque, et une attaque réelle ne passe pas par toutes les étapes. Lisez ce résultat avec les personnes qui connaissent les systèmes.",
+    "method.scale_named": "Échelle de 0 à {scale} : {levels}.",
+    "method.scale": "Échelle de 0 à {scale}.",
+    "foot.made": "Produit avec Vigie {version} le {when}. Tout est calculé dans cette page, [[offline|hors ligne]] : rien de ce que vous saisissez ne quitte votre ordinateur.",
+    "foot.trademark": "MITRE ATT&CK® et ATT&CK® sont des marques déposées de The MITRE Corporation.",
+    "toast.compared": "Comparé avec {title}.",
+    "toast.read_failed": "Impossible de lire {name} : {reason}",
+    "toast.answers": {
+      "one": "Réponses chargées pour {n} contrôle.",
+      "other": "Réponses chargées pour {n} contrôles."
+    },
+    "toast.loaded": {
+      "one": "Questionnaire chargé : {n} contrôle.",
+      "other": "Questionnaire chargé : {n} contrôles."
+    },
+    "toast.loaded_mapped": {
+      "one": "Questionnaire chargé : {n} contrôle, dont {mapped} relié à MITRE d'après son libellé : vérifiez les identifiants en pointillés.",
+      "other": "Questionnaire chargé : {n} contrôles, dont {mapped} reliés à MITRE d'après leur libellé : vérifiez les identifiants en pointillés."
+    },
+    "toast.ratings": "Appréciations lues comme des niveaux : {list}.",
+    "toast.warnings": {
+      "one": "{n} avertissement : {first}",
+      "other": "{n} avertissements : {first}"
+    },
+    "toast.set": "« {control} » passé au niveau {level}.",
+    "toast.bulk": {
+      "one": "{n} contrôle non noté passé à {level}.",
+      "other": "{n} contrôles non notés passés à {level}."
+    },
+    "toast.bulk_none": "Tous les contrôles sont déjà notés : rien n'a changé.",
+    "toast.rule_weakest": "Maillon faible : une technique est aussi difficile que sa mesure évaluée la plus faible.",
+    "toast.rule_strongest": "Une technique est aussi difficile que sa mesure évaluée la plus forte.",
+    "toast.profile_removed": "Profil de menace retiré.",
+    "toast.baseline_removed": "Comparaison retirée.",
+    "err.no_control_column": "aucune colonne ne nomme les contrôles. Nommez-en une « contrôle » ou « id », ou partez de l'export de cette page (Exporter, Réponses).",
+    "err.out_of_scale": "une maturité de {value} sort de l'échelle 0-{scale}. Pour une autre échelle, lancez vigie assess --scale.",
+    "err.no_control": "aucun contrôle n'a été trouvé sous la ligne d'en-tête. Vérifiez que le fichier liste un contrôle par ligne.",
+    "err.json_shape": "le JSON ne contient pas de liste de contrôles. Donnez une liste, ou un objet avec une liste « controls ».",
+    "err.not_xlsx": "ce n'est pas un fichier Excel .xlsx. Enregistrez la feuille en .xlsx ou en CSV puis réessayez.",
+    "err.browser_xlsx": "ce navigateur ne sait pas lire les fichiers .xlsx. Enregistrez la feuille en CSV et importez-la.",
+    "err.xlsx_cell": "une cellule du classeur se trouve au-delà de la dernière colonne d'Excel (XFD). Enregistrez la feuille en CSV et importez-la.",
+    "err.no_sheet": "le classeur n'a aucune feuille lisible. Enregistrez la feuille en CSV et importez-la.",
+    "err.too_large": "le fichier dépasse 20 Mo. Ne gardez que la feuille du questionnaire.",
+    "err.bad_json": "le fichier n'est pas un JSON valide. Exportez-le de nouveau, ou enregistrez-le en CSV.",
+    "err.other": "le fichier n'a pas pu être lu ({reason}). Enregistrez-le en CSV puis réessayez.",
+    "warn.duplicate": "ligne {row} : l'identifiant de contrôle {id} apparaît deux fois, il a été renommé",
+    "warn.rating": "ligne {row} : la maturité « {value} » n'est ni un nombre ni une appréciation connue, contrôle laissé non évalué",
+    "warn.outside": "ligne {row} : la maturité {value} sort de l'échelle 0-{scale}, contrôle laissé non évalué",
+    "warn.unmapped": "ligne {row} : le contrôle {id} ne se rattache à aucune mesure ni technique MITRE, il ne compte pas",
+    "md.answered": {
+      "one": "{n} contrôle noté sur {total}, sur une échelle de 0 à {scale}.",
+      "other": "{n} contrôles notés sur {total}, sur une échelle de 0 à {scale}."
+    },
+    "md.made": "Produit avec Vigie {version} le {when}.",
+    "md.ratings": "Appréciations en mots lues comme des niveaux : {list}.",
+    "md.rule_weakest": "Règle : le maillon faible. Une technique est aussi difficile que la plus faible de ses mesures évaluées, et non la plus solide.",
+    "md.ai_offense": "Profil de menace pour MITRE ATLAS : les attaques augmentées par l'IA. Seules les techniques où l'attaquant utilise l'IA sont gardées, chacune contrée au travers des techniques ATT&CK qu'elle accélère ; le renseignement sur la menace ne compte pas comme une contre-mesure.",
+    "md.profile": {
+      "one": "Profil de menace : les techniques MITRE ATT&CK utilisées par {who} ({n} groupe).",
+      "other": "Profil de menace : les techniques MITRE ATT&CK utilisées par {who} ({n} groupes)."
+    },
+    "md.index": "Indice d'exposition : {index}. {counts}.",
+    "md.out_of_100": "{n}/100",
+    "md.not_assessed": "non évalué",
+    "md.count": "{status} : {n}",
+    "md.blocked": "Le chemin le plus facile est bloqué à l'étape {stage}.",
+    "md.open": "Rien ne bloque le chemin le plus facile.",
+    "md.path_head": "| Étape | Technique la plus facile | Statut |",
+    "md.priority": {
+      "one": "{rank}. **{id} {title}** : {current} → {target}, empêche {n} technique d'être facilitée",
+      "other": "{rank}. **{id} {title}** : {current} → {target}, empêche {n} techniques d'être facilitées"
+    },
+    "md.on_path": ", dont {n} sur le chemin le plus facile",
+    "md.seen": {
+      "one": ", {n} vue dans les journaux",
+      "other": ", {n} vues dans les journaux"
+    },
+    "md.seen_title": "Vues dans les journaux et laissées ouvertes",
+    "md.seen_item": {
+      "one": "- {id} {name} : {n} alerte, {status}",
+      "other": "- {id} {name} : {n} alertes, {status}"
+    },
+    "md.blind_all": "Toutes les techniques laissées ouvertes sont détectées par {source}.",
+    "md.blind_intro": {
+      "one": "{n} technique laissée ouverte (facilitée, ou sans contrôle préventif) que {source} ne détectent pas, de la plus courante à la moins courante :",
+      "other": "{n} techniques laissées ouvertes (facilitées, ou sans contrôle préventif) que {source} ne détectent pas, de la plus courante à la moins courante :"
+    },
+    "md.blind_item": "- {id} {name} : {status}",
+    "md.and_more": {
+      "one": "- et {n} autre",
+      "other": "- et {n} autres"
+    },
+    "md.warnings": "Avertissements",
+    "md.unknown_ids": "- identifiants inconnus des données MITRE : {ids}",
+    "md.note": "« Facilitée » signifie qu'un manque dans les contrôles laisse une technique connue sans sa principale contre-mesure, selon la correspondance établie par MITRE ; ce n'est pas une probabilité d'attaque.",
+    "md.since_line": "- {fw} : indice d'exposition {index} ; techniques facilitées {before} → {after} ; plus difficiles : {improved}, plus faciles : {worsened}.",
+    "md.not_comparable": "non comparable",
+    "md.index_change": "{before} → {after} ({delta})",
+    "md.controls_head": "| Contrôle | Avant | Maintenant |"
+  }
+}

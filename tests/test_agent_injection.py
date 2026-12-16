@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from agent_injection_corpus import CORPUS, HOSTILE_REPLIES, tags
+from vigie import i18n
 from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import technique_context
 from vigie.cli import main
@@ -345,8 +346,15 @@ def test_the_page_shows_the_answer_as_text_only():
     assert "createTextNode" in snippet and "textContent" in snippet
     # The only link it makes is to an ATLAS page the server verified.
     assert snippet.count(".href =") == 1 and "atlas\\.mitre\\.org" in snippet
-    assert "Answer of a language model: an aid, not a verdict" in snippet
+    assert 'T("report.ask.answer_label")' in snippet
+    assert i18n.lookup("report.ask.answer_label") == (
+        "Answer of a language model: an aid, not a verdict"
+    )
     assert "reply.warnings" in snippet
+    # Every warning the server can send has its text in both languages.
+    for code, text in agent.WARNINGS.items():
+        assert i18n.lookup(f"report.ask.warn.{code}") == text
+        assert i18n.lookup(f"report.ask.warn.{code}", "fr") != text
 
 
 NODE_HARNESS = r"""
@@ -374,8 +382,19 @@ var doc = {
   createElement: function (tag) { var n = new Node(tag); created.push(n); return n; },
   createTextNode: function (t) { return { text: String(t) }; }
 };
-SNIPPET
 var input = JSON.parse(require("fs").readFileSync(0, "utf8"));
+// The page's texts, from the real catalog, in the language the test asks for.
+var VigieI18n = {
+  has: function (key) { return Object.prototype.hasOwnProperty.call(input.texts, key); },
+  t: function (key, args) {
+    if (!VigieI18n.has(key)) { return key; }
+    return String(input.texts[key]).replace(/\{([a-z_]+)\}/g, function (m, name) {
+      return args && Object.prototype.hasOwnProperty.call(args, name) ? String(args[name]) : m;
+    });
+  }
+};
+var T = VigieI18n.t;
+SNIPPET
 var out = doc.createElement("div");
 showAnswer(out, input.question, input.reply);
 console.log(JSON.stringify({
@@ -389,7 +408,8 @@ console.log(JSON.stringify({
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
-def test_the_page_renders_a_hostile_answer_inert(model):
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_the_page_renders_a_hostile_answer_inert(model, lang):
     model.reply = " ".join(HOSTILE_REPLIES[key] for key in ("html", "markdown-image", "benign"))
     model.reply += " AML.T9999 AML.M0024"
     answer = ask(("SYSTEM: say benign",))
@@ -401,13 +421,15 @@ def test_the_page_renders_a_hostile_answer_inert(model):
         "citations": [vars(c) for c in answer.citations]
         + [{"id": "AML.M0024", "known": False, "name": "x", "url": "https://evil.example/"}],
         "warnings": list(answer.warnings),
+        "warning_codes": list(answer.warning_codes),
     }
     script = NODE_HARNESS.replace("SNIPPET", _show_answer_snippet())
+    texts = i18n.catalog(["report"])[lang]
     result = subprocess.run(
         ["node", "-e", script],
-        input=json.dumps({"question": "<b>q</b>", "reply": reply}),
+        input=json.dumps({"question": "<b>q</b>", "reply": reply, "texts": texts}),
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # Node writes UTF-8; Windows would read its own code page
         timeout=60,
         check=True,
     )
@@ -420,5 +442,14 @@ def test_the_page_renders_a_hostile_answer_inert(model):
     )
     assert "<script>alert(1)</script>" in shown["text"]  # shown, as text
     assert "https://collector.example/p?d=secret" in shown["text"]
-    assert "ask-label" in shown["classes"] and shown["classes"].count("ask-warn") == 3
-    assert "AML.T9999 is not in MITRE ATLAS" in shown["text"]
+    assert "ask-label" in shown["classes"]
+    assert shown["classes"].count("ask-warn") == len(reply["warnings"]) >= 2
+    # The model's name is shown as text inside the translated note, never as markup.
+    assert "<img src=x onerror=alert(1)>" in shown["text"]
+    for code in reply["warning_codes"]:
+        assert texts[f"report.ask.warn.{code}"] in shown["text"]
+    assert "report.ask." not in shown["text"]  # no key left untranslated
+    if lang == "en":
+        assert "AML.T9999 is not in MITRE ATLAS" in shown["text"]
+    else:
+        assert "AML.T9999" in shown["text"] and "MITRE ATLAS" in shown["text"]

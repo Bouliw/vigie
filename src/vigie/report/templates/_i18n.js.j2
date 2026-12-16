@@ -1,0 +1,130 @@
+{% raw %}
+// Texts in English and French, switched in the page (vigie/i18n). No network, no library.
+// The page's catalog is the JSON of #vigie-i18n; the French versions of MITRE and rule
+// texts, when the page has them, are in #vigie-sources and shown only on request.
+var VigieI18n = (function () {
+  "use strict";
+  var doc = document;
+  var node = doc.getElementById("vigie-i18n");
+  var data = node ? JSON.parse(node.textContent) : { lang: "en", langs: ["en"], en: {} };
+  var srcNode = doc.getElementById("vigie-sources");
+  var sources = srcNode ? JSON.parse(srcNode.textContent) : {};
+  var LANGS = data.langs || ["en"];
+  var PLACEHOLDER = /\{([a-z_][a-z0-9_]*)\}/g;
+
+  function stored(name) { try { return localStorage.getItem(name); } catch (e) { return null; } }
+  function keep(name, value) { try { localStorage.setItem(name, value); } catch (e) { /* storage blocked */ } }
+  function valid(code) { return LANGS.indexOf(code) >= 0 ? code : null; }
+
+  var lang = valid(stored("vigie-lang")) || valid(data.lang) || "en";
+  // MITRE texts in French: the choice kept in this browser, else the one the app kept.
+  var sourcesLang = (stored("vigie-sources") || data.sources) === "fr" ? "fr" : "en";
+
+  function category(n) {
+    if (lang === "fr") { return n >= 0 && n < 2 ? "one" : "other"; }
+    return n === 1 ? "one" : "other";
+  }
+  function num(value, digits) {
+    if (typeof value !== "number" || !isFinite(value)) { return String(value); }
+    try {
+      return new Intl.NumberFormat(lang === "fr" ? "fr-FR" : "en-US", { maximumFractionDigits: digits === undefined ? 2 : digits }).format(value);
+    } catch (e) { return String(value); }
+  }
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function raw(key, code) {
+    var texts = data[code || lang] || {};
+    if (Object.prototype.hasOwnProperty.call(texts, key)) { return texts[key]; }
+    var en = data.en || {};
+    return Object.prototype.hasOwnProperty.call(en, key) ? en[key] : null;
+  }
+  function has(key) { return raw(key) !== null; }
+  // The text of key in the page's language, its {arguments} filled in.
+  function t(key, args) {
+    args = args || {};
+    var value = raw(key);
+    if (value === null) { return key; }
+    if (typeof value === "object") {
+      var n = Number(args.n || 0);
+      value = value[category(n)] || value.other || "";
+    }
+    var html = /_html$/.test(key);
+    return String(value).replace(PLACEHOLDER, function (match, name) {
+      if (!Object.prototype.hasOwnProperty.call(args, name)) { return match; }
+      var item = args[name];
+      item = typeof item === "number" ? num(item) : String(item);
+      return html ? escapeHtml(item) : item;
+    });
+  }
+  function parse(text) { try { return JSON.parse(text || "{}"); } catch (e) { return {}; } }
+
+  // A text that comes from MITRE or a Sigma rule: the original, or its French translation.
+  function source(id, field, english) {
+    if (sourcesLang !== "fr") { return english; }
+    var entry = sources[id];
+    return entry && entry[field] ? entry[field] : english;
+  }
+  function hasSource(id, field) { return !!(sources[id] && sources[id][field]); }
+
+  function apply(root) {
+    root = root || doc;
+    var each = function (sel, fn) { Array.prototype.forEach.call(root.querySelectorAll(sel), fn); };
+    each("[data-i18n]", function (el) {
+      var key = el.getAttribute("data-i18n");
+      var value = t(key, parse(el.getAttribute("data-i18n-args")));
+      if (/_html$/.test(key)) { el.innerHTML = value; } else { el.textContent = value; }
+    });
+    each("[data-i18n-attr]", function (el) {
+      var spec = parse(el.getAttribute("data-i18n-attr"));
+      Object.keys(spec).forEach(function (attr) {
+        var item = spec[attr] || [];
+        el.setAttribute(attr, t(item[0], item[1] || {}));
+      });
+    });
+    each("[data-s]", function (el) {
+      var ref = el.getAttribute("data-s").split("|");
+      if (!el.hasAttribute("data-s-en")) { el.setAttribute("data-s-en", el.textContent); }
+      el.textContent = source(ref[0], ref[1], el.getAttribute("data-s-en"));
+      // The language of the text shown, for screen readers (WCAG 3.1.2).
+      el.setAttribute("lang", sourcesLang === "fr" && hasSource(ref[0], ref[1]) ? "fr" : "en");
+    });
+  }
+
+  function announce() {
+    doc.documentElement.setAttribute("lang", lang);
+    doc.documentElement.setAttribute("data-sources", sourcesLang);
+    var event;
+    try { event = new CustomEvent("vigie:lang", { detail: { lang: lang, sources: sourcesLang } }); }
+    catch (e) { event = doc.createEvent("CustomEvent"); event.initCustomEvent("vigie:lang", false, false, { lang: lang, sources: sourcesLang }); }
+    doc.dispatchEvent(event);
+  }
+  function set(code, sourcesCode, quiet) {
+    var next = valid(code) || lang;
+    var nextSources = sourcesCode === "fr" || sourcesCode === "en" ? sourcesCode : sourcesLang;
+    var changed = next !== lang || nextSources !== sourcesLang;
+    lang = next; sourcesLang = nextSources;
+    if (!quiet) { keep("vigie-lang", lang); keep("vigie-sources", sourcesLang); }
+    if (changed || quiet === "force") { apply(doc); announce(); }
+    return changed;
+  }
+
+  apply(doc);
+  doc.documentElement.setAttribute("lang", lang);
+  doc.documentElement.setAttribute("data-sources", sourcesLang);
+  return {
+    t: t, has: has, num: num, apply: apply, set: set, source: source, hasSource: hasSource,
+    escape: escapeHtml,
+    lang: function () { return lang; },
+    sources: function () { return sourcesLang; },
+    langs: function () { return LANGS.slice(); },
+    hasSources: function () { return Object.keys(sources).length > 0; },
+    // "a, b and c" in the page's language
+    list: function (items) {
+      items = items.filter(function (x) { return x !== "" && x !== null && x !== undefined; });
+      if (items.length < 2) { return items.join(""); }
+      return items.slice(0, -1).join(", ") + t("common.and_sep") + items[items.length - 1];
+    }
+  };
+})();
+{% endraw %}

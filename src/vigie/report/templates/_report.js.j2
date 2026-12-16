@@ -5,16 +5,76 @@
   "use strict";
   var doc = document;
   var root = doc.documentElement;
+  var T = VigieI18n.t;
+  var source = VigieI18n.source;
   var $ = function (sel, scope) { return (scope || doc).querySelector(sel); };
   var $$ = function (sel, scope) { return Array.prototype.slice.call((scope || doc).querySelectorAll(sel)); };
   var media = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
   var reduced = media("(prefers-reduced-motion: reduce)");
   var SPRING = "cubic-bezier(.34, 1.56, .64, 1)";
   var EASE_OUT = "cubic-bezier(.22, 1, .36, 1)";
-  var fmt = function (n) { return Number(n).toLocaleString("en-US"); };
+  var fmt = function (n) { return VigieI18n.num(Number(n), 0); };
 
-  var data = { techniques: {}, tactics: {}, help: {} };
+  var data = { techniques: {}, tactics: {} };
   try { data = JSON.parse($("#vigie-data").textContent); } catch (e) { /* keep defaults */ }
+
+  // ---- Language: the texts the page writes itself, again in the chosen language ----
+  // A MITRE name in the language of the MITRE texts ("Brute Force: Password Guessing").
+  function frenchSources(id, field) { return VigieI18n.sources() === "fr" && VigieI18n.hasSource(id, field); }
+  function separator(parent, id) { return frenchSources(parent, "name") || frenchSources(id, "name") ? "\u00a0: " : ": "; }
+  function techName(id) {
+    var item = data.techniques[id];
+    if (!item) { return id; }
+    if (!item.parent) { return source(id, "name", item.name); }
+    return source(item.parent, "name", item.parent_name) + separator(item.parent, id) + source(id, "name", item.own);
+  }
+  function tacticName(id, english) { return source(id, "name", english); }
+  function resolve(value) {
+    if (typeof value === "string" && value.charAt(0) === "@") { return T(value.slice(1)); }
+    if (Object.prototype.toString.call(value) === "[object Array]" && value.length === 2) { return T(value[0], value[1]); }
+    return value;
+  }
+  // A text whose arguments are texts too (render.py's tr()): "3 alerts, all rated high".
+  function late(node) {
+    var spec;
+    try { spec = JSON.parse(node.getAttribute("data-rt")); } catch (e) { return; }
+    var args = {};
+    Object.keys(spec[1] || {}).forEach(function (name) { args[name] = resolve(spec[1][name]); });
+    var text = T(spec[0], args);
+    if (/_html$/.test(spec[0])) { node.innerHTML = text; } else { node.textContent = text; }
+  }
+  // The ATLAS description of a technique: paragraphs, in English or in French.
+  var descriptions = new Map();
+  function describe(box) {
+    var id = box.getAttribute("data-desc");
+    if (!descriptions.has(box)) {
+      descriptions.set(box, $$("p", box).map(function (p) { return p.textContent; }).join("\n"));
+    }
+    var french = frenchSources(id, "description");
+    var text = source(id, "description", descriptions.get(box));
+    box.textContent = "";
+    text.split("\n").forEach(function (part) { if (part.trim()) { box.appendChild(el("p", "", part)); } });
+    box.setAttribute("lang", french ? "fr" : "en");
+  }
+  function relabelTexts() {
+    var fr = VigieI18n.sources() === "fr";
+    $$("[data-rt]").forEach(late);
+    $$("[data-num]").forEach(function (node) { node.textContent = fmt(node.getAttribute("data-num")); });
+    $$("[data-count]").forEach(function (node) { node.textContent = fmt(node.getAttribute("data-count")); });
+    $$(".tsep").forEach(function (sep) {
+      var own = sep.nextElementSibling, parent = sep.previousElementSibling;
+      var french = !!(own && parent && fr && (own.getAttribute("lang") === "fr" || parent.getAttribute("lang") === "fr"));
+      sep.textContent = french ? "\u00a0: " : ": ";
+    });
+    $$("[data-rel]").forEach(function (node) {
+      var english = node.getAttribute("data-rel");
+      var french = node.getAttribute("data-rel-fr");
+      var swap = fr && french && french !== english;
+      node.textContent = swap ? french : english;
+      node.setAttribute("lang", swap ? "fr" : "en");
+    });
+    $$("[data-desc]").forEach(describe);
+  }
 
   // The arrow after the last tactic of a row would point past the edge: hide it.
   function markRowEnds() {
@@ -66,7 +126,9 @@
     if (!themeBtn) { return; }
     var dark = theme() === "dark";
     themeBtn.innerHTML = dark ? SUN : MOON;
-    themeBtn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.setAttribute("aria-label", T(dark ? "common.theme.to_light" : "common.theme.to_dark"));
+    themeBtn.setAttribute("title", T("common.theme.switch"));
+    themeBtn.removeAttribute("data-i18n-attr");
   }
   if (themeBtn) {
     themeBtn.addEventListener("click", function () {
@@ -111,7 +173,7 @@
       var btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "copy";
-      btn.setAttribute("aria-label", "Copy this event");
+      btn.setAttribute("aria-label", T("report.copy.event"));
       btn.innerHTML = COPY_ICONS;
       meta.appendChild(btn);
     });
@@ -128,7 +190,7 @@
     if (!expandBtn) { return; }
     var shown = visible();
     var all = shown.length > 0 && shown.every(isOpen);
-    expandBtn.textContent = all ? "Collapse all" : "Expand all";
+    expandBtn.textContent = T(all ? "report.toolbar.collapse" : "report.toolbar.expand");
     expandBtn.setAttribute("aria-pressed", String(all));
   }
   cards.forEach(function (card) {
@@ -156,7 +218,7 @@
       shown.forEach(function (card, i) {
         if (reduced || i > 12 || !open) { setOpen(card, open); } else { setTimeout(function () { setOpen(card, open); }, i * 24); }
       });
-      expandBtn.textContent = open ? "Collapse all" : "Expand all";
+      expandBtn.textContent = T(open ? "report.toolbar.collapse" : "report.toolbar.expand");
       expandBtn.setAttribute("aria-pressed", String(open));
       setTimeout(save, 400);
     });
@@ -238,7 +300,7 @@
       card.hidden = !ok;
       if (ok) { shown++; }
     });
-    countEl.textContent = "Showing " + shown + " of " + cards.length + " alerts";
+    syncCount(shown);
     emptyEl.hidden = shown > 0;
     clearBtn.hidden = !filtering();
     $$(".chip-sev").forEach(function (chip) {
@@ -248,16 +310,35 @@
     $$(".cell[data-tactic]").forEach(function (cell) {
       cell.classList.toggle("is-active", !!state.facet && state.facet.type === "tactic" && state.facet.id === cell.getAttribute("data-tactic"));
     });
-    if (state.facet) {
-      facetEl.hidden = false;
-      facetEl.firstElementChild.textContent = state.facet.label;
-    } else {
-      facetEl.hidden = true;
-    }
+    syncFacet();
     if (search && search.value !== state.q) { search.value = state.q; }
     if (motion) { flip(before); }
     syncExpandAll();
     save();
+  }
+  function syncCount(shown) {
+    if (!countEl) { return; }
+    if (shown === undefined) { shown = visible().length; }
+    countEl.textContent = T(cards.length === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing", { n: shown, total: cards.length });
+  }
+  // The label of the filter set from a chip, a tactic or a rule, in the page's language.
+  function facetLabel(facet) {
+    if (facet.type === "technique") { return facet.id + " " + techName(facet.id); }
+    if (facet.type === "tactic") {
+      var tactic = data.tactics[facet.id] || { name: facet.id };
+      return T("report.facet.tactic", { name: tacticName(facet.id, tactic.name) });
+    }
+    var named = $('button.rule-link[data-rule="' + facet.id + '"]') || $('.card[data-rule="' + facet.id + '"] .card-title');
+    return T("report.facet.rule", { title: named ? named.textContent.trim() : facet.id });
+  }
+  function syncFacet() {
+    if (!facetEl) { return; }
+    if (state.facet) {
+      facetEl.hidden = false;
+      facetEl.firstElementChild.textContent = facetLabel(state.facet);
+    } else {
+      facetEl.hidden = true;
+    }
   }
   function goToAlerts() {
     var target = $("#alerts");
@@ -267,8 +348,8 @@
       target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
     }
   }
-  function setFacet(type, id, label) {
-    state.facet = { type: type, id: id, label: label };
+  function setFacet(type, id) {
+    state.facet = { type: type, id: id };
     apply(true);
     goToAlerts();
   }
@@ -300,7 +381,7 @@
   });
   $$("button.rule-link").forEach(function (b) {
     b.disabled = false;
-    b.addEventListener("click", function () { setFacet("rule", b.getAttribute("data-rule"), "Rule: " + b.textContent); });
+    b.addEventListener("click", function () { setFacet("rule", b.getAttribute("data-rule")); });
   });
   if (clearBtn) { clearBtn.addEventListener("click", clearFilters); }
   if ($("#empty-clear")) { $("#empty-clear").addEventListener("click", clearFilters); }
@@ -359,6 +440,12 @@
     if (item.source) { line.appendChild(doc.createTextNode(" " + item.source)); }
     return line;
   }
+  var LEVELS = ["critical", "high", "medium", "low", "informational"];
+  // A text of MITRE says which language it is in (lang), as the [data-s] texts do.
+  function sourced(node, id, field) {
+    node.setAttribute("lang", frenchSources(id, field) ? "fr" : "en");
+    return node;
+  }
   function popBody(owner) {
     var frag = doc.createDocumentFragment();
     var actions = el("div", "p-actions");
@@ -369,38 +456,42 @@
     if (technique) {
       item = data.techniques[technique] || { id: technique, name: technique, tactics: [] };
       frag.appendChild(idLine(item));
-      frag.appendChild(el("strong", "p-title", item.name)).id = "popover-title";
-      if (item.tactics && item.tactics.length) { frag.appendChild(el("p", "p-sub", "Tactic: " + item.tactics.join(", "))); }
-      if (item.summary) { frag.appendChild(el("p", "", item.summary)); }
+      sourced(frag.appendChild(el("strong", "p-title", techName(technique))), technique, "name").id = "popover-title";
+      if (item.tactics && item.tactics.length) {
+        var names = item.tactics.map(function (pair) { return tacticName(pair[0], pair[1]); });
+        frag.appendChild(el("p", "p-sub", T("report.pop.tactics", { n: names.length, list: VigieI18n.list(names) })));
+      }
+      if (item.summary) { frag.appendChild(sourced(el("p", "", source(technique, "summary", item.summary)), technique, "summary")); }
       var n = cards.filter(function (c) { return has(c.getAttribute("data-techniques"), technique); }).length;
-      var filter = el("button", "btn", n === 1 ? "Show its alert" : "Show its " + n + " alerts");
+      var filter = el("button", "btn", T("report.pop.show_alerts", { n: n }));
       filter.type = "button";
-      filter.addEventListener("click", function () { closePop(false); setFacet("technique", technique, item.id + " " + item.name); });
+      filter.addEventListener("click", function () { closePop(false); setFacet("technique", technique); });
       actions.appendChild(filter);
       if (item.url) {
-        var more = el("a", "btn btn-quiet", "Read more");
+        var more = el("a", "btn btn-quiet", T("common.read_more"));
         more.href = item.url; more.target = "_blank"; more.rel = "noreferrer";
         actions.appendChild(more);
       }
     } else if (tactic) {
       item = data.tactics[tactic] || { id: tactic, name: tactic };
       frag.appendChild(idLine(item));
-      frag.appendChild(el("strong", "p-title", item.name)).id = "popover-title";
-      frag.appendChild(el("p", "p-sub", item.count === 1 ? "1 alert maps to this tactic" : (item.count || 0) + " alerts map to this tactic"));
-      if (item.summary) { frag.appendChild(el("p", "", item.summary)); }
-      var show = el("button", "btn", "Show these alerts");
+      sourced(frag.appendChild(el("strong", "p-title", tacticName(tactic, item.name))), tactic, "name").id = "popover-title";
+      frag.appendChild(el("p", "p-sub", T("report.pop.tactic_count", { n: item.count || 0 })));
+      if (item.summary) { frag.appendChild(sourced(el("p", "", source(tactic, "summary", item.summary)), tactic, "summary")); }
+      var show = el("button", "btn", T("report.pop.show_these"));
       show.type = "button";
-      show.addEventListener("click", function () { closePop(false); setFacet("tactic", tactic, "Tactic: " + item.name); });
+      show.addEventListener("click", function () { closePop(false); setFacet("tactic", tactic); });
       actions.appendChild(show);
       if (item.url) {
-        var link = el("a", "btn btn-quiet", "Read more");
+        var link = el("a", "btn btn-quiet", T("common.read_more"));
         link.href = item.url; link.target = "_blank"; link.rel = "noreferrer";
         actions.appendChild(link);
       }
     } else if (help) {
-      var label = (owner.getAttribute("aria-label") || "").replace(/^What is this\? /, "");
-      frag.appendChild(el("strong", "p-title", label.charAt(0).toUpperCase() + label.slice(1))).id = "popover-title";
-      frag.appendChild(el("p", "", data.help[help] || ""));
+      var body = T("report.help." + help + ".body");
+      if (LEVELS.indexOf(help) >= 0) { body += " " + T("report.help.level_note"); }
+      frag.appendChild(el("strong", "p-title", T("report.help." + help + ".title"))).id = "popover-title";
+      frag.appendChild(el("p", "", body));
     }
     if (actions.childNodes.length) { frag.appendChild(actions); }
     return frag;
@@ -519,7 +610,7 @@
   }
   function done(btn) {
     btn.classList.add("is-done");
-    toast("Copied");
+    toast(T("common.copied"));
     setTimeout(function () { btn.classList.remove("is-done"); }, 1500);
   }
   function fallbackCopy(item, btn) {
@@ -532,7 +623,7 @@
     var ok = false;
     try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
     area.remove();
-    if (ok) { done(btn); } else { selectNode(item.node); toast("Selected: press Ctrl+C or ⌘C to copy"); }
+    if (ok) { done(btn); } else { selectNode(item.node); toast(T("report.copy.selected")); }
   }
   doc.addEventListener("click", function (event) {
     var btn = event.target.closest(".copy, [data-copy-table]");
@@ -553,7 +644,7 @@
   function markNew(card, fresh) {
     card.classList.add("is-new");
     if (!fresh) { card.style.animation = "none"; }
-    var badge = el("span", "new-badge", "New");
+    var badge = el("span", "new-badge", T("report.live.new"));
     var title = $(".card-title", card);
     title.parentNode.insertBefore(badge, title.nextSibling);
   }
@@ -576,7 +667,7 @@
     var pauseBtn = $("#pause");
     var syncPause = function () {
       pauseBtn.setAttribute("aria-pressed", String(state.paused));
-      pauseBtn.textContent = state.paused ? "Resume updates" : "Pause updates";
+      pauseBtn.textContent = T(state.paused ? "report.live.resume" : "report.live.pause");
       banner.classList.toggle("is-paused", state.paused);
     };
     if (pauseBtn) {
@@ -600,12 +691,31 @@
   }
   window.addEventListener("pagehide", function () { save(); });
 
+  // ---- Language and MITRE texts: the language menu, or the app around the page ----
+  function relabel() {
+    relabelTexts();
+    syncTheme();
+    textOf = new Map();
+    $$(".ev-meta .copy").forEach(function (btn) { btn.setAttribute("aria-label", T("report.copy.event")); });
+    $$(".new-badge").forEach(function (badge) { badge.textContent = T("report.live.new"); });
+    var pause = $("#pause");
+    if (pause) { pause.textContent = T(state.paused ? "report.live.resume" : "report.live.pause"); }
+    if (cards.length) { syncCount(); syncFacet(); syncExpandAll(); }
+    markRowEnds();
+  }
+  VigieShared.langMenu();
+  doc.addEventListener("vigie:lang", function () {
+    if (popOwner) { closePop(false); }
+    relabel();
+  });
+  relabel();
+
   // ---- First paint ----
   apply(false);
   if (returning) {
     if (typeof saved.y === "number") { window.scrollTo(0, saved.y); }
     if (saved.focus === "q" && search) { search.focus({ preventScroll: true }); }
-    if (newCount) { toast(newCount === 1 ? "1 new alert" : newCount + " new alerts"); }
+    if (newCount) { toast(T("report.live.new_toast", { n: newCount })); }
   } else if (!reduced) {
     $$("[data-count]").forEach(function (node) {
       var end = Number(node.getAttribute("data-count"));
@@ -647,7 +757,7 @@
   var showAnswer = function (out, question, reply) {
     out.textContent = "";
     out.appendChild(el("p", "ask-q", question));
-    out.appendChild(el("p", "ask-label", "Answer of a language model: an aid, not a verdict"));
+    out.appendChild(el("p", "ask-label", T("report.ask.answer_label")));
     var body = el("p", "ask-a");
     // The answer is text from a model: it is shown as text, ids are only highlighted.
     // Addresses in it stay plain text: never a link, never an image the page would load.
@@ -663,7 +773,7 @@
       var list = el("ul", "ask-cites");
       reply.citations.forEach(function (c) {
         var item = el("li");
-        item.appendChild(el("span", c.known ? "ok" : "bad", c.known ? "verified " : "unverified "));
+        item.appendChild(el("span", c.known ? "ok" : "bad", T(c.known ? "report.ask.verified" : "report.ask.unverified") + " "));
         if (c.known && /^https:\/\/atlas\.mitre\.org\//.test(c.url)) {
           var link = el("a", "idref", c.id);
           link.href = c.url; link.rel = "noreferrer"; link.target = "_blank";
@@ -671,14 +781,27 @@
           item.appendChild(doc.createTextNode(" " + c.name));
         } else {
           item.appendChild(el("span", "idref", c.id));
-          item.appendChild(doc.createTextNode(" is not in MITRE ATLAS " + reply.atlas_version + ": do not rely on it"));
+          item.appendChild(doc.createTextNode(" " + T("report.ask.not_in_atlas", { version: reply.atlas_version })));
         }
         list.appendChild(item);
       });
       out.appendChild(list);
     }
-    (reply.warnings || []).forEach(function (w) { out.appendChild(el("p", "ask-warn", String(w))); });
-    out.appendChild(el("p", "ask-meta", "Generated by " + reply.model + " (" + reply.provider + " provider) from the ATLAS entries and the events of this alert, which an attacker can write. ATLAS ids checked against MITRE ATLAS " + reply.atlas_version + ". The alert itself comes from the detection rule."));
+    // Warnings by code, in the page's language; a code the page does not know shows the
+    // server's own (English) text.
+    var codes = reply.warning_codes || [];
+    (reply.warnings || []).forEach(function (w, i) {
+      var key = codes[i] ? "report.ask.warn." + codes[i] : "";
+      out.appendChild(el("p", "ask-warn", key && VigieI18n.has(key) ? T(key) : String(w)));
+    });
+    out.appendChild(el("p", "ask-meta", T("report.ask.meta", { model: reply.model, provider: reply.provider, version: reply.atlas_version })));
+  };
+  // What went wrong, in the page's language, with the app's own words under it.
+  var askError = function (status, reply) {
+    if (reply && reply.code && VigieI18n.has(reply.code)) { return { text: T(reply.code, reply.args || {}) }; }
+    var key = status === 429 ? "report.ask.err_busy" : status === 404 ? "report.ask.err_gone" :
+      status === 400 ? "report.ask.err_invalid" : "report.ask.err_provider";
+    return { text: T(key, { max: 1000 }), detail: reply && reply.error };
   };
   if (served && appToken) {
     $$("[data-ask]").forEach(function (box) {
@@ -693,20 +816,26 @@
         out.hidden = false;
         out.textContent = "";
         out.appendChild(el("p", "ask-q", question));
-        out.appendChild(el("p", "ask-meta", "Asking the model, this can take a minute…"));
+        out.appendChild(el("p", "ask-meta", T("report.ask.waiting")));
         fetch("/api/reports/" + served[1] + "/ask", {
           method: "POST",
           headers: { "X-Vigie-Token": appToken, "Content-Type": "application/json" },
-          body: JSON.stringify({ alert: card.id, question: question })
+          body: JSON.stringify({ alert: card.id, question: question, lang: VigieI18n.lang() })
         }).then(function (res) {
-          return res.json().then(function (reply) {
-            if (!res.ok) { throw new Error(reply.error || "The question could not be answered."); }
+          return res.json().catch(function () { return {}; }).then(function (reply) {
+            if (!res.ok) { var err = new Error("ask"); err.problem = askError(res.status, reply); throw err; }
             showAnswer(out, question, reply);
           });
         }).catch(function (err) {
+          var problem = err.problem || { text: T("report.ask.err_network") };
           out.textContent = "";
           out.appendChild(el("p", "ask-q", question));
-          out.appendChild(el("p", "ask-error", err.message));
+          out.appendChild(el("p", "ask-error", problem.text));
+          if (problem.detail && problem.detail !== problem.text) {
+            var detail = el("p", "ask-meta", problem.detail);
+            if (VigieI18n.lang() !== "en") { detail.setAttribute("lang", "en"); }
+            out.appendChild(detail);
+          }
         }).then(function () { busy = false; });
       };
       box.hidden = false;

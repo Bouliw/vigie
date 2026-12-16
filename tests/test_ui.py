@@ -564,3 +564,119 @@ def test_questions_are_few_at_a_time_and_failures_stay_quiet(app, monkeypatch):
     facts_file.unlink()
     response, body = request(app, "POST", url, sent)
     assert response.status == 404 and "analyze again" in json.loads(body)["error"]
+
+
+# --- Language, guided tour and the page's texts ------------------------------------------
+
+
+def test_settings_start_empty_and_are_kept(app):
+    response, body = request(app, "GET", "/api/settings")
+    assert response.status == 200
+    assert json.loads(body) == {"lang": None, "sources": "en", "tour_seen": False}
+    response, body = request(
+        app, "PUT", "/api/settings", {"lang": "fr", "sources": "fr", "tour_seen": True}
+    )
+    assert response.status == 200
+    assert json.loads(body) == {"lang": "fr", "sources": "fr", "tour_seen": True}
+    _, body = request(app, "GET", "/api/settings")
+    assert json.loads(body)["lang"] == "fr"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"lang": "de"}, {"lang": 3}, {"sources": "es"}, {"tour_seen": "yes"}],
+)
+def test_settings_are_checked(app, change):
+    response, body = request(app, "PUT", "/api/settings", change)
+    assert response.status == 400
+    assert json.loads(body)["error"]
+
+
+def test_settings_need_the_header(app):
+    response, _ = request(app, "PUT", "/api/settings", {"lang": "fr"}, token=None, cookie=TOKEN)
+    assert response.status == 403
+
+
+def test_the_page_speaks_the_browser_language_until_one_is_chosen(app):
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8"})
+    assert b'<html lang="fr"' in body
+    assert "Déposez ici des fichiers de journaux ou un dossier".encode() in body
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "de-DE,es;q=0.5"})
+    assert b'<html lang="en"' in body
+    request(app, "PUT", "/api/settings", {"lang": "en"})
+    _, body = request(app, "GET", "/", headers={"Accept-Language": "fr-FR"})
+    assert b'<html lang="en"' in body
+
+
+def test_the_page_offers_the_tour_until_it_was_seen(app):
+    _, body = request(app, "GET", "/")
+    catalog = json.loads(body.split(b'id="vigie-i18n">', 1)[1].split(b"</script>", 1)[0])
+    assert catalog["tour_seen"] is False
+    assert catalog["fr"]["tour.welcome.start"] == "Voir la visite"
+    assert b'id="welcome"' in body and b'id="tour-start"' in body
+    request(app, "PUT", "/api/settings", {"tour_seen": True})
+    _, body = request(app, "GET", "/")
+    catalog = json.loads(body.split(b'id="vigie-i18n">', 1)[1].split(b"</script>", 1)[0])
+    assert catalog["tour_seen"] is True
+
+
+def test_errors_name_their_text(app, tmp_path):
+    missing = str(tmp_path / "no")
+    response, body = request(app, "POST", "/api/analyses", {"source": "path", "path": missing})
+    data = json.loads(body)
+    assert response.status == 400
+    assert data["code"] == "app.err.nothing_at" and data["args"] == {"path": missing}
+    response, body = request(app, "POST", "/api/analyses", {"source": "path", "path": " "})
+    assert json.loads(body)["code"] == "app.err.type_path"
+    response, body = request(app, "GET", "/reports/20260101-000000-abcdef/report.html")
+    assert response.status == 404
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample", "sector": "moon"})
+    assert response.status == 400 and "unknown example" in json.loads(body)["error"]
+
+
+def test_reports_and_watches_follow_the_page_language_and_the_pack(app, tmp_path):
+    from vigie.packs import load_pack
+
+    folder = tmp_path / "pack"
+    folder.mkdir()
+    (folder / "pack.json").write_text('{"name": "Example Corp", "logo": "logo.svg"}')
+    (folder / "logo.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9"/></svg>'
+    )
+    app.pack = load_pack(folder)
+    french = {"Accept-Language": "fr-FR,fr;q=0.9"}
+    # An analysis started from a French page is written in French, with the pack.
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample"}, headers=french)
+    assert response.status == 201
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
+    html = (app.reports_dir / entry["id"] / "report.html").read_text(encoding="utf-8")
+    assert '<html lang="fr"' in html and 'alt="Example Corp"' in html
+    # So is its assessment page.
+    response, page = request(app, "GET", f"/reports/{entry['id']}/assessment.html", headers=french)
+    assert response.status == 200
+    assert b'<html lang="fr"' in page and b'alt="Example Corp"' in page
+    # And the live report of a watch.
+    log = tmp_path / "logs" / "agent.jsonl"
+    log.parent.mkdir()
+    shutil.copy(FIXTURES / "agentlog" / "agent_benign.jsonl", log)
+    response, body = request(app, "POST", "/api/watches", {"path": str(log.parent)}, headers=french)
+    assert response.status == 201, body
+    watch = app.watches[json.loads(body)["id"]]
+    assert watch.watcher.lang == "fr" and watch.watcher.pack is app.pack
+    request(app, "POST", f"/api/watches/{watch.id}/stop", {})
+
+
+def test_an_example_this_version_does_not_know_falls_back_to_the_generic_one(app):
+    response, body = request(app, "POST", "/api/analyses", {"source": "sample"})
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
+    # As kept by another version of Vigie.
+    kept = json.loads(app.recent.file.read_text(encoding="utf-8"))
+    for item in kept:
+        if item["id"] == entry["id"]:
+            item["demo"] = "submarine"
+    app.recent.file.write_text(json.dumps(kept), encoding="utf-8")
+    response, page = request(app, "GET", f"/reports/{entry['id']}/assessment.html")
+    assert response.status == 200
+    assert b"Sample organization (demo)" in page

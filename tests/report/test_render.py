@@ -17,7 +17,7 @@ from vigie.report.render import (
 )
 from vigie.rules import RULES_DIR
 
-from .conftest import FIXTURES, GENERATED_AT
+from .conftest import FIXTURES, GENERATED_AT, visible_text
 
 GOLDEN = Path(__file__).parent / "expected_auth_report.md"
 
@@ -134,8 +134,23 @@ def test_timestamp_filter():
 def test_empty_report_renders(analysis_of):
     report = build_report(analysis_of(), generated_at=GENERATED_AT)
     assert "No alert at level low or above." in render_markdown(report)
-    assert "No alert at level low or above." in render_html(report)
+    # Nothing was read: the page says so, and where to look.
+    text = visible_text(render_html(report))
+    assert "No event to analyze" in text and "No event read" in text
+    assert "Aucun événement à analyser" in visible_text(render_html(report, lang="fr"))
     assert json.loads(render_json(report))["alerts"] == []
+
+
+def test_report_without_alert_says_what_to_check(analysis_of):
+    report = build_report(
+        analysis_of("authlog/auth.log"), generated_at=GENERATED_AT, min_level="critical"
+    )
+    text = visible_text(render_html(report))
+    assert "No alert at level critical or above." in text
+    assert "That does not prove nothing happened" in text
+    french = visible_text(render_html(report, lang="fr"))
+    assert "Aucune alerte de gravité critique ou plus." in french
+    assert "Cela ne prouve pas que rien ne s'est passé" in french
 
 
 @pytest.fixture
@@ -189,7 +204,7 @@ def test_json_has_the_atlas_mapping(atlas_report):
 
 
 def test_reports_without_atlas_alerts_do_not_mention_it(auth_report):
-    for text in (render_markdown(auth_report), render_html(auth_report)):
+    for text in (render_markdown(auth_report), visible_text(render_html(auth_report))):
         assert "ATLAS" not in text
 
 
@@ -284,7 +299,7 @@ def test_html_shows_owasp_next_to_atlas(owasp_report):
         "OWASP Top 10 for Agentic Applications 2026</a></h3>"
     )
     assert "<dt>OWASP</dt>" in html
-    assert "and to the OWASP Top 10 for LLM Applications 2025" in html
+    assert "and to the OWASP Top 10 for LLM Applications 2025" in visible_text(html)
     assert "OWASP GenAI Security Project, licensed under CC BY-SA 4.0." in html
     parser = Tags()
     parser.feed(html)
@@ -314,7 +329,7 @@ def test_json_has_the_owasp_mapping(owasp_report):
 
 def test_reports_without_ai_alerts_do_not_mention_owasp(auth_report, atlas_report):
     for report in (auth_report, atlas_report):
-        for text in (render_markdown(report), render_html(report)):
+        for text in (render_markdown(report), visible_text(render_html(report))):
             assert "OWASP" not in text
 
 
@@ -327,7 +342,8 @@ def test_reports_show_the_atlas_context_of_each_technique(atlas_report):
     assert "](https://atlas.mitre.org/studies/AML.CS" in text
     html = render_html(atlas_report)
     assert 'id="atlas-context"' in html and 'id="ctx-AML-T0051-000"' in html
-    assert 'href="#ctx-AML-T0051-000">ATLAS context of AML.T0051.000</a>' in html
+    assert 'href="#ctx-AML-T0051-000">' in html
+    assert "ATLAS context of AML.T0051.000" in visible_text(html)
     assert "data-ask hidden" in html  # the question box stays hidden outside the app
     contexts = json.loads(render_json(atlas_report))["atlas_context"]
     data = next(c for c in contexts if c["technique"]["id"] == "AML.T0051.000")

@@ -154,6 +154,28 @@ jobs:
           "$RUNNER_TEMP/venv/bin/vigie" assess --demo --no-open -o assessment
           test -s assessment/assessment.html
 
+  browser:
+    # The guided tour of the app in Google Chrome (preinstalled on the runner), and an
+    # accessibility audit (WCAG 2.1 AA) of the app, the report and the assessment with axe-core.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install --require-hashes -r .github/requirements/browser.txt
+      - run: pip install --no-deps --no-build-isolation -e .
+      - name: axe-core 4.14.1, checked against its hash
+        run: |
+          curl -sSfL -o axe-core.tgz https://registry.npmjs.org/axe-core/-/axe-core-4.14.1.tgz
+          echo "e6b0ce02b84d892e2e33e403485e7f3d6c29e2be6df65daf44d89ba564139745  axe-core.tgz" | sha256sum -c -
+          tar -xzf axe-core.tgz package/axe.min.js
+          echo "VIGIE_AXE=$PWD/package/axe.min.js" >> "$GITHUB_ENV"
+      - run: pytest tests/browser -m browser -p no:cacheprovider
+
   secrets:
     # Scans the whole git history for secrets, so pushes made without the local pre-push hook are covered too
     runs-on: ubuntu-latest

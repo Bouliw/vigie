@@ -1,0 +1,121 @@
+{% raw %}
+/* The guided tour and the welcome dialog of the app. */
+.top-actions { display: flex; align-items: center; gap: 4px; }
+.tour-btn { gap: 7px; padding: 0 12px; font-weight: 650; color: var(--ink); }
+.tour-btn .icon { width: 18px; height: 18px; color: var(--accent); }
+.tour-btn:hover .icon { animation: tour-spin .9s var(--ease-out); }
+@keyframes tour-spin { from { transform: rotate(-40deg); } to { transform: none; } }
+
+.tour { position: fixed; inset: 0; z-index: 90; }
+.tour[hidden] { display: none; }
+.tour-shade { position: absolute; inset: 0; cursor: default; }
+.tour-spot { position: fixed; left: 50%; top: 45%; width: 0; height: 0; border-radius: 14px; pointer-events: none;
+  box-shadow: 0 0 0 200vmax rgba(7, 13, 21, .58); outline: 2px solid var(--accent); outline-offset: 3px;
+  transition: left .42s var(--ease-out), top .42s var(--ease-out), width .42s var(--ease-out), height .42s var(--ease-out), outline-color .2s; }
+:root[data-theme="dark"] .tour-spot { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .66); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tour-spot { box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .66); } }
+.tour-spot.is-empty { outline-color: transparent; }
+.tour-spot.is-pulse::after { content: ""; position: absolute; inset: -3px; border-radius: inherit; border: 2px solid var(--accent);
+  animation: tour-pulse 1.6s var(--ease-out) infinite; }
+@keyframes tour-pulse { from { opacity: .8; transform: scale(1); } to { opacity: 0; transform: scale(1.04); } }
+
+.tour-pop { position: fixed; z-index: 2; width: min(400px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto;
+  padding: 18px 20px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 18px; box-shadow: 0 24px 64px -24px rgba(0, 0, 0, .55), var(--shadow);
+  transition: left .42s var(--ease-out), top .42s var(--ease-out), opacity .2s; }
+.tour-pop:focus { outline: none; }
+.tour-pop::before { content: ""; position: absolute; width: 14px; height: 14px; background: var(--surface);
+  border: 1px solid var(--line); transform: rotate(45deg); display: none; }
+.tour-pop[data-side="bottom"]::before { display: block; top: -8px; left: var(--ax, 50%); margin-left: -7px; border-right: 0; border-bottom: 0; }
+.tour-pop[data-side="top"]::before { display: block; bottom: -8px; left: var(--ax, 50%); margin-left: -7px; border-left: 0; border-top: 0; }
+.tour-pop[data-side="right"]::before { display: block; left: -8px; top: var(--ay, 40px); margin-top: -7px; border-right: 0; border-top: 0; }
+.tour-pop[data-side="left"]::before { display: block; right: -8px; top: var(--ay, 40px); margin-top: -7px; border-left: 0; border-bottom: 0; }
+.tour-pop[data-side="center"] { width: min(480px, calc(100vw - 24px)); padding: 24px 26px 20px; }
+.tour-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tour-count { font-size: 12.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); }
+.tour-x { height: 30px; padding: 0 8px 0 10px; font-size: 13px; margin-right: -8px; }
+.tour-x .icon { width: 15px; height: 15px; }
+.tour-progress { height: 4px; border-radius: 3px; background: var(--sunken); margin: 10px 0 14px; overflow: hidden; }
+.tour-progress i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .42s var(--ease-out); }
+.tour-pop h2 { margin: 0 0 8px; font-size: 19px; line-height: 1.25; letter-spacing: -.015em; }
+.tour-pop[data-side="center"] h2 { font-size: 23px; }
+.tour-pop p { margin: 0; color: var(--ink-2); font-size: 15px; line-height: 1.55; }
+.tour-note { margin-top: 10px !important; font-size: 13px !important; color: var(--muted) !important; }
+.tour-busy { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+.tour-busy[hidden] { display: none; }
+.tour-busy::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent);
+  border-top-color: transparent; animation: spin .8s linear infinite; flex: none; }
+.tour-extra { margin-top: 14px; }
+.tour-extra[hidden] { display: none; }
+.tour-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; border: 0; padding: 0; margin: 0; }
+.tour-picks legend { padding: 0; margin-bottom: 8px; font-size: 12.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.tour-picks label { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 6px 10px;
+  border: 1px solid var(--line-strong); border-radius: 12px; font-size: 13.5px; font-weight: 600; text-align: center; cursor: pointer;
+  transition: border-color .15s, background-color .15s, transform .35s var(--spring); }
+.tour-picks label:hover { border-color: var(--ink-2); }
+.tour-picks label:active { transform: scale(.97); }
+.tour-picks input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.tour-picks label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.tour-picks label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tour-picks .icon { width: 22px; height: 22px; color: var(--accent); }
+.tour-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; }
+.tour-nav .spacer { flex: 1; }
+.tour-nav .btn { height: 38px; }
+.tour-pop p.tour-keys { margin: 12px 0 0; font-size: 12px; color: var(--muted); text-align: center; }
+@media (hover: none) { .tour-pop p.tour-keys { display: none; } }
+.tour-nav .btn-primary .icon { width: 16px; height: 16px; }
+.tour-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.tour-pop.is-entering { animation: tour-in .32s var(--ease-out) both; }
+@keyframes tour-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+/* On a phone the bubble docks at the bottom, under the part of the page it explains. */
+@media (max-width: 640px) {
+  .tour-pop:not([data-side="center"]) { left: 10px !important; right: 10px; top: auto !important; bottom: 10px; width: auto; max-height: 52vh; }
+  .tour-pop::before { display: none !important; }
+  .tour-keys { display: none; }
+  .tour-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .tour-btn { width: 36px; padding: 0; justify-content: center; }
+}
+
+/* Welcome dialog, at the first launch */
+.welcome { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 0; border: 1px solid var(--line);
+  border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 30px 90px -30px rgba(0, 0, 0, .6); overflow: auto; }
+.welcome::backdrop { background: rgba(7, 13, 21, .55); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.welcome[open] { animation: welcome-in .45s var(--spring) both; }
+@keyframes welcome-in { from { opacity: 0; transform: translateY(18px) scale(.96); } to { opacity: 1; transform: none; } }
+.welcome-inner { padding: 30px 32px 22px; }
+.welcome-art { position: relative; width: 74px; height: 74px; margin-bottom: 18px; display: grid; place-items: center;
+  border-radius: 22px; background: var(--accent-soft); }
+.welcome-mark { width: 44px; height: 44px; }
+.w-orbit { position: absolute; inset: -7px; border-radius: 28px; border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent); animation: orbit 14s linear infinite; }
+.w-orbit.o2 { inset: -15px; border-radius: 34px; opacity: .45; animation-duration: 22s; animation-direction: reverse; }
+@keyframes orbit { to { transform: rotate(360deg); } }
+.welcome .eyebrow { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; }
+.welcome h2 { margin: 0 0 10px; font-size: 26px; line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
+.welcome p { margin: 0; color: var(--ink-2); font-size: 15.5px; }
+.welcome-points { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 10px; }
+.welcome-points li { display: flex; gap: 12px; align-items: flex-start; font-size: 14.5px; color: var(--ink-2); }
+.welcome-points .icon { width: 20px; height: 20px; color: var(--accent); margin-top: 1px; }
+.welcome-lang { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 0; margin: 20px 0 0; padding: 0; }
+.welcome-lang legend { float: left; margin-right: 6px; padding: 0; font-size: 13.5px; font-weight: 650; color: var(--muted); }
+.welcome-lang label { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border: 1px solid var(--line-strong);
+  border-radius: 10px; font-size: 14px; cursor: pointer; }
+.welcome-lang label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.welcome-lang input { margin: 0; accent-color: var(--accent); }
+.welcome-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; flex-wrap: wrap-reverse; }
+.welcome-actions .btn { height: 42px; padding: 0 18px; font-size: 15px; }
+.welcome-foot { margin-top: 14px !important; font-size: 13px !important; text-align: right; }
+@media (max-width: 520px) {
+  .welcome-inner { padding: 24px 20px 18px; }
+  .welcome-actions .btn { flex: 1 1 100%; justify-content: center; }
+  .welcome-foot { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-spot, .tour-pop, .tour-progress i { transition: none; }
+  .tour-spot.is-pulse::after, .w-orbit { animation: none; }
+  .tour-pop.is-entering, .welcome[open] { animation: none; }
+}
+@media (forced-colors: active) {
+  .tour-spot { outline: 3px solid Highlight; }
+  .tour-pop, .welcome { border: 2px solid CanvasText; }
+}
+{% endraw %}

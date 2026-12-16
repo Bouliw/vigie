@@ -1,17 +1,19 @@
 <!doctype html>
-<html lang="en" class="no-js">
+<html lang="{{ page_lang }}" class="no-js">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Vigie {{ meta.vigie_version }}">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>{{ meta.title or "Maturity assessment" }} · Vigie</title>
+<title>{{ tx("assess.doc_title", title=title_text) }}</title>
 <script>
 document.documentElement.className = window.self !== window.top ? "js framed" : "js";
 try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "light" || vigieTheme === "dark") { document.documentElement.setAttribute("data-theme", vigieTheme); } } catch (e) {}
 </script>
 <style>
 {% include "_assess.css.j2" %}
+{% include "_shared.css.j2" %}
+{{ pack_css }}
 </style>
 </head>
 <body>
@@ -28,44 +30,47 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <symbol id="i-target" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-compare" viewBox="0 0 16 16"><path d="M5 2.5v11M11 2.5v11M2.5 5.5 5 3l2.5 2.5M8.5 10.5 11 13l2.5-2.5"/></symbol>
   <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 7 9M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
 </svg>
 
+<a class="skip" href="#app">{{ t("common.skip") }}</a>
 <header class="masthead">
   <div class="wrap">
-    <a class="brand" href="#top" id="top"><svg aria-hidden="true"><use href="#mark"/></svg>Vigie <small>assessment</small></a>
-    <nav aria-label="Sections"><ul class="jump">
-      <li><a href="#chain">Kill chain</a></li>
-      <li><a href="#questionnaire">Questionnaire</a></li>
-      <li><a href="#priorities">Priorities</a></li>
-      {% if observed %}<li><a href="#observed">Seen in the logs</a></li>{% endif %}
-      {% if payload.detection is not none %}<li><a href="#blind">Blind spots</a></li>{% endif %}
-      <li><a href="#techniques">Techniques</a></li>
-      <li><a href="#method">Method</a></li>
+    <a class="brand" href="#top" id="top">{% if pack_logo %}<span class="pack-brand"><img class="pack-logo pack-logo-light" src="{{ pack_logo }}" alt="{{ pack_name }}"><img class="pack-logo pack-logo-dark" src="{{ pack_logo_dark }}" alt="{{ pack_name }}"></span>{% endif %}<svg aria-hidden="true"><use href="#mark"/></svg>Vigie <small>{{ t("assess.brand") }}</small></a>
+    <nav {{ ta(aria_label="assess.nav.label") }}><ul class="jump">
+      <li><a href="#chain">{{ t("assess.nav.chain") }}</a></li>
+      <li><a href="#questionnaire">{{ t("assess.nav.questionnaire") }}</a></li>
+      <li><a href="#priorities">{{ t("assess.nav.priorities") }}</a></li>
+      {% if observed %}<li><a href="#observed">{{ t("assess.nav.observed") }}</a></li>{% endif %}
+      {% if payload.detection is not none %}<li><a href="#blind">{{ t("assess.nav.blind") }}</a></li>{% endif %}
+      <li><a href="#techniques">{{ t("assess.nav.techniques") }}</a></li>
+      <li><a href="#method">{{ t("assess.nav.method") }}</a></li>
     </ul></nav>
     <div class="actions js-only">
-      <label class="btn btn-quiet" title="Load answers from a CSV, Excel or JSON file"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg><span>Import</span><input type="file" id="import" accept=".csv,.tsv,.txt,.json,.xlsx,.xlsm" class="visually-hidden"></label>
+      <label class="btn btn-quiet" {{ ta(title="assess.import.title") }}><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg><span class="btn-text">{{ t("assess.import.label") }}</span><input type="file" id="import" accept=".csv,.tsv,.txt,.json,.xlsx,.xlsm" class="visually-hidden" {{ ta(aria_label="assess.import.title") }}></label>
       <div class="menu">
-        <button type="button" class="btn btn-quiet" id="export-btn" aria-haspopup="true" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span>Export</span></button>
+        <button type="button" class="btn btn-quiet" id="export-btn" aria-haspopup="true" aria-expanded="false" aria-controls="export-menu" {{ ta(title="assess.export.title") }}><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg><span class="btn-text">{{ t("assess.export.label") }}</span></button>
         <div class="menu-list" id="export-menu" hidden>
-          <button type="button" data-export="csv">Answers (CSV, opens in Excel)</button>
-          <button type="button" data-export="json">Answers and results (JSON)</button>
-          <button type="button" data-export="summary">One-page summary (PDF, from the print dialog)</button>
-          <button type="button" data-export="md">Summary (Markdown)</button>
+          <button type="button" data-export="csv">{{ t("assess.export.csv") }}</button>
+          <button type="button" data-export="json">{{ t("assess.export.json") }}</button>
+          <button type="button" data-export="summary">{{ t("assess.export.summary") }}</button>
+          <button type="button" data-export="md">{{ t("assess.export.md") }}</button>
         </div>
       </div>
-      <button type="button" class="btn btn-quiet btn-icon" id="print" aria-label="Print or save as PDF" title="Print or save as PDF"><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg></button>
-      <button type="button" class="btn btn-quiet btn-icon" id="theme" aria-label="Switch theme" title="Switch theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+      <button type="button" class="btn btn-quiet btn-icon" id="print" {{ ta(aria_label="assess.print", title="assess.print") }}><svg class="icon" aria-hidden="true"><use href="#i-print"/></svg></button>
+      {% include "_langmenu.html.j2" %}
+      <button type="button" class="btn btn-quiet btn-icon" id="theme" aria-label="{{ tx('common.theme.switch') }}" title="{{ tx('common.theme.switch') }}"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
     </div>
   </div>
 </header>
 
-<noscript><div class="wrap"><p class="banner">This page computes the assessment in the browser: turn JavaScript on to see it, or run <code>vigie assess --format md</code> for a static summary.</p></div></noscript>
+<noscript><div class="wrap"><p class="banner">{{ t("assess.noscript_html") }}</p></div></noscript>
 
-<main class="wrap" id="app">
+<main class="wrap" id="app" tabindex="-1">
   <section class="hero" aria-labelledby="headline">
     <div class="hero-text">
-      <p class="eyebrow"><span id="q-title">{{ meta.title }}</span> <span class="dot" aria-hidden="true">·</span> <span id="q-progress"></span></p>
-      <h1 id="headline">Maturity assessment</h1>
+      <p class="eyebrow"><span id="q-title">{{ title_text }}</span> <span class="dot" aria-hidden="true">·</span> <span id="q-progress" aria-live="polite"></span></p>
+      <h1 id="headline">{{ t("assess.headline") }}</h1>
       <p class="lede" id="lede"></p>
       <div class="answered" aria-hidden="true"><i id="answered-bar"></i></div>
     </div>
@@ -75,33 +80,33 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 
   <div class="context-bar js-only">
     <div class="ctx">
-      <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg>Threat profile</span>
-      <button type="button" class="pick" id="profile-btn" aria-haspopup="dialog"><span id="profile-label">Every ATT&amp;CK technique</span><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg></button>
-      <button type="button" class="btn btn-quiet btn-icon btn-sm" id="profile-clear" aria-label="Remove the threat profile" title="Remove the threat profile" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <span class="ctx-k" id="ctx-profile"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg>{{ term("threat_profile", "assess.ctx.profile") }}</span>
+      <button type="button" class="pick" id="profile-btn" aria-haspopup="dialog" aria-labelledby="ctx-profile profile-label"><span id="profile-label">{{ tx("assess.profile.none") }}</span><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg></button>
+      <button type="button" class="btn btn-quiet btn-icon btn-sm" id="profile-clear" {{ ta(aria_label="assess.ctx.profile_clear", title="assess.ctx.profile_clear") }} hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="ctx">
-      <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Rule</span>
-      <button type="button" class="pick" id="rule-btn" aria-pressed="false" title="A technique is as hard as its strongest assessed mitigation, or as its weakest one (the weakest link)"><span id="rule-label">Strongest counter-measure</span></button>
-      <span class="muted" id="offense-label" hidden>ATLAS: attacks augmented by AI</span>
+      <span class="ctx-k" id="ctx-rule"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>{{ t("assess.ctx.rule") }}</span>
+      <button type="button" class="pick" id="rule-btn" aria-pressed="false" aria-labelledby="ctx-rule rule-label" {{ ta(title="assess.ctx.rule_title") }}><span id="rule-label">{{ tx("assess.rule.strongest") }}</span></button>
+      <span class="muted" id="offense-label" hidden>{{ t("assess.ctx.offense") }}</span>
     </div>
     <div class="ctx">
-      <span class="ctx-k"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>Compare with</span>
-      <label class="pick" id="baseline-pick" title="Load a previous questionnaire with its answers (CSV, Excel or JSON)"><span id="baseline-label">a previous assessment…</span><input type="file" id="baseline-file" accept=".csv,.tsv,.txt,.json,.xlsx,.xlsm" class="visually-hidden"></label>
-      <button type="button" class="btn btn-quiet btn-icon btn-sm" id="baseline-clear" aria-label="Remove the comparison" title="Remove the comparison" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      <span class="ctx-k" id="ctx-baseline"><svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>{{ t("assess.ctx.compare") }}</span>
+      <label class="pick" id="baseline-pick" {{ ta(title="assess.ctx.baseline_title") }}><span id="baseline-label">{{ tx("assess.baseline.pick") }}</span><input type="file" id="baseline-file" accept=".csv,.tsv,.txt,.json,.xlsx,.xlsm" class="visually-hidden" aria-labelledby="ctx-baseline baseline-label"></label>
+      <button type="button" class="btn btn-quiet btn-icon btn-sm" id="baseline-clear" {{ ta(aria_label="assess.ctx.baseline_clear", title="assess.ctx.baseline_clear") }} hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
   </div>
 
-  <section class="since" id="since" aria-label="What changed since the previous assessment" hidden></section>
+  <section class="since" id="since" {{ ta(aria_label="assess.since.label") }} hidden></section>
 
   <p class="kpi-caption" id="kpi-caption"></p>
-  <section class="kpis" id="kpis" aria-label="Techniques by status"></section>
+  <section class="kpis" id="kpis" {{ ta(aria_label="assess.kpi.label") }}></section>
   <p class="banner warn" id="warnings" hidden></p>
 
   <section class="section" id="chain" aria-labelledby="chain-h">
     <div class="section-head">
-      <div><h2 id="chain-h">The easiest way through</h2>
-      <p>The stages of an attack, in order. Each stage shows the technique an attacker would find the easiest given your maturity; click a stage to see all its techniques.</p></div>
-      <div class="seg" role="tablist" aria-label="Knowledge base" id="fw-tabs"></div>
+      <div><h2 id="chain-h">{{ t("assess.chain.title") }}</h2>
+      <p>{{ prose("assess.chain.intro") }}</p></div>
+      <div class="seg" role="tablist" {{ ta(aria_label="assess.chain.tabs") }} id="fw-tabs"></div>
     </div>
     <ul class="legend" id="legend"></ul>
     <p class="path-verdict" id="path-verdict"></p>
@@ -110,43 +115,47 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 
   <section class="section" id="questionnaire" aria-labelledby="q-h">
     <div class="section-head">
-      <div><h2 id="q-h">Questionnaire</h2>
-      <p>Rate each control from 0 (absent) to {{ meta.scale }}. Everything on the page updates as you go. Leave a control on "–" when it was not assessed.</p></div>
+      <div><h2 id="q-h">{{ t("assess.q.title") }}</h2>
+      <p>{{ prose("assess.q.intro", scale=meta.scale) }}</p></div>
     </div>
     <div class="toolbar">
-      <div class="search"><input type="search" id="q-search" placeholder="Search controls, MITRE ids…" aria-label="Search controls"></div>
-      <select id="q-domain" aria-label="Domain"><option value="">All domains</option></select>
-      <label class="toggle"><input type="checkbox" id="q-open"> Unanswered only</label>
-      <div class="bulk"><span class="muted">Set unanswered to</span> <select id="q-bulk" aria-label="Set every unanswered control to"><option value="">…</option></select></div>
+      <div class="search"><input type="search" id="q-search" {{ ta(placeholder="assess.q.search", aria_label="assess.q.search_label") }}></div>
+      <select id="q-domain" {{ ta(aria_label="assess.q.domain") }}><option value=""{{ ti("assess.q.all_domains") }}>{{ tx("assess.q.all_domains") }}</option></select>
+      <label class="toggle"><input type="checkbox" id="q-open"> {{ t("assess.q.open") }}</label>
+      <div class="bulk"><span class="muted">{{ t("assess.q.bulk") }}</span> <select id="q-bulk" {{ ta(aria_label="assess.q.bulk_label") }}><option value="">…</option></select></div>
     </div>
     <p class="banner info" id="mapping-note" hidden></p>
     <div id="domains"></div>
-    <p class="empty" id="q-empty" hidden>No control matches.</p>
+    <div class="empty-state" id="q-empty" role="status" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <p><strong>{{ t("assess.q.empty_title") }}</strong> <span>{{ t("assess.q.empty_body") }}</span></p>
+      <button type="button" class="btn btn-sm" id="q-reset">{{ t("assess.reset") }}</button>
+    </div>
   </section>
 
   <section class="section" id="priorities" aria-labelledby="p-h">
     <div class="section-head">
-      <div><h2 id="p-h">What to raise first</h2>
-      <p>The assessed controls whose raise to level <span id="target-level"></span> would stop the most techniques from being facilitated. Techniques on the easiest path count double, those seen in the logs triple.</p></div>
+      <div><h2 id="p-h">{{ t("assess.prio.title") }}</h2>
+      <p>{{ prose("assess.prio.intro", level=target_level) }}</p></div>
     </div>
     <ol class="priorities" id="priority-list"></ol>
-    <p class="empty" id="p-empty" hidden></p>
+    <p class="empty-state" id="p-empty" role="status" hidden></p>
   </section>
 
   {% if observed %}
   <section class="section" id="observed" aria-labelledby="o-h">
     <div class="section-head">
-      <div><h2 id="o-h">Seen in the logs</h2>
-      <p>Techniques the alerts of the analysis map to, with what your maturity says about each one. Seen and facilitated is where to look first.</p></div>
+      <div><h2 id="o-h">{{ t("assess.observed.title") }}</h2>
+      <p>{{ prose("assess.observed.intro") }}</p></div>
     </div>
-    <div class="table-wrap"><table class="tbl" id="observed-table"><thead><tr><th scope="col">Technique</th><th scope="col">Alerts</th><th scope="col">Status</th><th scope="col">Controls</th></tr></thead><tbody></tbody></table></div>
+    <div class="table-wrap"><table class="tbl" id="observed-table"><thead><tr><th scope="col">{{ t("assess.col.technique") }}</th><th scope="col">{{ t("assess.col.alerts") }}</th><th scope="col">{{ t("assess.col.status") }}</th><th scope="col">{{ t("assess.col.controls") }}</th></tr></thead><tbody></tbody></table></div>
   </section>
   {% endif %}
 
   <section class="section" id="blind" aria-labelledby="b-h" hidden>
     <div class="section-head">
-      <div><h2 id="b-h">Neither prevented nor detected</h2>
-      <p>Techniques your maturity leaves open (facilitated, or with no preventive control) that {{ meta.detection_source or "the detection rules" }} do not detect: where an attacker would go unseen. Stage by stage, facilitated ones first.</p></div>
+      <div><h2 id="b-h">{{ t("assess.blind.title") }}</h2>
+      <p>{{ prose("assess.blind.intro", source=detection_arg) }}</p></div>
     </div>
     <p class="path-verdict" id="blind-verdict"></p>
     <div class="blind-list" id="blind-list"></div>
@@ -154,39 +163,39 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 
   <section class="section" id="techniques" aria-labelledby="t-h">
     <div class="section-head">
-      <div><h2 id="t-h">All techniques</h2>
-      <p>Every technique of the selected knowledge base, its status and the controls behind it.</p></div>
+      <div><h2 id="t-h">{{ t("assess.tech.title") }}</h2>
+      <p>{{ prose("assess.tech.intro") }}</p></div>
     </div>
     <div class="toolbar">
-      <div class="search"><input type="search" id="t-search" placeholder="Search techniques…" aria-label="Search techniques"></div>
-      <select id="t-status" aria-label="Status"><option value="">All statuses</option></select>
-      <select id="t-stage" aria-label="Stage"><option value="">All stages</option></select>
+      <div class="search"><input type="search" id="t-search" {{ ta(placeholder="assess.tech.search", aria_label="assess.tech.search_label") }}></div>
+      <select id="t-status" {{ ta(aria_label="assess.col.status") }}><option value=""{{ ti("assess.tech.all_statuses") }}>{{ tx("assess.tech.all_statuses") }}</option></select>
+      <select id="t-stage" {{ ta(aria_label="assess.tech.stage") }}><option value=""{{ ti("assess.tech.all_stages") }}>{{ tx("assess.tech.all_stages") }}</option></select>
     </div>
-    <div class="table-wrap"><table class="tbl" id="tech-table"><thead><tr><th scope="col">Technique</th><th scope="col">Stages</th><th scope="col">Status</th><th scope="col">Best level</th><th scope="col">Mitigations</th><th scope="col">How common</th>{% if payload.detection is not none %}<th scope="col">Detection</th>{% endif %}</tr></thead><tbody></tbody></table></div>
-    <p class="table-more muted" id="t-more"></p>
+    <div class="table-wrap"><table class="tbl" id="tech-table"><thead><tr><th scope="col">{{ t("assess.col.technique") }}</th><th scope="col">{{ t("assess.col.stages") }}</th><th scope="col">{{ t("assess.col.status") }}</th><th scope="col">{{ t("assess.col.best") }}</th><th scope="col">{{ t("assess.col.mitigations") }}</th><th scope="col">{{ t("assess.col.common") }}</th>{% if payload.detection is not none %}<th scope="col">{{ t("assess.col.detection") }}</th>{% endif %}</tr></thead><tbody></tbody></table></div>
+    <p class="table-more muted" id="t-more" aria-live="polite"></p>
   </section>
 
   <section class="section method" id="method" aria-labelledby="m-h">
-    <div class="section-head"><div><h2 id="m-h">How it is computed</h2></div></div>
+    <div class="section-head"><div><h2 id="m-h">{{ t("assess.method.title") }}</h2></div></div>
     <div class="cols">
       <div>
-        <h3>From controls to techniques</h3>
-        <p>Each control implements MITRE mitigations, from <a href="https://attack.mitre.org/mitigations/enterprise/">ATT&amp;CK</a> (M1032) or <a href="https://atlas.mitre.org/mitigations">ATLAS</a> (AML.M0020), or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it (its sub-techniques' included). With the <b>weakest link</b> rule (<i>Rule</i>, above), a technique is as hard as the weakest of its assessed mitigations instead, so that one mature control does not hide an immature one.</p>
-        <p>With a maturity <i>m</i> on a scale of {{ meta.scale }}: <i>m</i>/{{ meta.scale }} below {{ (meta.facilitated_below * 100) | round | int }}% leaves a technique <b>facilitated</b>, below {{ (meta.hindered_from * 100) | round | int }}% <b>partly hindered</b>, and from {{ (meta.hindered_from * 100) | round | int }}% <b>hindered</b>. A technique MITRE lists no preventive mitigation for, such as most of Reconnaissance, has <b>no preventive control</b>.</p>
+        <h3>{{ t("assess.method.controls") }}</h3>
+        <p>{{ prose("assess.method.controls_1_html") }}</p>
+        <p>{{ prose("assess.method.controls_2_html", scale=meta.scale, facilitated=(meta.facilitated_below * 100) | round | int, hindered=(meta.hindered_from * 100) | round | int) }}</p>
       </div>
       <div>
-        <h3>The easiest way through</h3>
-        <p>At each stage, the path takes a facilitated technique first, then one no control prevents, then the least hindered, and among equals the one seen in the logs, then the most common in real attacks: used by the most known groups, campaigns and malware for ATT&amp;CK, the most realized for ATLAS. It is blocked at the first stage where even the easiest technique is hindered.</p>
-        <p>The <b>exposure index</b> (0 to 100) is the mean of 1&nbsp;−&nbsp;<i>m</i>/{{ meta.scale }} over the assessed preventable techniques, weighted by how common each one is.</p>
+        <h3>{{ t("assess.method.path") }}</h3>
+        <p>{{ prose("assess.method.path_1_html") }}</p>
+        <p>{{ prose("assess.method.path_2_html", scale=meta.scale) }}</p>
       </div>
       <div>
-        <h3>Profile, detection, comparison</h3>
-        <p>A <b>threat profile</b> keeps the ATT&amp;CK techniques of the groups you fear: those whose ATT&amp;CK description names your sector, or groups you pick. {% if meta.ai_offense %}For ATLAS, the profile of <b>attacks augmented by AI</b> keeps the techniques where the adversary uses AI, each countered through the ATT&amp;CK techniques it speeds up; threat intelligence does not count as a counter-measure. {% endif %}A technique is <b>detected</b> when a detection rule ({{ meta.detection_source or "Vigie's Sigma rules" }}) is mapped to it; open and undetected, it is a <b>blind spot</b>. <b>Comparing</b> with a previous questionnaire shows how each exposure index and each status moved.</p>
-        <p>Controls that name no MITRE id can be <b>mapped from their wording</b>: Vigie looks for English and French words tied to each mitigation (MFA, bastion, sauvegardes hors ligne…) and proposes up to three, dashed, to check. A mitigation of AI systems needs a word of AI near the phrase, and the attacker's AI ("attaques augmentées par l'IA") does not count. Ratings in words ("Maîtrisée", "À renforcer", "Insufficient") are read as levels.</p>
+        <h3>{{ t("assess.method.profile") }}</h3>
+        <p>{{ prose("assess.method.profile_1_html") }}{% if meta.ai_offense %} {{ prose("assess.method.profile_ai_html") }}{% endif %} {{ prose("assess.method.profile_2_html", source=method_source) }}</p>
+        <p>{{ prose("assess.method.mapping_html") }}</p>
       </div>
       <div>
-        <h3>What it does not say</h3>
-        <p>"Facilitated" says that a control gap leaves a known technique without its main counter-measure, as MITRE maps them. It is not a probability of attack, and a real attack does not go through every stage. Read it with the people who know the systems.</p>
+        <h3>{{ t("assess.method.limits") }}</h3>
+        <p>{{ prose("assess.method.limits_1") }}</p>
         <p class="muted small" id="versions"></p>
       </div>
     </div>
@@ -197,18 +206,24 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
   <div class="drawer-head">
     <div><p class="eyebrow" id="drawer-eyebrow"></p><h2 id="drawer-title"></h2></div>
-    <button type="button" class="btn btn-quiet btn-icon" id="drawer-close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <button type="button" class="btn btn-quiet btn-icon" id="drawer-close" {{ ta(aria_label="common.close", title="common.close") }}><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <div class="drawer-body" id="drawer-body"></div>
 </aside>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <footer class="foot"><div class="wrap">
-  <p>Made with Vigie {{ meta.vigie_version }} on {{ meta.generated_at }}. Everything is computed in this page, offline: nothing you enter leaves your computer.</p>
-  <p>{% for line in meta.copyright %}{{ line }} {% endfor %}MITRE ATT&amp;CK® and ATT&amp;CK® are registered trademarks of The MITRE Corporation.</p>
+  <p>{{ prose("assess.foot.made", version=meta.vigie_version, when=meta.generated_at) }}</p>
+  <p>{% for line in meta.copyright %}<span lang="en">{{ line }}</span> {% endfor %}{{ t("assess.foot.trademark") }}</p>
 </div></footer>
 
 <script type="application/json" id="vigie-data">{{ payload | tojson }}</script>
+<script type="application/json" id="vigie-i18n">{{ i18n_json() }}</script>
+<script type="application/json" id="vigie-sources">{{ sources_json() }}</script>
+<script>
+{% include "_i18n.js.j2" %}
+{% include "_shared.js.j2" %}
+</script>
 <script>
 {% include "_assess.js.j2" %}
 </script>

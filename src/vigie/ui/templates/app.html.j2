@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="js">
+<html lang="{{ page_lang }}" class="js">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,9 +13,13 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <style>
 {% include "_report.css.j2" %}
 {% include "_app.css.j2" %}
+{% include "_shared.css.j2" %}
+{% include "_tour.css.j2" %}
+{{ pack_css }}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">{{ t("common.skip") }}</a>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="mark" viewBox="0 0 32 32"><path d="M16 2.2 4.4 6.6v8.6c0 7.2 4.9 12.6 11.6 14.6 6.7-2 11.6-7.4 11.6-14.6V6.6z" fill="var(--ink)"/><path d="M9.2 17.6a6.8 6.8 0 0 1 13.6 0" fill="none" stroke="var(--paper)" stroke-width="2.2" stroke-linecap="round"/><circle cx="16" cy="17.4" r="2.5" fill="var(--beacon)"/><path d="M8.4 21.4h15.2" stroke="var(--paper)" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
@@ -25,22 +29,33 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18 9 12l6-6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
   <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
   <symbol id="i-ok" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 5.8v5.6c0 4.6 3 8.1 7 9.6 4-1.5 7-5 7-9.6V5.8z"/></symbol>
   <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 3.8 5.5 3.8 9s-1.2 6.5-3.8 9M12 3C9.4 5.5 8.2 8.5 8.2 12s1.2 6.5 3.8 9"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.2M12 17.2v.1"/></symbol>
+  <symbol id="i-bank" viewBox="0 0 24 24"><path d="M3 9.5 12 4l9 5.5M5 10v8M9.7 10v8M14.3 10v8M19 10v8M3.5 20h17"/></symbol>
+  <symbol id="i-health" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.4-7.5-10A4.3 4.3 0 0 1 12 7.6 4.3 4.3 0 0 1 19.5 10c0 5.6-7.5 10-7.5 10z"/><path d="M9 12h2v-2h2v2h2v2h-2v2h-2v-2H9z"/></symbol>
+  <symbol id="i-factory" viewBox="0 0 24 24"><path d="M3 20V10l5 3V10l5 3V6h3l1 14M3 20h18M17 6h3v14"/></symbol>
 </svg>
 
 <header class="topbar">
   <div class="wrap">
-    <a class="brand" href="#/"><svg aria-hidden="true"><use href="#mark"/></svg>Vigie</a>
-    <nav class="tabs seg" aria-label="Sections">
-      <a href="#/" data-tab="analyze" aria-current="page">Analyze</a>
-      <a href="#/watch" data-tab="watch">Watch</a>
-      <a href="#/assess" data-tab="assess">Assess</a>
+    <a class="brand" href="#/" id="brand">{% if pack_logo %}<span class="pack-brand"><img class="pack-logo pack-logo-light" src="{{ pack_logo }}" alt="{{ pack_name }}"><img class="pack-logo pack-logo-dark" src="{{ pack_logo_dark }}" alt="{{ pack_name }}"></span>{% endif %}<svg aria-hidden="true"><use href="#mark"/></svg>Vigie</a>
+    <nav class="tabs seg" {{ ta(aria_label="app.nav.label") }} id="tabs">
+      <a href="#/" data-tab="analyze" aria-current="page">{{ t("app.nav.analyze") }}</a>
+      <a href="#/watch" data-tab="watch">{{ t("app.nav.watch") }}</a>
+      <a href="#/assess" data-tab="assess">{{ t("app.nav.assess") }}</a>
     </nav>
-    <button type="button" class="btn btn-quiet btn-icon" id="theme" aria-label="Switch theme"></button>
+    <div class="top-actions">
+      <button type="button" class="btn btn-quiet tour-btn" id="tour-start" {{ ta(title="tour.button_title") }}><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span class="tour-btn-label">{{ t("tour.button") }}</span></button>
+      {% include "_langmenu.html.j2" %}
+      <button type="button" class="btn btn-quiet btn-icon" id="theme" {{ ta(aria_label="common.theme.switch") }}></button>
+    </div>
   </div>
 </header>
 
@@ -48,55 +63,85 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <div class="wrap">
     <span class="update-dot" aria-hidden="true"></span>
     <p><strong id="update-version"></strong> <span class="muted" id="update-current"></span></p>
-    <a class="btn" id="update-link" href="#" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>Download</a>
-    <button type="button" class="btn btn-quiet btn-icon" id="update-hide" aria-label="Hide until the next version"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    <a class="btn" id="update-link" href="#" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>{{ t("app.update.download") }}</a>
+    <button type="button" class="btn btn-quiet btn-icon" id="update-hide" {{ ta(aria_label="app.update.hide") }}><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
 </div>
 
-<main id="main">
+<div class="offline-bar" id="offline" role="alert" hidden>
+  <div class="wrap">
+    <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+    <p><strong>{{ t("app.down.title") }}</strong> <span>{{ t("app.down.body") }}</span></p>
+    <button type="button" class="btn" id="offline-retry">{{ t("app.down.retry") }}</button>
+  </div>
+</div>
+
+<main id="main" tabindex="-1">
 
 <section class="view" id="view-home" aria-labelledby="home-title">
   <div class="wrap narrow">
     <div class="intro">
-      <h1 id="home-title">What happened in these logs?</h1>
-      <p class="lede">Vigie reads Windows, Linux, macOS and AI agent logs, runs {{ rules }} detection rules on them and explains what it finds, mapped to MITRE ATT&amp;CK and ATLAS. Your logs never leave this computer.</p>
+      <h1 id="home-title">{{ t("app.home.title") }}</h1>
+      <p class="lede">{{ t("app.home.lede_html", rules=rules) }}</p>
     </div>
 
     <div class="drop" id="drop" tabindex="-1">
       <div class="drop-inner">
         <span class="drop-mark" aria-hidden="true"><svg><use href="#mark"/></svg><span class="ring"></span></span>
-        <h2>Drop log files or a folder here</h2>
-        <p class="muted">.evtx, auth.log, Windows JSON exports, macOS unified log exports, AI agent logs</p>
+        <h2>{{ t("app.home.drop") }}</h2>
+        <p class="muted">{{ t("app.home.formats") }}</p>
         <div class="drop-actions">
-          <label class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>Choose files<input type="file" id="pick-files" multiple hidden></label>
-          <label class="btn"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Choose a folder<input type="file" id="pick-folder" webkitdirectory multiple hidden></label>
+          <label class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>{{ t("app.home.files") }}<input type="file" id="pick-files" multiple hidden></label>
+          <label class="btn"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ t("app.home.folder") }}<input type="file" id="pick-folder" webkitdirectory multiple hidden></label>
         </div>
+        <p class="drop-private"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>{{ t("app.home.private") }}</p>
       </div>
     </div>
 
-    <div class="alt">
-      <form class="pathform" id="path-form" autocomplete="off">
-        <label for="path">Or type a path on this computer</label>
-        <div class="row">
-          <input id="path" class="field" type="text" spellcheck="false" placeholder="{{ 'C:\\Logs\\server01' if platform == 'win32' else '/var/log/auth.log or ~/Downloads/logs' }}">
-          <button class="btn" type="submit">Analyze</button>
-        </div>
-      </form>
-      <div class="sample">
-        <span class="muted">No logs at hand?</span>
-        <button type="button" class="btn" id="sample"><svg class="icon" aria-hidden="true"><use href="#i-flask"/></svg>Try with sample logs</button>
+    <form class="pathform" id="path-form" autocomplete="off">
+      <label for="path">{{ t("app.home.path_label") }}</label>
+      <div class="row">
+        <input id="path" class="field" type="text" spellcheck="false" {% if platform == 'win32' %}placeholder="C:\Logs\server01"{% else %}{{ ta(placeholder="app.home.path_example") }}{% endif %}>
+        <button class="btn" type="submit">{{ t("app.home.analyze") }}</button>
       </div>
+    </form>
+    <div class="problem" id="home-error" role="alert" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+      <div><strong id="home-error-title"></strong><p id="home-error-text"></p></div>
+      <button type="button" class="btn btn-quiet btn-icon" id="home-error-close" {{ ta(aria_label="common.close") }}><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
-    <p class="form-error" id="home-error" role="alert" hidden></p>
 
-    <section class="recent" id="recent" aria-labelledby="recent-title" hidden>
-      <h2 id="recent-title">Recent analyses</h2>
+    <section class="examples" id="examples" aria-labelledby="examples-title">
+      <div class="examples-head">
+        <h2 id="examples-title">{{ t("app.examples.title") }}</h2>
+        <p class="muted">{{ t("app.examples.lede") }}</p>
+      </div>
+      <div class="example-grid">
+        <button type="button" class="example" id="sample" data-sector="">
+          <span class="ex-icon" aria-hidden="true"><svg class="icon"><use href="#i-flask"/></svg></span>
+          <span class="ex-text"><b>{{ t("app.examples.generic") }}</b><span>{{ t("app.examples.generic_desc") }}</span></span>
+        </button>
+        {% for key, icon in [("bank", "i-bank"), ("health", "i-health"), ("industry", "i-factory")] %}
+        <button type="button" class="example" data-sector="{{ key }}" id="example-{{ key }}">
+          <span class="ex-icon" aria-hidden="true"><svg class="icon"><use href="#{{ icon }}"/></svg></span>
+          <span class="ex-text"><b>{{ t("app.examples." ~ key) }}</b><span>{{ t("app.examples." ~ key ~ "_desc") }}</span></span>
+        </button>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="recent" id="recent" aria-labelledby="recent-title">
+      <h2 id="recent-title">{{ t("app.recent.title") }}</h2>
       <ul class="recent-list" id="recent-list"></ul>
+      <div class="empty-state" id="recent-empty">
+        <svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>
+        <p><strong>{{ t("app.recent.empty_title") }}</strong> <span class="muted">{{ t("app.recent.empty_body") }}</span></p>
+      </div>
     </section>
 
     <p class="about muted">
       <span>Vigie {{ version }}</span>
-      <label class="check" title="Once a day, Vigie asks GitHub for the number of the latest version. Nothing about you or your logs is sent."><input type="checkbox" id="check-updates" disabled> Check for new versions</label>
+      <label class="check" {{ ta(title="app.update.check_title") }}><input type="checkbox" id="check-updates" disabled> {{ t("app.update.check") }}</label>
     </p>
   </div>
 </section>
@@ -104,25 +149,30 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <section class="view" id="view-progress" aria-labelledby="progress-title" hidden>
   <div class="wrap narrow">
     <div class="panel progress">
-      <p class="eyebrow muted" id="progress-kind">Analyzing</p>
-      <h1 id="progress-title" class="progress-title">Sample logs</h1>
+      <p class="eyebrow muted" id="progress-kind">{{ t("app.progress.analyzing") }}</p>
+      <h1 id="progress-title" class="progress-title">{{ t("app.examples.generic") }}</h1>
       <p class="progress-path mono muted" id="progress-path" hidden></p>
       <div class="counters">
-        <div><span class="n" id="c-files">0</span><span class="l" id="c-files-l">files read</span></div>
-        <div><span class="n" id="c-events">0</span><span class="l">events</span></div>
-        <div><span class="n" id="c-rules">{{ rules }}</span><span class="l">rules</span></div>
-        <div><span class="n" id="c-alerts">0</span><span class="l">alerts</span></div>
+        <div><span class="n" id="c-files">0</span><span class="l" id="c-files-l">{{ t("app.progress.files_read") }}</span></div>
+        <div><span class="n" id="c-events">0</span><span class="l">{{ t("app.progress.events") }}</span></div>
+        <div><span class="n" id="c-rules">{{ rules }}</span><span class="l">{{ t("app.progress.rules") }}</span></div>
+        <div><span class="n" id="c-alerts">0</span><span class="l">{{ t("app.progress.alerts") }}</span></div>
       </div>
       <div class="bar" role="progressbar" aria-labelledby="progress-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar"><span></span></div>
       <ol class="steps" id="steps">
-        <li data-step="upload" hidden><span class="dot"></span><span>Send the files to Vigie <span class="muted" id="s-upload"></span></span></li>
-        <li data-step="read"><span class="dot"></span><span>Read the logs <span class="muted mono" id="s-read"></span></span></li>
-        <li data-step="match"><span class="dot"></span><span>Run the detection rules <span class="muted" id="s-match"></span></span></li>
-        <li data-step="report"><span class="dot"></span><span>Write the report</span></li>
+        <li data-step="upload" hidden><span class="dot"></span><span>{{ t("app.progress.step_upload") }} <span class="muted" id="s-upload"></span></span></li>
+        <li data-step="read"><span class="dot"></span><span>{{ t("app.progress.step_read") }} <span class="muted mono" id="s-read"></span></span></li>
+        <li data-step="match"><span class="dot"></span><span>{{ t("app.progress.step_match") }} <span class="muted" id="s-match"></span></span></li>
+        <li data-step="report"><span class="dot"></span><span>{{ t("app.progress.step_report") }}</span></li>
       </ol>
-      <div class="failed" id="failed" role="alert" hidden>
-        <p id="failed-text"></p>
-        <a class="btn" href="#/">Start again</a>
+      <div class="problem failed" id="failed" role="alert" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+        <div>
+          <strong>{{ t("app.progress.failed_title") }}</strong>
+          <p id="failed-text"></p>
+          <p class="muted small" id="failed-hint">{{ t("app.progress.failed_hint") }}</p>
+          <a class="btn" href="#/">{{ t("app.progress.again") }}</a>
+        </div>
       </div>
     </div>
   </div>
@@ -131,49 +181,53 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <section class="view view-results" id="view-results" aria-labelledby="results-title" hidden>
   <div class="resultbar">
     <div class="wrap">
-      <a class="btn btn-quiet" href="#/"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>New analysis</a>
+      <a class="btn btn-quiet" href="#/" id="results-back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>{{ t("app.results.new") }}</a>
       <div class="result-what">
-        <h1 id="results-title">Report</h1>
+        <h1 id="results-title">{{ t("app.results.report") }}</h1>
         <p class="muted" id="results-meta"></p>
       </div>
       <div class="result-counts" id="results-counts"></div>
       <div class="result-actions">
-        <button type="button" class="btn" id="open-browser"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>Open in browser</button>
-        <button type="button" class="btn" id="reveal"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ "Show in Finder" if platform == "darwin" else "Show in folder" }}</button>
-        <a class="btn" id="assess-report" href="#/assess"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Assess maturity</a>
+        <button type="button" class="btn" id="open-browser"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>{{ t("app.results.open") }}</button>
+        <button type="button" class="btn" id="reveal"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>{{ t("app.results.reveal_mac") if platform == "darwin" else t("app.results.reveal") }}</button>
+        <a class="btn btn-primary" id="assess-report" href="#/assess"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>{{ t("app.results.assess") }}</a>
       </div>
     </div>
   </div>
-  <iframe id="report-frame" title="Vigie report" src="about:blank"></iframe>
+  <iframe id="report-frame" {{ ta(title="app.results.frame") }} src="about:blank"></iframe>
 </section>
 
 <section class="view view-results" id="view-assess" aria-labelledby="assess-title" hidden>
   <div class="resultbar">
     <div class="wrap">
       <div class="result-what">
-        <h1 id="assess-title">Maturity assessment</h1>
-        <p class="muted" id="assess-meta">Rate your controls: the page shows the attack techniques your maturity leaves facilitated and the easiest way through. Import and export your answers from the page; nothing is stored.</p>
+        <h1 id="assess-title">{{ t("app.assess.title") }}</h1>
+        <p class="muted" id="assess-meta">{{ t("app.assess.meta") }}</p>
       </div>
       <div class="result-actions">
-        <a class="btn" id="assess-back" href="#/" hidden><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Back to the report</a>
+        <a class="btn" id="assess-back" href="#/" hidden><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>{{ t("app.assess.back") }}</a>
       </div>
     </div>
   </div>
-  <iframe id="assess-frame" title="Vigie assessment" src="about:blank"></iframe>
+  <iframe id="assess-frame" {{ ta(title="app.assess.frame") }} src="about:blank"></iframe>
 </section>
+
 <section class="view" id="view-watch" aria-labelledby="watch-title" hidden>
   <div class="wrap narrow">
     <div class="intro">
-      <h1 id="watch-title">Watch logs as they are written</h1>
-      <p class="lede">Vigie follows new lines of auth.log files, macOS unified log exports and AI agent logs, and raises alerts as they happen. The live report reloads itself.</p>
+      <h1 id="watch-title">{{ t("app.watch.title") }}</h1>
+      <p class="lede">{{ t("app.watch.lede") }}</p>
     </div>
     <form class="pathform panel" id="watch-form" autocomplete="off">
-      <label for="watch-path">File or folder to follow</label>
+      <label for="watch-path">{{ t("app.watch.path_label") }}</label>
       <div class="row">
         <input id="watch-path" class="field" type="text" spellcheck="false" placeholder="{{ 'C:\\Logs\\agent.jsonl' if platform == 'win32' else '/var/log/auth.log' }}">
-        <button class="btn btn-primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Start watching</button>
+        <button class="btn btn-primary" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>{{ t("app.watch.start") }}</button>
       </div>
-      <p class="form-error" id="watch-error" role="alert" hidden></p>
+      <div class="problem" id="watch-error" role="alert" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+        <div><strong id="watch-error-title"></strong><p id="watch-error-text"></p></div>
+      </div>
     </form>
 
     <div class="watching" id="watching" hidden>
@@ -181,30 +235,65 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
         <span class="pulse" aria-hidden="true"></span>
         <div class="status-what">
           <strong id="w-label">auth.log</strong>
-          <span class="muted" id="w-state">Watching</span>
+          <span class="muted" id="w-state">{{ t("app.watch.watching") }}</span>
         </div>
         <dl class="status-nums">
-          <div><dt>Events</dt><dd id="w-events">0</dd></div>
-          <div><dt>Per second</dt><dd id="w-rate">0</dd></div>
-          <div><dt>Alerts</dt><dd id="w-alerts">0</dd></div>
-          <div><dt>Time</dt><dd id="w-time">0:00</dd></div>
+          <div><dt>{{ t("app.watch.events") }}</dt><dd id="w-events">0</dd></div>
+          <div><dt>{{ t("app.watch.rate") }}</dt><dd id="w-rate">0</dd></div>
+          <div><dt>{{ t("app.watch.alerts") }}</dt><dd id="w-alerts">0</dd></div>
+          <div><dt>{{ t("app.watch.time") }}</dt><dd id="w-time">0:00</dd></div>
         </dl>
         <div class="status-actions">
-          <button type="button" class="btn" id="w-pause" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause</span></button>
-          <button type="button" class="btn" id="w-stop"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>Stop</button>
-          <a class="btn btn-quiet" id="w-report" target="_blank" rel="noopener" href="#"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>Live report</a>
+          <button type="button" class="btn" id="w-pause" aria-pressed="false"></button>
+          <button type="button" class="btn" id="w-stop"></button>
+          <a class="btn btn-quiet" id="w-report" target="_blank" rel="noopener" href="#"><svg class="icon" aria-hidden="true"><use href="#i-ext"/></svg>{{ t("app.watch.live_report") }}</a>
         </div>
       </div>
-      <p class="feed-empty muted" id="feed-empty">No alert yet. New ones appear here as soon as a rule matches.</p>
-      <ol class="feed" id="feed" aria-live="polite" aria-label="Alerts"></ol>
+      <div class="empty-state" id="feed-empty">
+        <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+        <p><strong>{{ t("app.watch.empty_title") }}</strong> <span class="muted">{{ t("app.watch.empty_body") }}</span></p>
+      </div>
+      <ol class="feed" id="feed" aria-live="polite" {{ ta(aria_label="app.watch.alerts") }}></ol>
     </div>
   </div>
 </section>
 
 </main>
+
+<dialog class="welcome" id="welcome" aria-labelledby="welcome-title" aria-describedby="welcome-body">
+  <form method="dialog" class="welcome-inner">
+    <div class="welcome-art" aria-hidden="true">
+      <svg class="welcome-mark"><use href="#mark"/></svg>
+      <span class="w-orbit o1"></span><span class="w-orbit o2"></span>
+    </div>
+    <p class="eyebrow">{{ t("tour.welcome.eyebrow") }}</p>
+    <h2 id="welcome-title">{{ t("tour.welcome.title") }}</h2>
+    <p id="welcome-body">{{ t("tour.welcome.body") }}</p>
+    <ul class="welcome-points">
+      <li><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span>{{ t("tour.welcome.point_logs") }}</span></li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>{{ t("tour.welcome.point_assess") }}</span></li>
+      <li><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg><span>{{ t("tour.welcome.point_offline") }}</span></li>
+    </ul>
+    <fieldset class="welcome-lang">
+      <legend>{{ t("common.lang.interface") }}</legend>
+      <label lang="en"><input type="radio" name="welcome-lang" value="en"> English</label>
+      <label lang="fr"><input type="radio" name="welcome-lang" value="fr"> Français</label>
+    </fieldset>
+    <div class="welcome-actions">
+      <button type="submit" class="btn btn-quiet" value="skip" id="welcome-skip">{{ t("tour.welcome.skip") }}</button>
+      <button type="submit" class="btn btn-primary" value="tour" id="welcome-tour" autofocus><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg>{{ t("tour.welcome.start") }}</button>
+    </div>
+    <p class="welcome-foot muted">{{ t("tour.welcome.foot") }}</p>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span></span></div>
+<script type="application/json" id="vigie-i18n">{{ i18n_json({"tour_seen": tour_seen, "sources": sources, "platform": platform, "version": version}) }}</script>
 <script>
+{% include "_i18n.js.j2" %}
+{% include "_shared.js.j2" %}
 {% include "_app.js.j2" %}
+{% include "_tour.js.j2" %}
 </script>
 </body>
 </html>

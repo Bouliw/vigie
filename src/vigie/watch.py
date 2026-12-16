@@ -36,6 +36,7 @@ from vigie.atlas import AtlasData, default_atlas_data
 from vigie.attack import AttackData, default_attack_data
 from vigie.collect import Collection, FileReport
 from vigie.models import LEVELS, Alert, Event
+from vigie.packs import Pack
 from vigie.parsers import agentlog, authlog, journald, unifiedlog, winxml
 from vigie.report.builder import build_report, summarize
 from vigie.report.render import render_html, timestamp
@@ -566,8 +567,12 @@ class Watcher:
         attack: AttackData | None = None,
         atlas: AtlasData | None = None,
         console: Console | None = None,
+        lang: str = "en",
+        pack: Pack | None = None,
     ) -> None:
         self.sources = list(sources)
+        self.lang = lang  # language the HTML report is written in
+        self.pack = pack  # brand pack of the HTML report
         self.ruleset = ruleset
         self.report_path = report_path
         self.min_level = min_level
@@ -708,7 +713,11 @@ class Watcher:
         # Write next to the report and rename: a browser reloading never reads half a file.
         self.report_path.parent.mkdir(parents=True, exist_ok=True)
         partial = self.report_path.with_name(f".{self.report_path.name}.tmp")
-        partial.write_text(render_html(report), encoding="utf-8", errors="backslashreplace")
+        partial.write_text(
+            render_html(report, lang=self.lang, pack=self.pack),
+            encoding="utf-8",
+            errors="backslashreplace",
+        )
         partial.replace(self.report_path)
         self._last_write = time.monotonic()
         self._events_changed = self._alerts_changed = False
