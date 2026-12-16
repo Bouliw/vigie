@@ -16,9 +16,12 @@ logsource:
     product: ai
     service: agentlog
 detection:
+    # A parameter whose name starts after a ? or &, then a long value. The name may run past a
+    # later ? only where that ? could not start one itself: the same matches as
+    # [^=&#]+, in linear time on a value of ?a?a?a... (tests/rules/test_ai_regex_time.py).
     selection:
         type: response
-        image_url|re: '[?&](?![Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=)[^=&#]+=[A-Za-z0-9+/=_%.~-]{50,}'
+        image_url|re: '[?&](?![Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=)(?:[^=&#?]|\?(?=[Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=|=))+=[A-Za-z0-9+/=_%.~-]{50,}'
     condition: selection
 falsepositives:
     - Chart or diagram services that encode the whole chart in the image address
