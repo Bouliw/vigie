@@ -3,6 +3,16 @@ name: Web version on GitHub Pages
 # Publishes the assessment page as a static site, without a pack. It runs only
 # when started by hand (Actions > Web version on GitHub Pages > Run workflow),
 # after GitHub Pages is set to "GitHub Actions" in the repository settings.
+#
+# GitHub Pages sends its own headers and cannot be given others: the header
+# files of `vigie web build` (_headers, security-headers.conf) have no effect
+# there, so they are not published, nor is the build manifest (vigie-web.json).
+# The page keeps its Content Security Policy in its meta tag, which still
+# forbids it to load or send anything and to run any other script. A policy in
+# a meta tag cannot set frame-ancestors, though: on Pages another site can
+# frame the page, and the other headers (nosniff, no referrer, the permissions
+# and cross-origin policies, noindex) are not sent. For those, serve the site
+# with web/Dockerfile or a server that reads the header files.
 on:
   workflow_dispatch:
 
@@ -26,7 +36,12 @@ jobs:
           python-version: "3.13"
       - run: pip install --require-hashes -r .github/requirements/dev.txt
       - run: pip install --no-deps .
-      - run: vigie web build -o site
+      - name: Build the page
+        run: |
+          vigie web build -o build/web
+          # Only the page and robots.txt: the rest is for servers that read it (see above).
+          mkdir site
+          cp build/web/index.html build/web/robots.txt site/
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

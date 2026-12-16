@@ -481,6 +481,19 @@ class TestWorkflows:
         assert steps[-1]["if"] == "always()"
         assert steps[-1]["name"].startswith("Remove the signing")
 
+    def test_pages_publish_only_the_page_and_robots_txt(self, workflows, tmp_path):
+        from vigie.web import build
+
+        # GitHub Pages cannot send the headers of the header files: they would only be published.
+        steps = yaml.safe_load(workflows["pages.yml"])["jobs"]["build"]["steps"]
+        upload = next(s for s in steps if "upload-pages-artifact" in s.get("uses", ""))
+        folder = upload["with"]["path"]
+        script = step(workflows["pages.yml"], "build", "Build the page")["run"]
+        copied = re.findall(rf"^cp (.+) {re.escape(folder)}/$", script, flags=re.M)
+        names = {Path(source).name for line in copied for source in line.split()}
+        assert names == {"index.html", "robots.txt"}
+        assert names <= {path.name for path in build(tmp_path / "site").files}
+
     def test_signing_secrets_never_reach_a_shell_command_line(self, workflows):
         for line in workflows["apps.yml"].splitlines():
             if "secrets." in line:
