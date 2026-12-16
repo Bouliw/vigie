@@ -503,7 +503,9 @@ def followable(path: Path) -> list[Path]:
     candidates = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file())
     found = []
     for candidate in candidates[:2000]:
-        if candidate.suffix == ".gz" or any(part.startswith(".") for part in candidate.parts[-1:]):
+        if candidate.suffix.lower() == ".gz" or any(
+            part.startswith(".") for part in candidate.parts[-1:]
+        ):
             continue
         try:
             if detect_format(candidate) in FOLLOWED_FORMATS:
@@ -866,6 +868,7 @@ class Handler(BaseHTTPRequestHandler):
             "model": answer.model,
             "atlas_version": atlas.version,
             "citations": [vars(citation) for citation in answer.citations],
+            "warnings": list(answer.warnings),
         }
 
     def _assessment(self, observed_file: Path | None) -> bytes:

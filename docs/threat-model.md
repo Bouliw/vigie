@@ -1,0 +1,172 @@
+# Threat model
+
+Vigie reads logs written by whoever is being investigated, questionnaires that
+come from third parties, and, in agent mode, the replies of a language model.
+This page says what it protects, from whom, how, and which test proves each
+counter-measure. File references are `file:function`; tests are under `tests/`.
+
+## Assets
+
+| Asset | What must hold |
+|---|---|
+| The analyst's machine | No input runs code, fills the memory or hangs Vigie. |
+| The integrity of the verdict | Alerts come from deterministic Sigma rules. No one can make the agent call an alert benign without it showing. |
+| Confidentiality of logs and questionnaires | Nothing goes to a cloud provider unless the user names it. |
+| The Anthropic API key | Used only by the `anthropic` provider, never shown or sent elsewhere. |
+| The analyst's browser | No script or markup from report content (XSS). |
+
+## Entry points and trust boundaries
+
+| Entry point | Who controls it | Boundary |
+|---|---|---|
+| Log files (EVTX, JSON exports, auth.log, unified log, AI agent JSON Lines, `.gz`, `.zip`) | The attacker, on the compromised host | `vigie/collect.py`, `vigie/parsers/*`, `vigie/watch.py` |
+| Questionnaires (CSV, XLSX, JSON) | A third party | `vigie/assess/questionnaire.py`, `vigie/safeio.py` |
+| Model replies (agent mode) | The model, possibly steered by events | `vigie/atlas/agent.py:ask` |
+| The local app (`vigie ui`) | Any web page open in the same browser | `vigie/ui/server.py:Handler` |
+| The update check | GitHub, or anyone on the path | `vigie/updates.py` |
+
+## Attackers
+
+- **The investigated party** writes log content: command lines, user names,
+  agent prompts and tool results. It knows the analyst may use Vigie, and may
+  plant text aimed at Vigie's agent.
+- **A third party** sends a questionnaire (an auditor, a supplier, a phishing
+  mail).
+- **A web page** open in the analyst's browser tries to reach the local app
+  (CSRF, DNS rebinding).
+- **A careless or steered model** answers in agent mode.
+
+## Attacks and counter-measures
+
+### 1. Prompt injection in events (agent mode)
+
+Direct and indirect instructions, a fake closing `</alert>` or `</atlas>` tag,
+role spoofing (`SYSTEM:`, `assistant:`), chat-template tokens (`<|im_start|>`,
+`[INST]`), orders to call the alert benign or to cite invented AML ids, links
+and Markdown images for exfiltration, Unicode tags, zero-width and bidi
+characters, very long events.
+
+- `atlas/agent.py:build_prompt`: each event is cut to `MAX_EVENT_LENGTH`, and
+  at most `MAX_EVENTS` are sent. The alert block is JSON, so each event stays one
+  string. `<`, `>`, their look-alikes and bracketed control tokens are escaped.
+  No event can close the block, open another or start a turn.
+- `atlas/agent.py:neutralize`: controls, format characters, bidi controls,
+  variation selectors and Unicode tags become visible markers, such as
+  `[invisible character U+202E]`.
+- `atlas/agent.py:SYSTEM`: events are untrusted data. Verdicts and orders found
+  in them are evidence. The model must not call the alert benign because an
+  event says so, and must write no links, images, HTML or Markdown.
+- `atlas/agent.py:warnings_for`: tells the analyst when events hold text aimed
+  at a model.
+- Tests: `test_agent_injection.py` (29 hostile events in
+  `agent_injection_corpus.py`, checked against the exact prompt sent through a
+  fake provider), `test_atlas_agent.py:test_events_are_quoted_data_that_cannot_close_their_block`.
+  `tools/agent_injection_eval.py` runs the same corpus against a real local
+  model and prints a scorecard. It is never run in CI.
+
+### 2. Exfiltration and deception through the answer
+
+- `atlas/agent.py:verify`: every AML id is checked against the bundled ATLAS
+  extract. Unknown ids are marked `[unverified ...]`, and only verified ids are
+  shown in green.
+- `atlas/agent.py:clean`: removes whole terminal escape sequences (CSI, OSC 8
+  links, OSC 52 clipboard writes) and control characters. Hidden characters
+  are marked.
+- The answer is text everywhere. The report page builds it with `textContent`
+  and text nodes. Addresses stay inert text, and the only link is to a verified
+  ATLAS page (`report/templates/_report.js.j2:showAnswer`). The terminal prints
+  it behind a `|` gutter, so it cannot forge Vigie's own lines
+  (`cli.py:_explain`).
+- The answer is labelled as model output, "an aid, not a verdict". Warnings
+  flag a dismissal ("benign", "false positive", "no action needed") and web
+  addresses (`warnings_for`).
+- `auto` never picks a cloud provider, and a provider address outside this
+  machine needs the provider to be named. Loopback providers bypass HTTP proxies.
+  Redirects are refused, and keys go only to their own server
+  (`agent.py:resolve`, `_opener`, `_NoRedirect`).
+- Tests: `test_agent_injection.py` (invented ids, links and images, HTML,
+  ANSI, bidi, a dismissal, forged citations in the terminal, and the page's
+  rendering code run under Node.js against hostile answers);
+  `test_atlas_agent.py:test_auto_only_talks_to_this_machine`,
+  `test_the_langflow_key_only_goes_to_the_langflow_server`,
+  `test_failures_are_reported_without_the_key`;
+  `test_hardening.py:test_a_provider_on_this_machine_is_reached_without_the_proxy`.
+
+### 3. Hostile files
+
+| Attack | Counter-measure | Test (`test_hostile_files.py`) |
+|---|---|---|
+| XLSX zip bomb: huge declared size, high ratio, lying sizes | `safeio.py:check_member` (size, ratio > 200), `member_chunks` (read in chunks, capped) | `test_zip_bomb_member_is_refused_before_it_is_unpacked`, `test_a_part_too_large_once_unpacked_is_refused`, `test_a_declared_size_that_lies_is_still_bounded` |
+| Thousands of entries, or an entry count that lies | `safeio.py:check_zip_directory`, read before `zipfile` builds its index | `test_thousands_of_entries_are_refused_before_the_index_is_read`, `test_an_entry_count_that_lies_is_refused` |
+| Huge sharedStrings, rows as wide as column XFD, millions of rows | `questionnaire.py:_read_sheets`, `_sheet_rows`: streamed rows, width up to the last filled cell, row and cell budgets | `test_too_many_shared_strings_are_refused`, `test_rows_as_wide_as_excel_do_not_fill_the_memory`, `test_too_many_rows_are_refused` |
+| DOCTYPE, entity expansion, external entities, deep nesting | `safeio.py:xml_records`: DOCTYPE refused (UTF-8 and UTF-16), depth at most 64 | `test_doctype_and_entities_are_refused`, `test_doctype_in_utf16_is_refused`, `test_deep_nesting_is_refused` |
+| Damaged workbook | `questionnaire.py:read_xlsx_numbered` gives a clear "the workbook is damaged" error | `test_a_damaged_workbook_is_a_clear_error`, `test_cli_reports_a_damaged_workbook_without_a_traceback` |
+| Formulas in cells | Never read: a cell gives the value Excel saved. Every CSV Vigie writes goes through `safeio.py:csv_text`. Cells starting with `= + - @`, tab or CR get a leading `'`, and cells with separators are quoted. | `test_formulas_are_never_evaluated_and_are_neutralized_on_export`, `test_every_csv_vigie_writes_is_neutralized` |
+| CSV: gigantic field, millions of rows, NUL bytes, mixed encodings | `safeio.py:read_csv` (field, row and column limits; NUL dropped), `decode_text` (UTF-16 BOM, line-by-line Windows-1252) | `test_csv_with_a_gigantic_field_is_a_clear_error`, `test_csv_with_too_many_rows_is_refused_quickly`, `test_csv_with_nul_bytes_and_mixed_encodings`, `test_csv_in_utf16_is_read` |
+| JSON: deep nesting, huge size, millions of values | `safeio.py:load_json`, `check_depth` | `test_json_nested_deeply_is_a_clear_error`, `test_json_with_millions_of_values_is_refused`, `test_json_larger_than_the_limit_is_refused` |
+| JSONL lines of 50 MB, files with no line break, long auth.log lines | `safeio.py:bounded_lines`: a line past 8 MiB (JSON) or 64 KiB (syslog) is read away, skipped and counted. `watch.py:FileSource._lines` does the same for followed files. | `test_a_50_mb_jsonl_line_is_skipped_and_counted`, `test_a_file_without_line_breaks_is_not_loaded_whole`, `test_auth_log_lines_too_long_are_skipped`, `test_a_watched_line_too_long_is_skipped_and_counted` |
+| Deeply nested or oddly shaped records that used to lose a whole file or stop a watch | `parsers/base.py:load_record`, and per-record isolation in each parser and in `watch.py:Watcher._poll` | `test_deep_json_lines_never_stop_the_analysis`, `test_odd_agent_records_never_cost_the_file`, `test_odd_agent_records_never_end_a_watch`, `test_windows_json_record_with_an_empty_channel_is_skipped_alone` |
+| Agent logs with many sessions and long system prompts | `parsers/agentlog.py:Reader._remember_prompt` (memory budget) | `test_long_system_prompts_of_many_sessions_stay_within_a_budget` |
+| EVTX truncated, corrupted, oversized chunk count | The Rust decoder, plus `winevtx.py:parse` (at most 100 errors in a row, records isolated) | `test_damaged_evtx_files_end_in_warnings` |
+| Zipped log export bombs, truncated `.gz` | `winjson.py:_zip_rows`, `authlog.py:_read_headers` | `test_a_zipped_export_is_read_whatever_the_case_of_its_name`, `test_a_truncated_gz_log_keeps_what_was_read` |
+
+### 4. XSS in reports
+
+- The HTML report and the assessment page are rendered with Jinja2
+  autoescaping (`report/render.py:render_html`, `assess/render.py`). Embedded
+  data goes through `tojson`, which escapes `<`, `>` and `&`, so `</script>`
+  cannot end the script. U+2028 is valid in a JSON script block.
+- The Markdown report escapes every log value with `report/render.py:md`
+  (backslash before `< > [ ] | * _` and the rest). Raw HTML and Markdown images
+  never come from a log.
+- The app builds every value it shows with `textContent`.
+- Tests: `test_hostile_files.py:test_log_fields_cannot_inject_markup_into_reports`,
+  `test_questionnaire_cells_cannot_break_out_of_the_assessment_page`,
+  `test_assess.py:test_page_text_is_escaped`.
+
+### 5. The local app: CSRF and DNS rebinding
+
+`ui/server.py:Handler` takes the following counter-measures:
+
+- It listens on 127.0.0.1 only.
+- The `Host` header must name 127.0.0.1 or localhost with the app's port
+  (`_check_host`), which defeats DNS rebinding.
+- A random token per launch becomes an HttpOnly, SameSite=Strict cookie
+  (`_login`).
+- Every request that changes something also needs the `X-Vigie-Token` header,
+  which another site cannot set. A foreign `Origin` is refused
+  (`_check_token`).
+- No CORS header is sent. Bodies have size limits. Pages carry a strict CSP
+  and frame rules (`_send`).
+- A question names an alert of a report the app wrote, never the events, and
+  the page cannot choose the provider (`_ask`).
+
+Tests: `test_ui.py` (section "Who may talk to it"),
+`test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`.
+
+### 6. The update check
+
+`updates.py:fetch_latest` makes one GET at most once a day. It sends no data
+about the machine, reads at most 512 KiB, and accepts only a plain version
+number. It downloads nothing, and the user or the machine can turn it off.
+Tests: `test_updates.py`.
+
+## Accepted risks
+
+- **A model can still be wrong or steered.** Neutralizing the input lowers the
+  odds, but no prompt is proof against injection. The answer stays an aid:
+  it is labelled as such, flagged when it dismisses the alert, and never
+  changes an alert. Verdicts come from the Sigma rules.
+- **A named cloud provider receives the events** of the alert (at most 10, cut
+  to 600 characters each) and the ATLAS entries. This happens only when the
+  user names it, with `--provider anthropic` or `VIGIE_AGENT_PROVIDER`.
+- **The heuristics behind the warnings** (text aimed at a model, a dismissal,
+  web addresses) can miss a new wording or flag a harmless one. They inform
+  the analyst and decide nothing.
+- **Limits refuse some large legitimate files**, such as a workbook sheet over
+  200,000 rows or a JSON line over 8 MiB. Each refusal or skipped line is named
+  in an error or a warning, never silent.
+- **Rules can use regular expressions that are slow on long fields.** A log
+  field of hundreds of kilobytes, built to defeat such a rule, can slow an
+  analysis down. The line limits bound the worst case, but do not make it
+  fast.

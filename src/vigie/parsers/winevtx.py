@@ -19,7 +19,7 @@ from typing import Any
 from evtx import PyEvtxParser
 
 from vigie.models import Event
-from vigie.parsers.base import ParseResult
+from vigie.parsers.base import ParseResult, load_record
 from vigie.parsers.windows import channel_to_source, field_value
 from vigie.timeutils import parse_iso8601
 
@@ -54,9 +54,13 @@ def parse(path: str | Path) -> ParseResult:
         consecutive_errors = 0
         fallback_id = record.get("event_record_id", "?")
         try:
-            result.events.append(_build_event(json.loads(record["data"]), path.name, fallback_id))
+            result.events.append(_build_event(load_record(record["data"]), path.name, fallback_id))
         except (KeyError, TypeError, ValueError) as exc:
             result.warnings.append(f"{path.name}#{fallback_id}: malformed record ({exc!r})")
+        except Exception as exc:  # any other shape: skip the record, keep the file
+            result.warnings.append(
+                f"{path.name}#{fallback_id}: unreadable record ({type(exc).__name__})"
+            )
     return result
 
 

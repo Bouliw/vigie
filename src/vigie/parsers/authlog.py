@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import gzip
 import re
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from itertools import pairwise
 from pathlib import Path
 from typing import TextIO
 
+from vigie import safeio
 from vigie.models import Event
 from vigie.parsers.base import ParseResult
 from vigie.timeutils import UTC, parse_iso8601
@@ -214,18 +216,31 @@ def is_auth_line(line: str) -> bool:
 
 
 def open_text(path: Path) -> TextIO:
-    """Open a log file as text, transparently decompressing ``.gz`` files."""
-    if path.suffix == ".gz":
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return path.open("r", encoding="utf-8", errors="replace")
+    """Open a log file as text, transparently decompressing ``.gz`` files (any case)."""
+    if path.suffix.lower() == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8-sig", errors="replace")
+    return path.open("r", encoding="utf-8-sig", errors="replace")
 
 
 def _read_headers(handle: TextIO, name: str, result: ParseResult) -> list[_Line]:
-    lines = (
-        _header(text.rstrip("\r\n"), lineno, name, result.warnings)
-        for lineno, text in enumerate(handle, start=1)
-    )
-    return [line for line in lines if line is not None]
+    """The headers of the lines of ``handle``. A line longer than
+    :data:`~vigie.safeio.MAX_TEXT_LINE` is skipped and counted; a compressed file cut
+    short keeps the lines read before the cut, with a warning."""
+    lines: list[_Line] = []
+    skipped = safeio.Skipped(safeio.MAX_TEXT_LINE)
+    lineno = 0
+    try:
+        for lineno, text in safeio.bounded_lines(handle, skipped):
+            line = _header(text.rstrip("\r\n"), lineno, name, result.warnings)
+            if line is not None:
+                lines.append(line)
+    except (EOFError, OSError, zlib.error) as exc:
+        result.warnings.append(
+            f"{name}: compressed file damaged or cut short after line {lineno} "
+            f"({type(exc).__name__}); the lines before are kept"
+        )
+    result.warnings.extend(skipped.warnings(name))
+    return lines
 
 
 def _header(raw: str, lineno: int, name: str, warnings: list[str]) -> _Line | None:

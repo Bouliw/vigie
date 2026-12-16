@@ -318,7 +318,8 @@ def test_control_characters_never_reach_the_terminal(stub, monkeypatch, capsys):
     assert main(["atlas", "explain", "AML.T0051", "--ask", "why?", "--provider", "local"]) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\x07" not in out and "\x9b" not in out
-    assert agent.clean("a\x1b[31mb\tc\nd\x00") == "a[31mb\tc\nd"
+    # Whole escape sequences go, not only their escape character.
+    assert agent.clean("a\x1b[31mb\tc\nd\x00") == "ab\tc\nd"
 
 
 def test_an_unclosed_reasoning_block_is_dropped(stub, monkeypatch):

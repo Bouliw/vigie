@@ -9,9 +9,9 @@ hint, because collected logs are often renamed (``DC01-Security.evtx``,
 from __future__ import annotations
 
 import itertools
-import json
 import re
 import zipfile
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import tzinfo
@@ -19,8 +19,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from vigie import safeio
 from vigie.models import Event
 from vigie.parsers import ParseResult, agentlog, authlog, unifiedlog, winevtx, winjson
+from vigie.parsers.base import load_record
 from vigie.timeutils import UTC
 
 EVTX_MAGIC = b"ElfFile\x00"
@@ -105,6 +107,12 @@ def collect(
         except OSError as exc:
             collection.skipped.append(f"{relative} (unreadable: {exc.strerror or exc})")
             continue
+        except safeio.LimitError as exc:
+            collection.skipped.append(f"{relative} (refused: {exc})")
+            continue
+        except Exception as exc:  # a hostile file must not stop the analysis of the others
+            collection.skipped.append(f"{relative} (unreadable: {type(exc).__name__})")
+            continue
         if fmt is None:
             collection.skipped.append(f"{relative} (unsupported format)")
             continue
@@ -134,22 +142,30 @@ def _candidate_files(root: Path) -> list[Path]:
 
 
 def _zip_has_json(path: Path) -> bool:
+    """Whether a zip archive holds JSON files; an archive with too many entries is refused
+    (:class:`vigie.safeio.LimitError`) before its index is read."""
     try:
-        with zipfile.ZipFile(path) as archive:
-            return any(name.endswith((".json", ".jsonl")) for name in archive.namelist())
+        with (
+            path.open("rb") as handle,
+            safeio.open_zip(handle, max_entries=winjson.MAX_ENTRIES) as archive,
+        ):
+            return any(name.lower().endswith((".json", ".jsonl")) for name in archive.namelist())
     except zipfile.BadZipFile:
         return False
 
 
 def _json_format(path: Path) -> str | None:
     """Tell Windows, macOS unified log and AI agent JSON logs apart by their first object."""
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for line in itertools.islice(handle, SNIFF_LINES):
+    # utf-8-sig: Windows tools often start a UTF-8 file with a byte order mark. Lines are
+    # read within the limit of a JSON record: a file without line breaks is not loaded whole.
+    with path.open(encoding="utf-8-sig", errors="replace") as handle:
+        lines = safeio.bounded_lines(handle, safeio.Skipped(safeio.MAX_JSON_LINE))
+        for _, line in itertools.islice(lines, SNIFF_LINES):
             if not line.strip() or line.startswith(unifiedlog.STREAM_HEADER):
                 continue
             try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
+                data = load_record(line)
+            except ValueError:  # not JSON, or nested too deeply
                 return None
             if not isinstance(data, dict):
                 return None
@@ -164,13 +180,14 @@ def _json_format(path: Path) -> str | None:
 
 
 def _looks_like_authlog(path: Path) -> bool:
-    name = path.name[:-3] if path.name.endswith(".gz") else path.name
+    name = path.name.lower()
+    name = name[:-3] if name.endswith(".gz") else name
     if AUTHLOG_NAME.match(name):
         return True
     try:
         with authlog.open_text(path) as handle:
             # Bounded read: a large binary file may contain no newline at all.
             lines = handle.read(SNIFF_BYTES).splitlines()[:SNIFF_LINES]
-    except (OSError, EOFError):
+    except (OSError, EOFError, zlib.error):  # unreadable, or a damaged .gz
         return False
     return any(authlog.is_auth_line(line) for line in lines)

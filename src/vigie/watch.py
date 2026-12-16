@@ -30,6 +30,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, Protocol, TextIO
 
+from vigie import safeio
 from vigie.analysis import Analysis
 from vigie.atlas import AtlasData, default_atlas_data
 from vigie.attack import AttackData, default_attack_data
@@ -53,6 +54,12 @@ WEVTUTIL = "wevtutil"  # run from System32 (windows_wevtutil), never looked up i
 WINDOWS_CHANNELS = ("Security", "System", "Microsoft-Windows-Sysmon/Operational")
 WINDOWS_PAGE = 32  # records asked for at each poll of a Windows channel
 FOLLOWED_FORMATS = ("authlog", "unifiedlog", "agentlog")
+# A followed file is read at most READ_CHUNK bytes at a time, and at most READ_LIMIT per
+# poll (the rest waits for the next one); a line longer than the limit of its format is
+# read away and skipped, never kept whole.
+READ_CHUNK = 4 * 1024 * 1024
+READ_LIMIT = 64 * 1024 * 1024
+LINE_LIMITS = {"authlog": safeio.MAX_TEXT_LINE}  # JSON Lines formats: safeio.MAX_JSON_LINE
 NOTIFY_COOLDOWN = 60.0  # seconds between two notifications of the same rule
 ANSI_COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "34", "informational": "2"}
 
@@ -114,6 +121,8 @@ class FileSource:
         # An agent log record can depend on earlier ones (the system prompt of its
         # session, the MCP call it answers): one reader for the life of the source.
         self._agent_reader = agentlog.Reader()
+        self._skipped: safeio.Skipped | None = None  # lines skipped for their length
+        self._skipped_at = 0
         self._open()
         # Start at the end, but count the lines so origins match the file's line numbers.
         self._lineno = sum(
@@ -141,21 +150,51 @@ class FileSource:
         self._handle = _open_shared(self.path)
         self._inode = os.fstat(self._handle.fileno()).st_ino
         self._partial = b""
+        self._discarding = False  # in the middle of a line too long to keep
 
     def _read(self, now: datetime) -> list[Event]:
-        data = self._handle.read()
-        if not data:
-            return []
+        events: list[Event] = []
+        read = 0
+        while read < READ_LIMIT and (data := self._handle.read(READ_CHUNK)):
+            read += len(data)
+            events += self._lines(data, now)
+        self.report.events += len(events)
+        return events
+
+    def _lines(self, data: bytes, now: datetime) -> list[Event]:
+        limit = LINE_LIMITS.get(self.format, safeio.MAX_JSON_LINE)
         lines = (self._partial + data).split(b"\n")
         self._partial = lines.pop()  # an unfinished line waits for the rest of it
         events: list[Event] = []
         for line in lines:
             self._lineno += 1
+            if self._discarding or len(line) > limit:
+                self._discarding = False  # this was its end
+                self._skip(self._lineno, limit)
+                continue
             events += self._parse(line.decode("utf-8", errors="replace"), now)
-        self.report.events += len(events)
+        if len(self._partial) > limit:  # read away, never kept whole
+            self._partial, self._discarding = b"", True
         return events
 
+    def _skip(self, lineno: int, limit: int) -> None:
+        """Count a line skipped for its length, in one warning kept up to date."""
+        if self._skipped is None:
+            self._skipped = safeio.Skipped(limit)
+            self.report.warnings.append("")
+            self._skipped_at = len(self.report.warnings) - 1
+        self._skipped.add(lineno)
+        self.report.warnings[self._skipped_at] = self._skipped.warnings(self.path.name)[0]
+
     def _parse(self, text: str, now: datetime) -> list[Event]:
+        try:
+            return self._parse_record(text, now)
+        except Exception as exc:  # a malformed line never ends a live watch
+            name, kind = self.path.name, type(exc).__name__
+            self.report.warnings.append(f"{name}:{self._lineno}: unreadable record ({kind})")
+            return []
+
+    def _parse_record(self, text: str, now: datetime) -> list[Event]:
         name = self.path.name
         if self.format == "authlog":
             result = authlog.parse_line(text, name=name, lineno=self._lineno, now=now, tz=self.tz)
@@ -572,11 +611,24 @@ class Watcher:
                 source.close()
             self.write_report(live=False)
 
+    @staticmethod
+    def _poll(source: Source, now: datetime) -> list[Event]:
+        """The new events of ``source``. A source that stopped working ends the watch
+        (:class:`WatchError`); any other failure is a warning of the source, and the watch
+        goes on with the next poll."""
+        try:
+            return source.poll(now)
+        except WatchError:
+            raise
+        except Exception as exc:
+            source.report.warnings.append(f"reading failed ({type(exc).__name__}: {exc})"[:300])
+            return []
+
     def step(self) -> list[Alert]:
         """Read what the sources wrote since the last step; return the alerts it raised."""
         now = self.clock()
         events = sorted(
-            (event for source in self.sources for event in source.poll(now)),
+            (event for source in self.sources for event in self._poll(source, now)),
             key=lambda event: event.timestamp,
         )
         fired = [alert for event in events for alert in self.stream.push(event)]
