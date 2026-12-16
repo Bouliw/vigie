@@ -34,7 +34,7 @@ const [, , pagePath, outDir, optsPath] = process.argv;
 const html = fs.readFileSync(pagePath, "utf8");
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
 const report = /<script id="vigie-restitution">\r?\n([\s\S]*?)<\/script>/.exec(html)[1];
-const script = html.split(/<script>\r?\n/).pop().split("</script>")[0];
+const script = /<script id="vigie-page">\r?\n([\s\S]*?)<\/script>/.exec(html)[1];
 const opts = JSON.parse(fs.readFileSync(optsPath, "utf8"));
 const window = {};
 new Function("window", report)(window);

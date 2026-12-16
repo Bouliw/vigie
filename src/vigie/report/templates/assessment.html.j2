@@ -6,7 +6,7 @@
 <meta name="generator" content="Vigie {{ meta.vigie_version }}">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{ csp_script }}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>{{ meta.title or "Maturity assessment" }} · Vigie{% if payload.pack %} · {{ payload.pack.name }}{% endif %}</title>
-<script>
+<script id="vigie-boot">
 document.documentElement.className = window.self !== window.top ? "js framed" : "js";
 try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "light" || vigieTheme === "dark") { document.documentElement.setAttribute("data-theme", vigieTheme); } } catch (e) {}
 </script>
@@ -229,7 +229,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <script id="vigie-restitution">
 {% include "_restitution.js.j2" %}
 </script>
-<script>
+<script id="vigie-page">
 {% include "_assess.js.j2" %}
 </script>
 </body>

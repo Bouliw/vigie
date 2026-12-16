@@ -23,7 +23,13 @@ from vigie.assess import questionnaire as q
 from vigie.assess.engine import assess
 from vigie.assess.knowledge import default_knowledge
 from vigie.assess.library import LibraryError, load_library, parse_library, to_csv
-from vigie.assess.render import payload, render_html, script_hashes
+from vigie.assess.render import (
+    CSP_MARK,
+    payload,
+    render_html,
+    script_hashes,
+    with_script_hashes,
+)
 from vigie.assess.suggest import (
     map_questionnaire,
     merge_keywords,
@@ -642,6 +648,29 @@ def test_only_the_scripts_of_the_page_may_run():
     assert len(sources) == len(re.findall(r"<script(?![^>]*type=)[^>]*>", html)) == 3
 
 
+@pytest.mark.parametrize(
+    "intruder",
+    [
+        "<script>alert(1)</script>",
+        '<SCRIPT type="text/javascript">alert(1)</SCRIPT>',
+        '<script id="vigie-page">alert(1)</script>',  # a page script twice
+        '<script id="vigie-boot" src="https://attacker.example/x.js"></script>',
+        "<script>alert(1)",  # left open
+    ],
+)
+def test_a_script_that_is_not_the_page_s_own_is_never_allowed(intruder):
+    html = render_html(assess(q.generic()))
+    own = re.findall(r'<script id="(vigie-[a-z]+)">', html)
+    assert own == ["vigie-boot", "vigie-restitution", "vigie-page"]
+    marked = html.replace(re.search(r"script-src ([^;]+);", html).group(1), CSP_MARK, 1)
+    assert with_script_hashes(marked) == html
+    tampered = marked.replace("<body>", "<body>" + intruder, 1)
+    with pytest.raises(ValueError, match="script"):
+        with_script_hashes(tampered)
+    with pytest.raises(ValueError, match="script"):
+        content_security_policy(tampered)
+
+
 def test_the_web_build_writes_a_closed_static_site(tmp_path):
     pack = load_pack(EXAMPLE)
     preset = next(p for p in pack.presets if p.id == "ransomware-review")
@@ -714,7 +743,7 @@ const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = /<script id="vigie-page">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
 const window = { __vigieAssessTest: function (api) {
   process.stdout.write(JSON.stringify({
     normalized: (input.texts || []).map(api.normalizeText),
@@ -885,7 +914,7 @@ HARNESS = """
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = /<script id="vigie-page">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
 const window = { __vigieAssessTest: function (api) {
   const controls = api.DATA.templates[1].controls.map(
     c => Object.assign({}, c, {mitigations: [], techniques: []}));

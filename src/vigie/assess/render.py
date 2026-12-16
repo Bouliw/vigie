@@ -296,24 +296,43 @@ def render_html(
 
 
 CSP_MARK = "vigie-script-hashes"
-# Scripts that run: every <script> but the JSON data block (which has a type).
-_SCRIPT = re.compile(r"<script(?![^>]*\btype=)[^>]*>(.*?)</script>", re.S)
+# The scripts of the page itself, by id (assessment.html.j2), and its JSON data block.
+PAGE_SCRIPTS = ("vigie-boot", "vigie-restitution", "vigie-page")
+DATA_BLOCK = 'type="application/json" id="vigie-data"'
+_SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.S | re.I)
 
 
 def script_hashes(html: str) -> list[str]:
-    """The CSP sources of the scripts that run in ``html`` (not the JSON data block)."""
-    return [
-        "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode() + "'"
-        for body in _SCRIPT.findall(html)
-    ]
+    """The CSP sources of the page's own scripts, in order.
+
+    Raises ValueError when ``html`` holds any other script element (another id, other
+    attributes, a page script twice, a tag left open): the page is then not written,
+    rather than allowing a script that came in with its data.
+    """
+    hashes, seen = [], set()
+    found = _SCRIPT.findall(html)
+    if len(found) != len(re.findall(r"<script\b", html, re.I)):
+        raise ValueError("the page holds a script element that is not closed")
+    for attributes, body in found:
+        attributes = " ".join(attributes.split())
+        if attributes == DATA_BLOCK:
+            continue
+        own = re.fullmatch(r'id="([a-z-]+)"', attributes)
+        if own is None or own.group(1) not in PAGE_SCRIPTS or own.group(1) in seen:
+            raise ValueError("the page holds a script that is not its own")
+        seen.add(own.group(1))
+        digest = hashlib.sha256(body.encode("utf-8")).digest()
+        hashes.append("'sha256-" + base64.b64encode(digest).decode() + "'")
+    return hashes
 
 
 def with_script_hashes(html: str) -> str:
-    """Replace the mark of the CSP with the hash of each script: no other script can run.
+    """Replace the mark of the CSP with the hash of each of the page's own scripts.
 
-    The page holds data from files (control titles, a pack's translations): even if
-    some of it were ever written as markup by mistake, a script it carried would not
-    run, since only the scripts of the page itself are allowed.
+    The page holds data from files (control titles, a pack's translations). Only the
+    scripts the template writes, known by their ids, are hashed, and a page that holds
+    any other script element is refused (``script_hashes``): even if some data were
+    ever written as markup by mistake, a script it carried would not run.
     """
     if CSP_MARK not in html:
         return html
