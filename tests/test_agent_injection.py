@@ -429,7 +429,7 @@ def test_the_page_renders_a_hostile_answer_inert(model, lang):
         ["node", "-e", script],
         input=json.dumps({"question": "<b>q</b>", "reply": reply, "texts": texts}),
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # Node writes UTF-8; Windows would read its own code page
         timeout=60,
         check=True,
     )
