@@ -165,7 +165,10 @@ The client report (PowerPoint and PDF, built in the assessment page):
   master, layouts, theme and what they use) may not link to a file or an address
   outside it, nor hold an embedded object, an ActiveX control or macros: a
   template that does is refused, since every client would open it. Its own
-  slides, dropped, are not checked.
+  slides, dropped, are not checked. Two parts whose names differ only by case
+  are refused too (PowerPoint reads them as one), and so is a part name neither
+  ASCII nor marked as UTF-8 in the .zip. The page writes every relationships
+  part it keeps from the relationships it read, never as a copy.
 
 Text and background pairs that read below 4.5:1 (WCAG 2.1 AA) are reported as
 warnings: on the pages, in both modes, and in the client report, its text on its
