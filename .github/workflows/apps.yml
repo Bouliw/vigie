@@ -526,7 +526,7 @@ jobs:
           APP: Vigie-windows
         run: |
           sha256() {
-            python -I -S -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$1"
+            python -I -S -c 'import hashlib, sys; f = open(sys.argv[1], "rb"); h = hashlib.sha256(); [h.update(b) for b in iter(lambda: f.read(1 << 20), b"")]; print(h.hexdigest())' "$1"
           }
           zip=$(sha256 "$APP.zip")
           sbom=$(sha256 "$APP.cdx.json")
@@ -853,7 +853,7 @@ jobs:
           APP: Vigie-macos
         run: |
           sha256() {
-            python -I -S -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$1"
+            python -I -S -c 'import hashlib, sys; f = open(sys.argv[1], "rb"); h = hashlib.sha256(); [h.update(b) for b in iter(lambda: f.read(1 << 20), b"")]; print(h.hexdigest())' "$1"
           }
           zip=$(sha256 "$APP.zip")
           sbom=$(sha256 "$APP.cdx.json")
