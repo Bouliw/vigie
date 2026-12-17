@@ -148,14 +148,17 @@ def payload(
     pack: Pack | None = None,
     library: list[LinkRecord] | None = None,
     mode: str = "file",
+    references: bool = True,
 ) -> dict[str, Any]:
     """Everything the interactive page needs; it computes the assessment itself.
 
     ``pack`` brings the theme of the client report, the questionnaires, the presets and
     the downloads of a team; ``library`` the links people validated, which the page
-    applies to a questionnaire it reads (the pack's library comes first). ``mode`` says
-    where the page runs: a file written by ``vigie assess``, the app, or a web server
-    (``vigie web``).
+    applies to a questionnaire it reads (the pack's library comes first). Without
+    ``references`` (``vigie assess --no-references``), the official framework mappings
+    kept in either stay out, as they stay out of the assessment. ``mode`` says where the
+    page runs: a file written by ``vigie assess``, the app, or a web server (``vigie
+    web``).
     """
     from vigie import __version__
 
@@ -179,6 +182,8 @@ def payload(
             }
         }
     records = [*(pack.library if pack is not None else ()), *(library or ())]
+    if not references:
+        records = [record for record in records if record.source != "reference"]
     return {
         "meta": {
             "vigie_version": __version__,
@@ -558,10 +563,11 @@ def render_html(
     pack: Pack | None = None,
     library: list[LinkRecord] | None = None,
     mode: str = "file",
+    references: bool = True,
 ) -> str:
     """The interactive page, written first in ``lang``; ``pack`` dresses it in an
     organization's colors, font and logo, and brings its languages, questionnaires, presets,
-    downloads and mapping library. ``mode``: see :func:`payload`."""
+    downloads and mapping library. ``mode`` and ``references``: see :func:`payload`."""
     env = Environment(
         loader=PackageLoader("vigie.report", "templates"),
         autoescape=True,
@@ -589,6 +595,7 @@ def render_html(
         pack=pack,
         library=library,
         mode=mode,
+        references=references,
     )
     _use_sources(texts, data)
     meta = data["meta"]

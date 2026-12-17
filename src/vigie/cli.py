@@ -1474,8 +1474,15 @@ def _assess(args: argparse.Namespace) -> int:
         # The page and the summary are written in the chosen language; the JSON is data.
         render = ASSESS_RENDERERS[fmt]
         if fmt == "html":
-            # The page applies the links files to a questionnaire it reads, as here.
-            text = render(assessment, lang=lang, pack=pack, library=records)
+            # The page applies the links files to a questionnaire it reads, as here, and
+            # without what --no-references leaves out of the pack's library too.
+            text = render(
+                assessment,
+                lang=lang,
+                pack=pack,
+                library=records,
+                references=not args.no_references,
+            )
         else:
             # The summary has the pack's words too, as the page has them.
             text = render(assessment) if fmt == "json" else render(assessment, lang, pack)

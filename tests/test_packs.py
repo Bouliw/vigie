@@ -843,6 +843,28 @@ def test_analyze_takes_a_language_the_pack_adds_for_any_format(pack_dir, tmp_pat
     assert run(*common, "--lang", "de", "--format", "md") == 2  # without the pack, no German
 
 
+def test_no_references_keeps_them_out_of_the_page_too(pack_dir, tmp_path):
+    """--no-references leaves the official mappings a library keeps out of the assessment,
+    and out of the library the page applies to a questionnaire it imports."""
+    with (pack_dir / "mappings" / "library.csv").open("a", encoding="utf-8") as handle:
+        handle.write(
+            ",Multi-factor authentication for remote access,M1036,validated,reference,"
+            ",,CTID,counter,,,\n"
+        )
+    links = tmp_path / "links.csv"
+    links.write_text("control,target,source\nC9,M1037,reference\n", encoding="utf-8")
+
+    def library(*extra: str) -> list[dict]:
+        output = tmp_path / "out"
+        args = ["--questionnaire", "short-interview", "--links", str(links), "--no-open"]
+        assert run("assess", "--pack", str(pack_dir), *args, *extra, "-o", str(output)) == 0
+        html = (output / "assessment.html").read_text(encoding="utf-8")
+        return json.loads(html.split('id="vigie-data">')[1].split("</script>")[0])["library"]
+
+    assert {row["source"] for row in library()} == {"library", "reference"}
+    assert {row["source"] for row in library("--no-references")} == {"library"}
+
+
 def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
     """A pack's texts, by the keys of Vigie's catalogs: a text keeps the placeholders of its
     English, a count its two forms, markup only where the English has it, without
