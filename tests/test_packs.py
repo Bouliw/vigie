@@ -417,7 +417,8 @@ def test_a_missing_file_is_not_called_invalid_json(pack_dir):
     (pack_dir / "theme" / "deep.json").write_text("[" * 100_000 + "]" * 100_000)
     data["theme"] = "theme/deep.json"
     write_manifest(pack_dir, data)
-    with pytest.raises(PackError, match="nested too deeply"):
+    # Refused either way: too deep for the parser, or parsed (newer Pythons) and not an object.
+    with pytest.raises(PackError, match=r"nested too deeply|expected a JSON object"):
         load_pack(pack_dir)
 
 
@@ -1131,7 +1132,11 @@ def test_the_page_speaks_the_pack_language(tmp_path, pack_dir, lang, one):
     harness = tmp_path / "harness.js"
     harness.write_text(I18N_HARNESS, encoding="utf-8")
     out = subprocess.run(
-        [NODE, str(harness), str(page)], capture_output=True, text=True, check=False, timeout=60
+        [NODE, str(harness), str(page)],
+        capture_output=True,
+        encoding="utf-8",  # Node writes UTF-8; Windows would read its own code page
+        check=False,
+        timeout=60,
     )
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)

@@ -156,7 +156,7 @@ def _build(
     done = subprocess.run(
         [NODE, str(harness), str(page), str(folder), str(opts)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
         timeout=120,
     )
@@ -776,7 +776,7 @@ def test_the_png_decoder(tmp_path, demo):
     out = subprocess.run(
         [NODE, str(harness), str(page), *paths, str(tmp_path / "bad.png")],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
         timeout=60,
     )
