@@ -9,11 +9,11 @@ make a test slow, not more convincing.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
 import json
 import re
-import sys
 import time
 import tracemalloc
 import zipfile
@@ -211,10 +211,12 @@ def test_a_zip64_record_counts_even_when_the_end_record_says_little():
 
 def test_an_end_record_at_the_far_edge_of_the_search_is_checked():
     # 65,536 bytes after the end record put it 65,558 bytes before the end of the file: the
-    # first byte zipfile searches up to Python 3.12, one byte before what later ones search.
+    # first byte older releases of zipfile search, one byte before what newer ones search
+    # (from 3.13, and from some patch releases of 3.12 and earlier). Whichever zipfile reads
+    # it, all 3000 entries or none, Vigie counts the entries before it does.
     data = many_entries(3000) + bytes(1 << 16)
     assert data.rfind(b"PK\x05\x06") == len(data) - 65_558
-    if sys.version_info < (3, 13):
+    with contextlib.suppress(zipfile.BadZipFile):
         assert len(zipfile.ZipFile(io.BytesIO(data)).infolist()) == 3000
     with pytest.raises(safeio.LimitError, match="more than 2,000 files"):
         safeio.open_zip(data, max_entries=2000)

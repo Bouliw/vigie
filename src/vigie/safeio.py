@@ -631,8 +631,9 @@ def check_zip_directory(handle: BinaryIO, max_entries: int) -> None:
     """
     handle.seek(0, io.SEEK_END)
     size = handle.tell()
-    # The record and the longest comment, and one byte more: zipfile up to Python 3.12
-    # searches from 22 + 65,536 bytes before the end, later versions from 22 + 65,535.
+    # The record and the longest comment, and one byte more: older releases of zipfile
+    # search from 22 + 65,536 bytes before the end, newer ones (3.13, and recent patch
+    # releases of earlier versions) from 22 + 65,535.
     start = max(0, size - (22 + (1 << 16)))
     handle.seek(start)
     tail = handle.read(size - start)
