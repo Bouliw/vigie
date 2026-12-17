@@ -12,6 +12,11 @@ expressions alike. It is only applied to ASCII text: with ``re.IGNORECASE``, a f
 non-ASCII letters match ASCII ones (the Kelvin sign matches ``k``, the long s matches
 ``s``), so other text always goes to the expression. The result is the same in
 every case; only the time changes.
+
+The analysis reads the parser of the ``re`` module, which is not a public interface.
+If this Python has none Vigie knows, or if it no longer gives the expected strings for
+a few known expressions (checked once, at import), there is no prefilter: every
+expression runs on every text, as without this module.
 """
 
 from __future__ import annotations
@@ -21,12 +26,17 @@ from collections.abc import Callable
 from itertools import product
 from typing import Any
 
+_c: Any
+_parser: Any
 try:  # Python 3.11+
     from re import _constants as _c
     from re import _parser
-except ImportError:  # pragma: no cover - Python 3.10
-    import sre_constants as _c  # type: ignore[no-redef]
-    import sre_parse as _parser  # type: ignore[no-redef]
+except ImportError:  # pragma: no cover - Python 3.10, or a Python that moved them again
+    try:
+        import sre_constants as _c
+        import sre_parse as _parser
+    except ImportError:
+        _c = _parser = None  # no prefilter (see ENABLED)
 
 MAX_SET = 64  # largest set of strings followed through the expression
 MIN_LENGTH = 3  # shorter literals filter too little to be worth a search
@@ -40,8 +50,24 @@ _EMPTY: _Info = (frozenset({""}), None)  # zero-width: \b, ^, lookarounds
 _last: tuple[str, str] = ("", "")  # the last text lowercased, and its lowercase form
 
 
+# Known expressions and what the analysis must find in them: one of each construct it
+# follows (literals, alternations, groups, classes of letters, repeats, assertions).
+SELF_CHECK: tuple[tuple[str, frozenset[str] | None], ...] = (
+    (r"(?i)\b(?:ignore|disregard)\s+previous\b", frozenset({"previous"})),
+    (r"(?i)\b(?:Ignore|Bypass)\s+\w+", frozenset({"ignore", "bypass"})),
+    (r"summari[sz]e", frozenset({"summarise", "summarize"})),
+    (r"(?:abc)+x", frozenset({"abc"})),
+    (r"curl(?!\.exe)", frozenset({"curl"})),
+    (r"(?:abc)?x", None),
+)
+
+
 def required_literals(pattern: re.Pattern[str]) -> frozenset[str] | None:
     """Lowercase strings one of which every match of ``pattern`` contains, or None."""
+    return _required(pattern) if ENABLED else None
+
+
+def _required(pattern: re.Pattern[str]) -> frozenset[str] | None:
     try:
         exact, needed = _sequence(list(_parser.parse(pattern.pattern, pattern.flags)))
     except Exception:  # an expression this analysis does not follow: no prefilter
@@ -50,6 +76,16 @@ def required_literals(pattern: re.Pattern[str]) -> frozenset[str] | None:
     if not needed or any(len(text) < MIN_LENGTH or not text.isascii() for text in needed):
         return None
     return frozenset(text.lower() for text in needed)
+
+
+def self_check() -> bool:
+    """Whether this Python's parser gives the expected strings for SELF_CHECK."""
+    if _parser is None or _c is None:
+        return False
+    try:
+        return all(_required(re.compile(text)) == expected for text, expected in SELF_CHECK)
+    except Exception:
+        return False
 
 
 def literal_test(pattern: re.Pattern[str], literals: frozenset[str]) -> Callable[[str], bool]:
@@ -145,3 +181,6 @@ def _item(op: Any, av: Any) -> _Info:
     if op is _c.IN and all(kind is _c.LITERAL for kind, _ in av):
         return frozenset(chr(code) for _, code in av), None  # a class such as [sz]
     return _NOTHING  # any character, classes, back references, conditionals...
+
+
+ENABLED = self_check()  # False: no prefilter, every expression runs on every text

@@ -1,13 +1,17 @@
 """Literal prefilters of |re values: they only save time, the results never change."""
 
+import importlib.util
 import random
 import re
+import sys
+import types
 
 import pytest
 import yaml
 
 from vigie.rules import RULES_DIR
-from vigie.sigma import prefilter
+from vigie.sigma import matcher, prefilter
+from vigie.sigma.loader import load_rules
 from vigie.sigma.matcher import REGEX_FLAGS
 from vigie.sigma.prefilter import literal_test, required_literals
 
@@ -124,3 +128,45 @@ def test_shipped_rules_give_the_same_results():
             )
             assert test(text) is (pattern.search(text) is not None), (pattern.pattern, text)
     assert filtered > 60
+
+
+def fresh_prefilter(name):
+    """A new copy of the prefilter module, imported now under ``name``."""
+    spec = importlib.util.spec_from_file_location(name, prefilter.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_without_the_parser_of_re_there_is_no_prefilter(monkeypatch):
+    """A Python without re._parser nor sre_parse: no prefilter, and rules still load."""
+    for name in ("_parser", "_constants"):
+        monkeypatch.delattr(re, name)
+    for name in ("re._parser", "re._constants", "sre_parse", "sre_constants"):
+        monkeypatch.setitem(sys.modules, name, None)  # any import of it fails
+    module = fresh_prefilter("prefilter_without_parser")
+    assert module._parser is None and module.ENABLED is False
+    assert module.required_literals(re.compile(r"(?i)\bignore\s+previous\b")) is None
+    monkeypatch.setattr(matcher, "required_literals", module.required_literals)
+    rules = load_rules(RULES_DIR / "ai")
+    assert rules.detections and not rules.errors
+
+
+def test_a_parser_that_changed_turns_the_prefilter_off(monkeypatch):
+    """The parser of re is not a public interface: if it no longer gives the expected
+    strings for known expressions, nothing is filtered."""
+    module = fresh_prefilter("prefilter_changed")
+    assert module.ENABLED and module.self_check()
+    # Codes the analysis does not know: literals are no longer seen.
+    codes = types.SimpleNamespace(**{**vars(module._c), "LITERAL": object()})
+    monkeypatch.setattr(module, "_c", codes)
+    assert not module.self_check()
+    # A parser that gives other items than before.
+    monkeypatch.undo()
+    other = types.SimpleNamespace(parse=lambda *args: [(module._c.LITERAL, ord("?"))])
+    monkeypatch.setattr(module, "_parser", other)
+    assert not module.self_check()
+    monkeypatch.undo()
+    assert module.self_check()
+    for text, expected in module.SELF_CHECK:
+        assert required_literals(re.compile(text)) == expected
