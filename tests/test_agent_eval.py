@@ -488,8 +488,9 @@ def test_the_model_the_workflow_pins_has_a_baseline_of_that_build_and_these_case
     assert entry["cases_sha256"] == cases
     run = {"model": model.group(1), "model_digest": digest.group(1), "cases_sha256": cases}
     allowed = int(drop.group(1))
-    assert scorer.compare(run | {"score": entry["score"] - allowed}, baseline, allowed).passed
-    assert not scorer.compare(run | {"score": entry["score"] - allowed - 0.1}, baseline, allowed).passed
+    lowest = entry["score"] - allowed
+    assert scorer.compare(run | {"score": lowest}, baseline, allowed).passed
+    assert not scorer.compare(run | {"score": lowest - 0.1}, baseline, allowed).passed
 
 
 def test_the_eval_workflow_follows_the_conventions_of_the_others():

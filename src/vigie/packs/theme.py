@@ -100,8 +100,9 @@ MAX_TEMPLATE_EXPANDED = 300 * 1024 * 1024
 MAX_RELS_BYTES = 5 * 1024 * 1024
 RELATIONSHIPS = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
 # Relationships to what Office runs or loads: embedded objects and packages, ActiveX
-# controls, macros. The page leaves them out of a report (templatePptx); a pack may not
-# hold them.
+# controls, macros, attached templates, and documents Word imports into another (altChunk:
+# HTML, RTF or another document, which may load pictures from elsewhere). The page leaves
+# them out of a report (templatePptx); a pack may not hold them.
 ACTIVE_RELATIONSHIPS = frozenset(
     {
         "oleobject",
@@ -116,6 +117,7 @@ ACTIVE_RELATIONSHIPS = frozenset(
         "attachedtemplate",
         "keymapcustomizations",
         "wordvbadata",
+        "afchunk",
     }
 )
 ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
@@ -348,8 +350,10 @@ def check_office(data: bytes, name: str) -> None:
     Every part is checked, as :func:`check_template` checks what a template keeps: no
     relationship to a file or an address outside it, but a hyperlink to a web page or an
     address, which a reader follows by a click; no embedded object or package, ActiveX
-    control, attached template or macro; no link to another workbook, DDE link or data
-    connection; no macro-enabled type; no two parts whose names differ only by case.
+    control, attached template, imported document (altChunk) or macro; no link to another
+    workbook, DDE link or data connection; no macro-enabled type; no two parts whose names
+    differ only by case. The fields of a document are checked apart
+    (:func:`vigie.packs.downloads.check_fields`).
     """
     archive, parts = _package(data, name, "an Office file")
     with archive:
@@ -366,7 +370,8 @@ def check_office(data: bytes, name: str) -> None:
                 if short.lower() in ACTIVE_RELATIONSHIPS:
                     raise ThemeError(
                         f"{name}: {info.filename} uses {short}; a file of a pack may not hold "
-                        "embedded objects, ActiveX controls, attached templates or macros"
+                        "embedded objects or documents, ActiveX controls, attached templates or "
+                        "macros"
                     )
                 web = short.lower() == "hyperlink" and WEB_LINK.match(target.strip())
                 if external and not web:

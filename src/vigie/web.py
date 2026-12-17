@@ -119,10 +119,11 @@ def build(
     lang = pack.lang if pack is not None and pack.lang else "en"
     html = render_html(assessment, knowledge, lang=lang, pack=pack, mode="web")
     csp = content_security_policy(html)
-    output.mkdir(parents=True, exist_ok=True)
-    safeio.check_folder(output)  # no folder someone else could change or replace
-    # Each file is written as a new one renamed over the old (a link planted there is
-    # replaced, never followed), 0644: a web server reads them as a user of its own.
+    # The folders on the way are the user's; the site's own may be shared, as a web
+    # server's document root is, and a folder Vigie makes is 0755. Each file is written as
+    # a new one renamed over the old (a link planted there is replaced, never followed),
+    # 0644: a web server reads them as a user of its own, and they hold nothing private.
+    safeio.public_dir(output)
     index = output / "index.html"
     safeio.write_public(index, html)
     sent = headers(csp)

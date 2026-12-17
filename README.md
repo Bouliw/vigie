@@ -638,7 +638,10 @@ in the app included. Unlike reports, which only their owner can read, the files
 of the site are readable by everyone (0644): the web server reads them as a user
 of its own, and they are the page everyone is sent. Each one is written as a new
 file renamed over the old one, so a link planted in the folder is replaced, never
-followed.
+followed. For the same reason `-o` may name the server's document root itself, even
+one of the server's user that its group writes to (`www-data`, 2775); a folder Vigie
+makes for the site is 0755 whatever the umask, and never inside a folder other users
+can write to.
 
 ## Use it from an AI agent (MCP)
 

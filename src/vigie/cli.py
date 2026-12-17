@@ -929,8 +929,10 @@ def _analyze(args: argparse.Namespace) -> int:
         raise UsageError(f"--timeline-limit expects a positive number, got {args.timeline_limit}")
     if args.open and "html" not in formats:
         raise UsageError("--open opens the HTML report", "add html to --format, e.g. html,json")
-    # Only the page takes the pack, but a language it adds is one --lang may name.
-    pack = _pack(args.pack) if "html" in formats or args.lang else None
+    # Only the page takes the pack, but a language it adds is one --lang may name: the
+    # pack is loaded for another format only when --lang is not one of Vigie's.
+    other_lang = bool(args.lang) and normalize_lang(args.lang, []) is None
+    pack = _pack(args.pack) if "html" in formats or other_lang else None
     lang = _lang(args.lang, pack)
     ruleset = _load_ruleset(args.rules, console)
 

@@ -223,7 +223,7 @@ def private_dir(path: Path, *, tighten: bool = False) -> Path:
     raise UnsafeFolder(f"the folders on the way to {path} kept changing while Vigie made them")
 
 
-def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
+def check_folder(folder: Path, *, others_may_write: bool = False, shared: bool = False) -> None:
     """Refuse, with :class:`UnsafeFolder`, a folder someone else could change or replace.
 
     Every folder on the way to ``folder`` that exists is looked at, from ``/`` down, as
@@ -237,18 +237,46 @@ def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
     same way; a link of anyone else is refused (made in a shared folder, it would send
     Vigie's files elsewhere). Linux distributions give each user a group of their own,
     with a umask of 002: a folder writable by that group only is the user's alone
-    (:func:`_own_group`). Nothing is checked on Windows, where a folder inherits the
-    rights of the one it is in.
+    (:func:`_own_group`). With ``shared``, ``folder`` itself may belong to another user and
+    others may write to it, as the document root of a web server does (``www-data``,
+    2775): for files that hold nothing private, each written as a new file renamed into
+    place, so that a link planted there is replaced and never followed; the folders on the
+    way to it are checked all the same. Nothing is checked on Windows, where a folder
+    inherits the rights of the one it is in.
     """
     if os.name != "nt":
-        _walk(folder, others_may_write=others_may_write)
+        _walk(folder, others_may_write=others_may_write, shared=shared)
+
+
+def public_dir(path: Path) -> Path:
+    """``path``, made if missing with the folders it needs, for files everyone may read.
+
+    The folders Vigie makes get mode 0755, whatever the umask, so that a web server that
+    reads as a user of its own can open them; each is made in a folder checked as by
+    :func:`check_folder` (never in one others can write to), and ``path`` itself, when it
+    exists, may be shared (``shared``). On Windows, folders inherit their rights.
+    """
+    if os.name == "nt":
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    for _ in range(_MAX_TRIES):
+        real, missing = _walk(path, others_may_write=False, shared=True)
+        if not missing:
+            return path
+        new = real / missing[0]
+        try:
+            os.mkdir(new, 0o700)
+        except FileExistsError:  # made in between: by someone else, or by another thread
+            continue
+        _set_mode(new, 0o755)
+    raise UnsafeFolder(f"the folders on the way to {path} kept changing while Vigie made them")
 
 
 _MAX_LINKS = 40  # links followed on the way to a folder, as many as Linux follows
 _MAX_TRIES = 100  # folders private_dir makes, each after a fresh walk
 
 
-def _walk(path: Path, *, others_may_write: bool) -> tuple[Path, list[str]]:
+def _walk(path: Path, *, others_may_write: bool, shared: bool = False) -> tuple[Path, list[str]]:
     """Check the way to ``path`` one name at a time, as the system follows it.
 
     Returns the real path of the last folder that exists and the names still to make in
@@ -292,7 +320,7 @@ def _walk(path: Path, *, others_may_write: bool) -> tuple[Path, list[str]]:
         if any(rest not in ("", ".") for rest in names):
             _check_above(here, info, path)
         real = here
-    _check_own(real, os.lstat(real), others_may_write=others_may_write)
+    _check_own(real, os.lstat(real), others_may_write=others_may_write, shared=shared)
     return real, []
 
 
@@ -310,10 +338,14 @@ def _check_above(folder: Path, info: os.stat_result, path: Path) -> None:
         )
 
 
-def _check_own(folder: Path, info: os.stat_result, *, others_may_write: bool) -> None:
-    """Refuse a folder Vigie writes to that is not the user's alone."""
+def _check_own(
+    folder: Path, info: os.stat_result, *, others_may_write: bool, shared: bool = False
+) -> None:
+    """Refuse a folder Vigie writes to that is not the user's alone (unless ``shared``)."""
     if not stat.S_ISDIR(info.st_mode):
         raise UnsafeFolder(f"{folder} is not a folder")
+    if shared:
+        return
     if info.st_uid != os.geteuid():
         raise UnsafeFolder(
             f"{folder} belongs to another user, who could change what Vigie writes there"
@@ -378,6 +410,11 @@ def _own_group(info: os.stat_result) -> bool:
 
 def _make_private(folder: Path) -> None:
     """Mode 0700 for a folder of the user, set without following a link put in its place."""
+    _set_mode(folder, 0o700)
+
+
+def _set_mode(folder: Path, mode: int) -> None:
+    """``mode`` for a folder of the user, set without following a link put in its place."""
     if os.name == "nt":
         return
     handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -385,8 +422,8 @@ def _make_private(folder: Path) -> None:
         info = os.fstat(handle)
         if info.st_uid != os.geteuid():  # replaced in between by a folder of someone else
             raise UnsafeFolder(f"{folder} belongs to another user")
-        if stat.S_IMODE(info.st_mode) != 0o700:
-            os.fchmod(handle, 0o700)
+        if stat.S_IMODE(info.st_mode) != mode:
+            os.fchmod(handle, mode)
     finally:
         os.close(handle)
 

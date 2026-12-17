@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -41,6 +42,7 @@ from vigie.packs import (
     BUNDLED,
     MANIFEST,
     PackError,
+    downloads,
     find_pack,
     load_pack,
 )
@@ -561,6 +563,9 @@ def test_a_pack_library_is_read_as_links_reads_it(pack_dir):
         "downloads/con.md",
         "aux/guide.md",
         "downloads/COM1.txt",
+        "downloads/con .md",  # spaces before the extension: still the device
+        "downloads/COM1 .txt",
+        "downloads/nul  .csv",
         "downloads/guide.md.",
         "downloads/guide.md ",
         "downloads/a|b.md",
@@ -721,6 +726,181 @@ BAD_DOWNLOADS = {
 }
 
 
+WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _word(body: str, **parts: str | bytes) -> bytes:
+    """A Word document whose paragraph holds ``body``, with more parts where asked."""
+    xml = f'<w:document xmlns:w="{WORD}"><w:body><w:p>{body}</w:p></w:body></w:document>'
+    return _document({}, {"word/document.xml": xml, **parts})
+
+
+def _field(*instruction: str, p: str = "w") -> str:
+    """A complex field: its instruction in one instrText run per item, then its result."""
+    runs = "".join(
+        f'<{p}:r><{p}:instrText xml:space="preserve">{text}</{p}:instrText></{p}:r>'
+        for text in instruction
+    )
+    return (
+        f'<{p}:r><{p}:fldChar {p}:fldCharType="begin"/></{p}:r>{runs}'
+        f'<{p}:r><{p}:fldChar {p}:fldCharType="separate"/></{p}:r><{p}:r><{p}:t>x</{p}:t></{p}:r>'
+        f'<{p}:r><{p}:fldChar {p}:fldCharType="end"/></{p}:r>'
+    )
+
+
+def _simple(instruction: str) -> str:
+    return f'<w:fldSimple w:instr="{instruction}"><w:r><w:t>x</w:t></w:r></w:fldSimple>'
+
+
+def _settings(value: str) -> str:
+    return f'<w:settings xmlns:w="{WORD}"><w:updateFields w:val="{value}"/></w:settings>'
+
+
+GOOD_DOWNLOADS |= {
+    # Page numbers, a table of contents, links to a web page and inside the document, and
+    # the names of refused fields in its text: kept.
+    "fields.docx": _word(
+        _field(" PAGE ")
+        + _simple(r" TOC \o &quot;1-3&quot; ")
+        + _field(' HYPERLINK "https://example.com/" ')
+        + _field(r' HYPERLINK \l "_Toc1" ')
+        + "<w:r><w:t>DDE, DDEAUTO and INCLUDEPICTURE are field names.</w:t></w:r>",
+        **{"word/settings.xml": _settings("false")},
+    ),
+    # A name that goes on is another name: /JavaScriptX, /JS0.
+    "names.pdf": _pdf(CATALOG, b"<< /JavaScriptX 1 /JS0 2 /Launcher (x) >>"),
+}
+BAD_DOWNLOADS |= {
+    # INCLUDEPICTURE loads a picture from a share when the document opens: split over runs.
+    "picture-field.docx": (
+        _word(_field(" INCLUDE", r'PICTURE "\\\\attacker\\share\\x.png" \d ')),
+        "holds the field INCLUDEPICTURE",
+    ),
+    "text-field.docx": (
+        _word(_simple(r" INCLUDETEXT &quot;C:\\\\secret.docx&quot; ")),
+        "holds the field INCLUDETEXT",
+    ),
+    # DDEAUTO runs a program: in a footer, with another prefix for Word's namespace.
+    "footer.docx": (
+        _word(
+            "",
+            **{
+                "word/footer1.xml": f'<x:ftr xmlns:x="{WORD}"><x:p>'
+                + _field(r'ddeauto c:\\windows\\system32\\cmd.exe "/k calc"', p="x")
+                + "</x:p></x:ftr>"
+            },
+        ),
+        "holds the field DDEAUTO",
+    ),
+    # The main document where Word finds it, not under word/, and in UTF-16.
+    "elsewhere.docx": (
+        _document(
+            {},
+            {
+                "doc/main.xml": (
+                    '<?xml version="1.0" encoding="UTF-16"?>'
+                    f'<w:document xmlns:w="{WORD}"><w:body><w:p>{_field(" DDE cmd x ")}'
+                    "</w:p></w:body></w:document>"
+                ).encode("utf-16")
+            },
+        ),
+        "holds the field DDE,",
+    ),
+    # { { QUOTE 68 68 69 } ... } writes DDE: a field whose type another field writes.
+    "quoted.docx": (
+        _word(
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            + _field(" QUOTE 68 68 69 ")
+            + r'<w:r><w:instrText> "C:\\Windows\\System32\\cmd.exe" </w:instrText></w:r>'
+            + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        ),
+        "whose type another field writes",
+    ),
+    "unc-link.docx": (
+        _word(_field(r' HYPERLINK "\\\\attacker\\share\\x.docx" ')),
+        "a hyperlink field to",
+    ),
+    "updates.docx": (_word("", **{"word/settings.xml": _settings("true")}), "updateFields"),
+    "chunk.docx": (
+        _document(
+            {"word/_rels/document.xml.rels": _rels((REL + "aFChunk", "chunk.htm", ""))},
+            {"word/chunk.htm": "<img src=file://attacker/x.png>"},
+        ),
+        "uses aFChunk",
+    ),
+    "hex-case.pdf": (_pdf(b"<< /Names << /#4a#61vaScript 2 0 R >> >>"), "/JavaScript"),
+    # Vigie does not read past a comment after /JS or /AA.
+    "commented.pdf": (_pdf(CATALOG, b"<< /S /Foo /JS %c\n(app.alert(1)) >>"), "/JS"),
+}
+
+
+def _pack_with(pack_dir: Path, files: dict[str, bytes], listed: list[str]) -> None:
+    for name, content in files.items():
+        (pack_dir / "downloads" / name).write_bytes(content)
+    data = manifest(pack_dir)
+    data["downloads"] = [{"title": "File", "file": f"downloads/{name}"} for name in listed]
+    write_manifest(pack_dir, data)
+
+
+def test_a_download_listed_again_is_checked_once(pack_dir, monkeypatch):
+    """However many times a file is listed, under any name, its bytes are checked once."""
+    calls = []
+    original = downloads.check_pdf
+    monkeypatch.setattr(
+        downloads, "check_pdf", lambda *args: calls.append(args[1]) or original(*args)
+    )
+    pdf = GOOD_DOWNLOADS["packed.pdf"]
+    _pack_with(pack_dir, {"a.pdf": pdf, "b.pdf": pdf}, ["a.pdf"] * 5 + ["b.pdf"] * 5)
+    assert len(load_pack(pack_dir).downloads) == 10
+    assert calls == ["downloads/a.pdf"]
+
+
+def test_the_pdfs_of_a_pack_share_one_budget(pack_dir, monkeypatch):
+    """The object streams of all the PDFs of a pack expand to MAX_PDF_INFLATED at most."""
+    monkeypatch.setattr(downloads, "MAX_PDF_INFLATED", 1024 * 1024)
+    one = _pdf(CATALOG, _object_stream(b"<< /Fill (" + b"a" * 600_000 + b") >>"))
+    two = _pdf(CATALOG, _object_stream(b"<< /Fill (" + b"b" * 600_000 + b") >>"))
+    _pack_with(pack_dir, {"one.pdf": one, "two.pdf": two}, ["one.pdf"])
+    assert load_pack(pack_dir).downloads
+    _pack_with(pack_dir, {}, ["one.pdf", "two.pdf"])
+    with pytest.raises(PackError, match="the object streams of the PDFs of the pack expand"):
+        load_pack(pack_dir)
+
+
+def test_the_documents_of_a_pack_share_one_budget_of_xml(pack_dir, monkeypatch):
+    """The XML parts of all the documents of a pack are read up to MAX_DOCUMENT_XML."""
+    monkeypatch.setattr(downloads, "MAX_DOCUMENT_XML", 1024 * 1024)
+    text = "<w:r><w:t>" + "a" * 600_000 + "</w:t></w:r>"
+    _pack_with(pack_dir, {"one.docx": _word(text), "two.docx": _word(text + " ")}, ["one.docx"])
+    assert load_pack(pack_dir).downloads
+    _pack_with(pack_dir, {}, ["one.docx", "two.docx"])
+    with pytest.raises(PackError, match="the XML of the documents of the pack expands"):
+        load_pack(pack_dir)
+
+
+def test_reading_a_pdf_takes_time_in_proportion_to_its_size():
+    """A slash, a name begun or /ObjStm repeated millions of times is read in one pass:
+    the regular expression engine looks for the names, no search starts again behind."""
+    import time
+
+    hostile = {
+        "slashes": _pdf(CATALOG, _object_stream(b"/" * (24 << 20))),
+        "begun": _pdf(CATALOG, _object_stream(b"/J#4" * (2 << 20))),
+        "streams": b"%PDF-1.7\n"
+        + b"/ObjStm " * (1 << 18)
+        + b"stream\n"
+        + zlib.compress(b"1 0 ")
+        + b"\nendstream",
+        # Object streams that inflate, with no endstream after them.
+        "ends": b"%PDF-1.7\n" + (b"/ObjStm stream\n" + zlib.compress(b"1 0 ") + b" " * 1000) * 9000,
+    }
+    for name, data in hostile.items():
+        started = time.perf_counter()
+        with contextlib.suppress(downloads.DownloadError):
+            downloads.check_pdf(data, name)
+        assert time.perf_counter() - started < 5, name
+
+
 @pytest.mark.parametrize("name", sorted(GOOD_DOWNLOADS))
 def test_a_download_that_only_shows_itself_is_kept(pack_dir, name):
     (pack_dir / "downloads" / name).write_bytes(GOOD_DOWNLOADS[name])
@@ -845,6 +1025,24 @@ def test_analyze_takes_a_language_the_pack_adds_for_any_format(pack_dir, tmp_pat
     assert run(*common, "--pack", str(pack_dir), "--lang", "de", "--format", "md") == 0
     assert (output / "report.md").is_file()
     assert run(*common, "--lang", "de", "--format", "md") == 2  # without the pack, no German
+
+
+def test_analyze_loads_a_pack_for_its_language_only_when_vigie_lacks_it(tmp_path, monkeypatch):
+    """--lang fr is Vigie's own: a broken VIGIE_PACK does not stop a JSON report, and still
+    stops a page, which takes the pack, and a language only a pack could add."""
+    from vigie.demo import DEMO_LOGS, DEMO_YEAR
+
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / MANIFEST).write_text("{", encoding="utf-8")
+    monkeypatch.setenv("VIGIE_PACK", str(broken))
+    output = tmp_path / "report"
+    common = ["analyze", str(DEMO_LOGS), "--year", str(DEMO_YEAR), "--plain", "-o", str(output)]
+    assert run(*common, "--lang", "fr", "--format", "json") == 0
+    assert run(*common, "--lang", "FR", "--format", "md") == 0
+    assert (output / "report.json").is_file() and (output / "report.md").is_file()
+    assert run(*common, "--lang", "fr", "--format", "html") == 2
+    assert run(*common, "--lang", "de", "--format", "json") == 2
 
 
 def test_no_references_keeps_them_out_of_the_page_too(pack_dir, tmp_path):
@@ -1341,6 +1539,41 @@ def test_the_web_build_replaces_its_files_and_lets_the_server_read_them(tmp_path
 
 def _page_data(html: str) -> dict:
     return json.loads(html.split('id="vigie-data">')[1].split("</script>")[0])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="owners and modes of POSIX")
+def test_the_web_build_writes_into_a_server_s_shared_document_root(tmp_path, monkeypatch):
+    """The site may go to a document root of the server's user that others write to (2775
+    www-data): its files are public and replace what is there, never following a link."""
+    root = tmp_path / "html"
+    root.mkdir()
+    root.chmod(0o777)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):  # the folder belongs to another user
+        info = real(path, *args, **kwargs)
+        if Path(path) == root:
+            fields = list(info)
+            fields[stat.ST_UID] = os.geteuid() + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert build(root).index.read_text(encoding="utf-8").startswith("<!doctype html>")
+    with pytest.raises(safeio.UnsafeFolder, match="belongs to another user"):
+        build(root / "vigie")  # Vigie makes no folder in a folder others can write to
+
+
+@pytest.mark.skipif(os.name == "nt", reason="modes of POSIX")
+def test_the_folders_the_web_build_makes_are_open_to_the_server(tmp_path):
+    """A folder made for the site is 0755 whatever the umask: nginx can read the 0644 files."""
+    previous = os.umask(0o077)
+    try:
+        build(tmp_path / "www" / "site")
+    finally:
+        os.umask(previous)
+    for folder in (tmp_path / "www", tmp_path / "www" / "site"):
+        assert stat.S_IMODE(folder.lstat().st_mode) == 0o755, folder
 
 
 def test_the_web_build_maps_a_pack_questionnaire_as_assess_does(tmp_path):

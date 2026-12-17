@@ -95,7 +95,7 @@ from vigie.assess.links import (
     records_from_workbook,
 )
 from vigie.assess.questionnaire import ZIP_ERRORS
-from vigie.packs.downloads import DownloadError, check_download
+from vigie.packs.downloads import Checker, DownloadError
 from vigie.packs.theme import (
     ThemeError,
     check_theme,
@@ -379,11 +379,11 @@ def _megabytes(limit: int) -> int:
 
 # What Windows reads in a path as something else than a name of the folder: a drive or a
 # stream (":"), the characters it reserves, and the names of its devices, with or without an
-# extension (``NUL``, ``con.csv``, ``COM1``); a name that ends with a dot or a space, which it
-# drops, names another file.
+# extension, and with spaces before it (``NUL``, ``con.csv``, ``COM1 .txt``); a name that
+# ends with a dot or a space, which it drops, names another file.
 _RESERVED_CHARACTERS = re.compile(r'[\x00-\x1f<>"|?*]')
 _DEVICE = re.compile(
-    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])(?:\..*)?", re.I
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])\s*(?:\..*)?", re.I
 )
 
 
@@ -871,6 +871,7 @@ class _Reader:
 
     def _downloads(self, value: object) -> tuple[Download, ...]:
         found: list[Download] = []
+        checker = Checker()  # each file once, and one budget for the pack
         for index, item in enumerate(self._list(value, "downloads")):
             where = f"downloads[{index}]"
             if not isinstance(item, dict):
@@ -881,7 +882,7 @@ class _Reader:
                 raise PackError(f"{name}: a download is one of {', '.join(sorted(DOWNLOAD_TYPES))}")
             data = self.files.read(name, MAX_DOWNLOAD_BYTES)
             try:
-                check_download(name, data)
+                checker.check(name, data)
             except DownloadError as exc:
                 raise PackError(str(exc)) from exc
             found.append(
