@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import stat
+import sys
 import threading
 import time
 from pathlib import Path
@@ -290,9 +291,13 @@ def page_uri(data, app):
     return (data / f"open-{app.port}.html").resolve().as_uri()
 
 
-def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(monkeypatch, tmp_path):
-    """The code never shows in the arguments of a process: on Linux, every user can read
-    those of the browser and of xdg-open in /proc/<pid>/cmdline."""
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(
+    monkeypatch, tmp_path, platform
+):
+    """On macOS and Windows, the code never shows in the arguments of a process, which other
+    users may be able to read: the browser is opened on a private page that sends it on."""
+    monkeypatch.setattr(ui.sys, "platform", platform)
     data = tmp_path / "data"
     monkeypatch.setenv("VIGIE_DATA_DIR", str(data))
     said, opened, apps, pages, read = [], [], [], [], threading.Event()
@@ -328,6 +333,32 @@ def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(monkeypatch
     assert not page.exists()  # removed when the app stopped
 
 
+def test_serve_opens_the_browser_on_the_code_itself_on_linux(monkeypatch, tmp_path):
+    """A browser installed as a snap cannot read Vigie's data folder, which is hidden: on
+    Linux the browser is opened on the address, whose code is no use to another user (the
+    app answers only the programs of its own user)."""
+    monkeypatch.setattr(ui.sys, "platform", "linux")
+    data = tmp_path / "data"
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(data))
+    said, opened, called = [], [], threading.Event()
+    monkeypatch.setattr(ui.time, "sleep", lambda _seconds: called.wait(5))
+
+    def browser(address):
+        opened.append(address)
+        called.set()
+
+    class Recorded(ui.App):
+        def __init__(self, **kwargs):
+            super().__init__(opener=browser, **kwargs)
+
+    monkeypatch.setattr(ui, "App", Recorded)
+    ui.serve(port=0, say=said.append, idle_timeout=0)
+    assert called.is_set()
+    url = said[0].removeprefix("Vigie is running at ")
+    assert opened == [url] and "/?code=" in url
+    assert not list(data.glob("open-*"))
+
+
 def test_the_page_the_browser_opens_on_is_removed_once_the_code_is_used(app, tmp_path, monkeypatch):
     monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
     code = app.new_code()
@@ -348,6 +379,187 @@ def test_a_code_with_any_characters_is_refused_cleanly(app):
         assert response.status == 403
         assert "already used or has expired" in json.loads(page)["error"]
     assert app.redeem(code)
+
+
+# On Linux every user of the machine can connect to 127.0.0.1, and read the address with its
+# code in the arguments of the browser: the app answers only the programs of its own user.
+# socket_owner is replaced to play the other user; the real one runs in every other test.
+needs_uids = pytest.mark.skipif(sys.platform == "win32", reason="no os.geteuid on Windows")
+
+
+def other_user(monkeypatch, owner):
+    """Play the check of Linux, with ``owner`` (a uid, None, or an exception) as the owner
+    of every connection; returns the addresses looked up, one pair per connection."""
+    looked_up = []
+
+    def socket_owner(local, remote):
+        looked_up.append((local, remote))
+        if isinstance(owner, Exception):
+            raise owner
+        return owner
+
+    monkeypatch.setattr(ui.sys, "platform", "linux")
+    monkeypatch.setattr(ui, "socket_owner", socket_owner)
+    return looked_up
+
+
+@needs_uids
+def test_a_program_of_another_user_gets_nothing_not_even_the_code(app, monkeypatch):
+    said = []
+    app.say = said.append
+    other_user(monkeypatch, os.geteuid() + 1)
+    code = app.new_code()
+    for method, path, token, cookie in (
+        ("GET", f"/?code={code}", None, None),
+        ("GET", "/api/state", TOKEN, None),
+        ("POST", "/api/analyses", TOKEN, None),
+        ("GET", "/", None, SESSION),
+        ("OPTIONS", "/", None, None),
+    ):
+        response, body = request(app, method, path, token=token, cookie=cookie)
+        assert response.status == 403, (method, path)
+        assert response.getheader("Set-Cookie") is None and TOKEN.encode() not in body
+        assert json.loads(body)["code"] == "app.err.other_user"
+    assert not app.analyses
+    # One line in the log, however many connections were refused; the code is still good.
+    assert said == [
+        f"Vigie refused a connection from a program of another user (uid {os.geteuid() + 1}): "
+        "it answers only the programs of the user who started it."
+    ]
+    other_user(monkeypatch, os.geteuid())
+    response, page = request(app, "GET", f"/?code={code}", token=None)
+    assert response.status == 200 and TOKEN.encode() in page
+
+
+@needs_uids
+@pytest.mark.parametrize(
+    ("owner", "logged"),
+    [
+        (None, "does not list its socket"),
+        (PermissionError(13, "Permission denied"), "could not read /proc/net/tcp"),
+        (FileNotFoundError(2, "No such file or directory"), "could not read /proc/net/tcp"),
+    ],
+)
+def test_a_connection_whose_owner_cannot_be_checked_is_refused(app, monkeypatch, owner, logged):
+    said = []
+    app.say = said.append
+    other_user(monkeypatch, owner)
+    for _ in range(3):
+        response, body = request(app, "GET", "/api/state")
+        assert response.status == 403 and json.loads(body)["code"] == "app.err.unknown_user"
+    (line,) = said
+    assert line.startswith("Vigie refused a connection") and logged in line
+
+
+@needs_uids
+def test_a_connection_is_checked_once_with_the_address_of_its_socket(app, monkeypatch):
+    looked_up = other_user(monkeypatch, os.geteuid())
+    # The app speaks HTTP/1.0, one request per connection. A connection kept alive is still
+    # looked up once: its owner cannot change.
+    monkeypatch.setattr(ui.Handler, "protocol_version", "HTTP/1.1")
+    connection = http.client.HTTPConnection("127.0.0.1", app.port, timeout=30)
+    connection.connect()
+    client = connection.sock.getsockname()[:2]
+    headers = {"Host": f"127.0.0.1:{app.port}", "X-Vigie-Token": TOKEN}
+    for _ in range(3):
+        connection.request("GET", "/api/state", headers=headers)
+        response = connection.getresponse()
+        response.read()
+        assert response.status == 200
+        assert connection.sock is not None  # the same connection
+    connection.close()
+    # The client's socket: bound to its own address, connected to the app's.
+    assert looked_up == [(client, ("127.0.0.1", app.port))]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/net/tcp")
+def test_socket_owner_finds_the_user_of_a_connection_and_no_one_for_a_closed_one():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = listener.getsockname()
+        client = socket.create_connection(server)
+        accepted, _ = listener.accept()
+        with accepted, client:
+            local = client.getsockname()
+            assert ui.socket_owner(local, server) == os.geteuid()
+            client.close()  # waiting for its last packets, it belongs to nobody
+            assert ui.socket_owner(local, server) is None
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not Path("/proc/net/tcp6").exists(), reason="needs IPv6"
+)
+def test_socket_owner_finds_an_ipv6_socket_that_reaches_the_app_over_ipv4():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = listener.getsockname()
+        with socket.socket(socket.AF_INET6) as client:
+            try:
+                client.connect(("::ffff:127.0.0.1", server[1]))
+            except OSError:
+                pytest.skip("no IPv4-mapped addresses here")
+            accepted, peer = listener.accept()
+            with accepted:
+                assert ui.socket_owner(peer, server) == os.geteuid()
+
+
+# The tables of a little-endian machine where the app listens on 127.0.0.1:47731 (BA73), as
+# uid 1000. Port 51234 (C822): a program of uid 1001, with the app's end of that connection
+# just below it; 51232 (C820): a closed connection; 51236 (C824): an IPv6 socket of uid 1002.
+PROC_NET_TCP = """\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:BA73 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41871 1 0000000000000000 100 0 0 10 0
+   1: 0100007F:C820 0100007F:BA73 06 00000000:00000000 03:00001224 00000000     0        0 0 3 0000000000000000
+   2: 0100007F:C822 0100007F:BA73 01 00000000:00000000 00:00000000 00000000  1001        0 52113 1 0000000000000000 20 4 30 10 -1
+   3: 0100007F:BA73 0100007F:C822 01 00000000:00000000 00:00000000 00000000  1000        0 52114 1 0000000000000000 20 4 31 10 -1
+   4: 3500007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   101        0 18213 1 0000000000000000 100 0 0 10 5
+"""  # noqa: E501
+PROC_NET_TCP6 = """\
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:0277 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 18304 1 0000000000000000 100 0 0 10 0
+   1: 0000000000000000FFFF00000100007F:C824 0000000000000000FFFF00000100007F:BA73 01 00000000:00000000 00:00000000 00000000  1002        0 52230 1 0000000000000000 20 4 30 10 -1
+"""  # noqa: E501
+
+
+def test_proc_net_tcp_is_read_as_the_kernel_writes_it():
+    # Each 32-bit word of the address, in network order, printed as a number of the
+    # machine's byte order; the port as a plain number.
+    assert ui.proc_address("127.0.0.1", 47731, byteorder="little") == "0100007F:BA73"
+    assert ui.proc_address("127.0.0.1", 47731, byteorder="big") == "7F000001:BA73"
+    assert ui.proc_address("10.1.2.3", 80, byteorder="little") == "0302010A:0050"
+    mapped = ui.proc_address("127.0.0.1", 51236, six=True, byteorder="little")
+    assert mapped == "0000000000000000FFFF00000100007F:C824"
+    big = ui.proc_address("127.0.0.1", 51236, six=True, byteorder="big")
+    assert big == "00000000000000000000FFFF7F000001:C824"
+
+    lines = PROC_NET_TCP.splitlines()
+    app_end = ui.proc_address("127.0.0.1", 47731, byteorder="little")
+    for port, owner in ((51234, 1001), (51232, None), (51236, None), (51299, None)):
+        client = ui.proc_address("127.0.0.1", port, byteorder="little")
+        assert ui.owner_in(lines, client, app_end) == owner, port
+    # The app's own end of the connection, the other way round, is its own.
+    client = ui.proc_address("127.0.0.1", 51234, byteorder="little")
+    assert ui.owner_in(lines, app_end, client) == 1000
+    assert ui.owner_in(["garbage", "", "  sl local"], client, app_end) is None
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="tables of a little-endian machine")
+def test_socket_owner_reads_tcp_then_tcp6(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "PROC_NET", tmp_path)
+    (tmp_path / "tcp").write_text(PROC_NET_TCP, encoding="ascii")
+    app = ("127.0.0.1", 47731)
+    assert ui.socket_owner(("127.0.0.1", 51234), app) == 1001
+    assert ui.socket_owner(("127.0.0.1", 51236), app) is None  # no tcp6: no IPv6 sockets
+    (tmp_path / "tcp6").write_text(PROC_NET_TCP6, encoding="ascii")
+    assert ui.socket_owner(("127.0.0.1", 51236), app) == 1002
+    assert ui.socket_owner(("127.0.0.1", 51232), app) is None
+    with pytest.raises(ValueError):
+        ui.socket_owner(("::1", 51236), app)
+    (tmp_path / "tcp").unlink()
+    with pytest.raises(OSError):
+        ui.socket_owner(("127.0.0.1", 51234), app)
 
 
 def test_pages_showing_log_content_are_sandboxed(app):
@@ -757,7 +969,7 @@ def test_serve_does_not_wait_for_the_browser(monkeypatch, tmp_path):
         run.join(5)
         assert not run.is_alive()  # the app served and stopped while the browser was starting
         assert called.wait(5)
-        assert opened[0].startswith("file:")
+        assert opened[0].startswith("http:" if sys.platform == "linux" else "file:")
     finally:
         release.set()
 

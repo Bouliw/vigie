@@ -7,10 +7,14 @@ reads logs, it is strict about who talks to it:
 * the address of the app carries a bootstrap code, good once and for a minute
   or two: the first page exchanges it for a session cookie (HttpOnly,
   SameSite=Strict, named after the port) and gives the page the app's token.
-  The browser is opened on a page of Vigie's private data folder that sends it
-  on to that address, so the code never shows in the arguments of a process;
-  the address, printed in the terminal or the log and kept in the history, is
-  useless once opened. The API needs the token, in an ``X-Vigie-Token`` header
+  The address, printed in the terminal or the log and kept in the history, is
+  useless once opened. On Linux, where every user can read the arguments of
+  every process, the server answers only the programs of the user who started
+  it (the owner of the client's socket, in ``/proc/net/tcp``), so the code in
+  the arguments of the browser is no use to anyone else; on macOS and Windows
+  the browser is opened on a page of Vigie's private data folder that sends it
+  on to that address, so the code never shows in the arguments of a process.
+  The API needs the token, in an ``X-Vigie-Token`` header
   that a page of another site cannot set; the cookie, which browsers also send
   to every other server on 127.0.0.1, only opens the pages and their event
   streams;
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -46,7 +51,7 @@ import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -90,8 +95,8 @@ MAX_DRAIN = 16 * 1024 * 1024  # a refused body up to this size is read away so t
 IDLE_TIMEOUT = 300.0  # seconds without any request before the server stops
 RECENT_LIMIT = 20
 CODE_LIFETIME = 120.0  # seconds a bootstrap code can wait to be opened
-# The page the browser is opened on (App.launch_page): it sends the browser on to the app's
-# address, with its code, and needs neither the network nor a script.
+# The page the browser is opened on, on macOS and Windows (App.launch_page): it sends the
+# browser on to the app's address, with its code, and needs neither the network nor a script.
 LAUNCH_PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta http-equiv="refresh" content="0;url={url}"><title>Vigie</title></head>
@@ -614,6 +619,7 @@ class App:
         reveal: Callable[[Path], Any] | None = None,
         updates: UpdateCheck | None = None,
         pack: Pack | None = None,
+        say: Callable[[str], None] | None = None,
     ) -> None:
         self.token = token or secrets.token_urlsafe(32)  # the API's, in X-Vigie-Token
         self.session = session or secrets.token_urlsafe(32)  # the cookie's: pages only
@@ -634,6 +640,9 @@ class App:
         self.opener = opener
         self.reveal = reveal or reveal_in_file_manager
         self.updates = updates or UpdateCheck()
+        self.say = say or _say  # the terminal, or app.log for the programs without one
+        self._warned: set[str] = set()
+        self._warned_lock = threading.Lock()
         self.port = 0
         self._ruleset: RuleSet | None = None
         self._lock = threading.Lock()
@@ -650,6 +659,15 @@ class App:
 
     def touch(self) -> None:
         self.last_seen = time.monotonic()
+
+    def warn_once(self, kind: str, text: str) -> None:
+        """Print ``text`` the first time a problem of this ``kind`` comes up: a program that
+        keeps connecting must not fill the log."""
+        with self._warned_lock:
+            if kind in self._warned:
+                return
+            self._warned.add(kind)
+        self.say(text)
 
     @property
     def cookie(self) -> str:
@@ -675,12 +693,15 @@ class App:
         return end > time.monotonic()
 
     def launch_page(self, url: str) -> Path:
-        """A page that sends the browser on to ``url``, to open the browser on.
+        """A page that sends the browser on to ``url``, to open the browser on (macOS and
+        Windows).
 
         Opening the browser on ``url`` itself would put its code in the arguments of the
-        browser and of the programs that start it, which every user of a Linux machine can
-        read in ``/proc/<pid>/cmdline``. The page is readable by the user only, in Vigie's
-        private data folder, and is removed once a code is used and when the app stops.
+        browser and of the programs that start it, which other users of the machine may be
+        able to read. The page is readable by the user only, in Vigie's private data folder,
+        and is removed once a code is used and when the app stops. Not on Linux, where a
+        browser installed as a snap cannot read hidden folders such as ``~/.local/share``:
+        there the app answers only the user's programs (:meth:`Handler._peer_refusal`).
         """
         page = private_dir(data_dir(), tighten=True) / f"open-{self.port}.html"
         address = f"http://127.0.0.1:{self.port}/"
@@ -838,6 +859,68 @@ def followable(path: Path) -> list[Path]:
     return found
 
 
+# --- Who is at the other end of a connection (Linux) ----------------------------------
+
+PROC_NET = Path("/proc/net")
+
+
+def proc_address(host: str, port: int, *, six: bool = False, byteorder: str = sys.byteorder) -> str:
+    """``host:port`` (IPv4) as ``/proc/net/tcp`` writes it, or ``/proc/net/tcp6`` with ``six``.
+
+    The kernel keeps an address in network order and prints each of its 32-bit words as a
+    number of the machine's byte order: 127.0.0.1 is ``0100007F`` on x86 and ARM, and
+    ``7F000001`` on a big-endian machine. The port is a plain number. An IPv6 socket that
+    reaches an IPv4 address holds it as ``::ffff:a.b.c.d``.
+    """
+    packed = ipaddress.IPv4Address(host).packed
+    if six:
+        packed = bytes(10) + b"\xff\xff" + packed
+    words = (int.from_bytes(packed[i : i + 4], byteorder) for i in range(0, len(packed), 4))
+    return "".join(f"{word:08X}" for word in words) + f":{port:04X}"
+
+
+def owner_in(lines: Iterable[str], local: str, remote: str) -> int | None:
+    """The uid of the socket of a ``/proc/net/tcp`` table bound to ``local`` and connected
+    to ``remote`` (both as :func:`proc_address` writes them), or None.
+
+    The columns are ``sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout
+    inode``. A socket its program has closed, waiting for its last packets, has no inode
+    (and shows uid 0): it belongs to nobody, and is passed over.
+    """
+    for line in lines:
+        fields = line.split()
+        if (
+            len(fields) > 9
+            and fields[1].upper() == local
+            and fields[2].upper() == remote
+            and fields[9] != "0"
+        ):
+            return int(fields[7])
+    return None
+
+
+def socket_owner(local: tuple[str, int], remote: tuple[str, int]) -> int | None:
+    """The uid of the user whose program holds the TCP socket of this machine bound to
+    ``local`` and connected to ``remote``, or None when ``/proc/net/tcp`` and ``tcp6`` list
+    no such socket. Read afresh at each call, and only as far as that socket.
+
+    Raises OSError when ``/proc/net/tcp`` cannot be read (``tcp6`` is missing on a kernel
+    without IPv6), and ValueError on an address that is not IPv4.
+    """
+    for name, six in (("tcp", False), ("tcp6", True)):
+        want = (proc_address(*local, six=six), proc_address(*remote, six=six))
+        try:
+            with open(PROC_NET / name, encoding="ascii", errors="replace") as lines:
+                owner = owner_in(lines, *want)
+        except FileNotFoundError:
+            if not six:
+                raise
+            continue
+        if owner is not None:
+            return owner
+    return None
+
+
 # --- HTTP ---------------------------------------------------------------------------
 
 
@@ -845,6 +928,11 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "Vigie"
     sys_version = ""
     app: App  # set on the subclass made by make_server
+    # Whether the program at the other end may talk to the app (None) or not (the answer it
+    # gets): looked up at the first request of the connection, as one handler serves one
+    # connection, which keeps its owner.
+    peer_checked = False
+    peer_refusal: HTTPError | None = None
 
     # Routing ------------------------------------------------------------------------
 
@@ -973,6 +1061,72 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(HTTPStatus.NOT_FOUND, "not found")
 
     # Security -------------------------------------------------------------------------
+
+    def parse_request(self) -> bool:
+        """Read a request, then refuse it, before any routing and whatever its method, when
+        the program that opened the connection is not the user's (:meth:`_peer_refusal`)."""
+        if not super().parse_request():
+            return False
+        if not self.peer_checked:
+            self.peer_refusal = self._peer_refusal()
+            self.peer_checked = True
+        if self.peer_refusal is None:
+            return True
+        self.close_connection = True
+        with contextlib.suppress(OSError):
+            self._send_json(self.peer_refusal.payload(), self.peer_refusal.status)
+        return False
+
+    def _peer_refusal(self) -> HTTPError | None:
+        """On Linux, the answer for a program at the other end that does not run as the
+        user of the app; None for one that does.
+
+        Every user of the machine can connect to 127.0.0.1, and read the arguments of every
+        process (``/proc/<pid>/cmdline``), those of the browser opened on the address with
+        its code included. The owner of the client's socket, which the kernel lists in
+        ``/proc/net/tcp``, must be the user the app runs as: the code, the cookie and the
+        token are then no use to another user. When that cannot be checked, the connection
+        is refused. Elsewhere, None: the browser is opened on a private page instead
+        (:meth:`App.launch_page`).
+        """
+        if sys.platform != "linux":
+            return None
+        unknown = HTTPError(
+            HTTPStatus.FORBIDDEN,
+            "Vigie answers only the programs of the user who started it, and could not check "
+            "which user this request comes from",
+            "app.err.unknown_user",
+        )
+        try:
+            # The client's socket is bound to its address and connected to ours.
+            owner = socket_owner(self.client_address[:2], self.connection.getsockname()[:2])
+        except (OSError, ValueError) as exc:
+            self.app.warn_once(
+                "unreadable",
+                f"Vigie refused a connection: it could not read {PROC_NET / 'tcp'} to check "
+                f"which user opened it ({exc}).",
+            )
+            return unknown
+        if owner is None:
+            self.app.warn_once(
+                "not listed",
+                f"Vigie refused a connection: {PROC_NET / 'tcp'} does not list its socket, so "
+                "it could not check which user opened it.",
+            )
+            return unknown
+        if owner != os.geteuid():
+            self.app.warn_once(
+                f"uid {owner}",
+                f"Vigie refused a connection from a program of another user (uid {owner}): "
+                "it answers only the programs of the user who started it.",
+            )
+            return HTTPError(
+                HTTPStatus.FORBIDDEN,
+                "Vigie answers only the programs of the user who started it, and this request "
+                "comes from a program of another user",
+                "app.err.other_user",
+            )
+        return None
 
     def _check_host(self) -> None:
         host = (self.headers.get("Host") or "").lower()
@@ -1456,7 +1610,7 @@ def serve(
 ) -> int:
     """Run the app until Ctrl-C or until no page has checked in for ``idle_timeout`` seconds."""
     say = say or _say
-    app = App(idle_timeout=idle_timeout, pack=pack)
+    app = App(idle_timeout=idle_timeout, pack=pack, say=say)
     server = bind(app, port)
     # A bootstrap code, not the token: this address is printed (in the terminal, or in
     # app.log and install.log) and kept in the history, and is useless once opened.
@@ -1473,16 +1627,21 @@ def serve(
     say(f"Vigie is running at {url}")
     say("Keep this window open while you use it; stop it with Ctrl-C.")
     if open_browser:
-        # On a page that sends the browser on to the address: never the code itself in
-        # the arguments of the browser (App.launch_page). From a thread: a browser slow
-        # to start (a cold Safari takes seconds) must not keep the app from answering.
-        try:
-            # Its real path: Python installed as a Store app writes AppData files elsewhere.
-            launch = app.launch_page(url).resolve().as_uri()
-        except OSError as exc:
-            say(f"The browser was not opened ({exc}): open the address above.")
-        else:
-            threading.Thread(target=app.opener, args=(launch,), daemon=True).start()
+        address: str | None = url
+        if sys.platform != "linux":
+            # On a page that sends the browser on to the address: never the code itself in
+            # the arguments of the browser (App.launch_page). On Linux, the code there is
+            # no use to another user: the app answers only the user's programs.
+            try:
+                # Its real path: Python installed as a Store app writes AppData files elsewhere.
+                address = app.launch_page(url).resolve().as_uri()
+            except OSError as exc:
+                address = None
+                say(f"The browser was not opened ({exc}): open the address above.")
+        if address is not None:
+            # From a thread: a browser slow to start (a cold Safari takes seconds) must not
+            # keep the app from answering.
+            threading.Thread(target=app.opener, args=(address,), daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

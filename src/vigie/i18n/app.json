@@ -132,6 +132,8 @@
     "err.old_report": "This report was made before Vigie 0.6: analyze the logs again to assess it.",
     "err.too_many": "Too many files at once: pick a folder with fewer files.",
     "err.network": "Vigie does not answer. Open the app again, then reload this page.",
+    "err.other_user": "Vigie answers only the programs of the user who started it, and this request comes from a program of another user.",
+    "err.unknown_user": "Vigie answers only the programs of the user who started it, and could not check which user this request comes from.",
     "toast.removed": "Removed from recent analyses"
   },
   "fr": {
@@ -267,6 +269,8 @@
     "err.old_report": "Ce rapport date d'avant Vigie 0.6 : analysez de nouveau les journaux pour l'évaluer.",
     "err.too_many": "Trop de fichiers à la fois : choisissez un dossier qui en contient moins.",
     "err.network": "Vigie ne répond pas. Rouvrez l'application, puis rechargez cette page.",
+    "err.other_user": "Vigie ne répond qu'aux programmes de l'utilisateur qui a ouvert l'application, et cette requête vient d'un programme d'un autre utilisateur.",
+    "err.unknown_user": "Vigie ne répond qu'aux programmes de l'utilisateur qui a ouvert l'application, et n'a pas pu vérifier de quel utilisateur vient cette requête.",
     "toast.removed": "Retiré des analyses récentes"
   }
 }

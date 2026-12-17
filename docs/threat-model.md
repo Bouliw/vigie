@@ -24,7 +24,7 @@ counter-measure. File references are `file:function`; tests are under `tests/`.
 | Links files and mapping libraries (`vigie assess --links`: CSV, JSON, XLSX) | Whoever reviewed the mappings: a colleague, an auditor, a supplier | `vigie/assess/links.py:read_links`: at most 20 MB per file and 100,000 links; JSON through `safeio.py:load_json` (depth 64, at most 500,000 objects and arrays and about 2,000,000 values), CSV through `safeio.py:read_csv`, XLSX through the workbook reader of questionnaires |
 | Convictions files (`vigie assess --convictions`, JSON) | Whoever wrote them | `vigie/assess/convictions.py:load`: at most 2 MB and 1,000 convictions, JSON through `safeio.py:load_json` (the same depth and size limits) |
 | Model replies (agent mode) | The model, possibly steered by events | `vigie/atlas/agent.py:ask` |
-| The local app (`vigie ui`) | Any web page open in the same browser | `vigie/ui/server.py:Handler` |
+| The local app (`vigie ui`) | Any web page open in the same browser; any user of the machine, who can connect to 127.0.0.1 | `vigie/ui/server.py:Handler` |
 | The update check | GitHub, or anyone on the path | `vigie/updates.py` |
 
 ## Attackers
@@ -36,6 +36,8 @@ counter-measure. File references are `file:function`; tests are under `tests/`.
   mail).
 - **A web page** open in the analyst's browser tries to reach the local app
   (CSRF, DNS rebinding).
+- **Another user of the machine** connects to the local app, and reads the
+  command lines of the analyst's programs (on Linux, `/proc/<pid>/cmdline`).
 - **A careless or steered model** answers in agent mode.
 
 ## Attacks and counter-measures
@@ -179,26 +181,44 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 
 `ui/server.py:Handler` takes the following counter-measures:
 
-- It listens on 127.0.0.1 only.
+- It listens on 127.0.0.1 only, where every user of the machine can connect.
+- On Linux, it answers only the programs of the user it runs as. At the first
+  request of each connection, before any routing and whatever the method
+  (`Handler.parse_request`, `_peer_refusal`), it finds the client's end of the
+  connection, the socket bound to the client's address and connected to the
+  app's, in `/proc/net/tcp`, or in `/proc/net/tcp6` for an IPv6 socket that
+  reaches it over IPv4 (`socket_owner`, `owner_in`, `proc_address`), and reads
+  its owner. A socket of another user gets a 403, and the connection is closed.
+  So does a connection whose owner cannot be checked: the file cannot be read,
+  or does not list the socket (a client that already closed it). Each kind of
+  refusal is printed once, where Vigie prints (the terminal, `app.log`,
+  `install.log`), so a program that keeps connecting cannot fill the log. A
+  browser that reaches the app through a program of another user, such as a
+  relay run by root, is refused too. macOS and Windows run no such check.
 - The `Host` header must name 127.0.0.1 or localhost with the app's port
   (`_check_host`), which defeats DNS rebinding.
 - The app's address carries a bootstrap code, never the token: random, good
-  once and for two minutes (`App.new_code`, `redeem`). The browser is not
-  started with that address, which would put the code in the command line of
-  the browser and of `xdg-open` (`/proc/<pid>/cmdline` is readable by every
-  user on Linux) for the first local user to use: it is started with the
+  once and for two minutes (`App.new_code`, `redeem`). On Linux, the browser is
+  started with that address, so the code is in the command line of the browser
+  and of `xdg-open`, which every user can read in `/proc/<pid>/cmdline`: it is
+  no use to them, as the app refuses their connections before it looks at the
+  code, which stays good for the user. A page of Vigie's data folder that sends
+  the browser on, as on the other systems, would not do there: a browser
+  installed as a snap, Ubuntu's default, cannot read hidden folders such as
+  `~/.local/share`. On macOS and Windows, the browser is started with the
   address of a page written 0600 in Vigie's data folder (0700), which sends it
   on to the app's address with a meta refresh, without a script or the network
-  (`App.launch_page`). The page is removed once a code is used and when the app
-  stops (`forget_launch`). The address is printed, so it ends up in `app.log`
-  and `install.log` (both 0600) and in the history: once opened, it is worth
-  nothing. The page that answers the code (`_bootstrap`) is the only one that
+  (`App.launch_page`), so the code is in no command line. The page is removed
+  once a code is used and when the app stops (`forget_launch`). The address is
+  printed, so it ends up in `app.log` and `install.log` (both 0600) and in the
+  history: once opened, it is worth nothing. The page that answers the code (`_bootstrap`) is the only one that
   carries the token; the page keeps it in its origin's storage and drops the
   code from its address.
 - The session cookie (HttpOnly, SameSite=Strict, named after the port, a value
   of its own) opens the pages and the event streams of jobs, nothing else
   (`_check_token`, `DOCUMENT`). Browsers send the cookies of 127.0.0.1 to every
-  port of it, so another local web server can see it: with it alone, nobody
+  port of it, so another local web server can see it (on Linux, one of another
+  user cannot use it: the app refuses its connections): with it alone, nobody
   can start an analysis, read a path, upload, ask a model or open the user's
   browser and file manager. Such a server can also set a cookie of the same
   name, which the browser may send first: every cookie of that name is looked
@@ -233,8 +253,12 @@ watch. The standalone `report.html` carries a CSP of its own, as
 
 Tests: `test_ui.py` (section "Who may talk to it": the token, the cookie and
 a cookie of the same name from another server, the code and the page the
-browser is opened on, DNS rebinding `Host` values, no CORS header, changes that
-need the header, the pages' frame and cache rules;
+browser is opened on, or the address itself on Linux, a program of another
+user refused with the code still good, a connection whose owner cannot be
+checked refused, one lookup per connection with the client's address, the
+owner of a real connection and of a closed one, `/proc/net/tcp` and `tcp6`
+tables as the kernel writes them, DNS rebinding `Host` values, no CORS header,
+changes that need the header, the pages' frame and cache rules;
 `test_pages_showing_log_content_are_sandboxed`,
 `test_the_report_asks_the_app_and_never_reads_its_page`,
 `test_the_tour_asks_the_frames_and_never_reads_them`),
@@ -259,7 +283,8 @@ folder someone else can write to: `-o` inside a collected evidence tree,
 
 - `safeio.py:write_text` writes every report and output (`vigie analyze`,
   `demo`, `assess`, including `assess --template`, `watch`, and the app's report
-  folders, `recent.json` and the page it opens the browser on) to a new file
+  folders, `recent.json` and the page it opens the browser on, on macOS and
+  Windows) to a new file
   with a random name in the same folder, opened exclusively, then renamed over
   the old one with `os.replace`. A symbolic link planted under an output's
   name is replaced, its target untouched, and a browser reloading the page
@@ -329,10 +354,17 @@ would run with the user's rights.
 
 - **The session cookie reaches other servers on 127.0.0.1.** Browsers do not
   keep cookies apart by port. A local web server that logs cookies can open
-  the app's pages with it, reports included, as long as the app runs; it cannot
-  use the API. The pages' inline scripts are allowed by `'unsafe-inline'`
+  the app's pages with it, reports included, as long as the app runs (on Linux,
+  only if it runs as the user); it cannot use the API. The pages' inline scripts are allowed by `'unsafe-inline'`
   rather than by their hashes; the sandbox keeps a script injected in a report
   away from the app.
+- **On Linux, the user's programs are trusted, and so is what they relay.**
+  The app tells users apart by the owner of the client's socket: another user
+  who goes through a program of the user that forwards connections to
+  127.0.0.1 (an SSH tunnel or a local proxy that others can reach) is let in as
+  the user. On macOS and Windows, no such check runs: other users can connect,
+  but they need the code, which no command line shows there, the cookie or the
+  token.
 - **The assessment page does not mark hidden characters yet.** Questionnaire,
   links and convictions text shows in `assessment.html`, on its own or in the
   app, and in the Markdown the page exports, as the third party wrote it: a
