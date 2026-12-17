@@ -133,13 +133,31 @@ def test_the_anthropic_floor_runs_in_ci():
 
 
 def test_dependabot_keeps_the_floors_and_updates_the_locks():
+    config = yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))
     updates = {
-        (u["package-ecosystem"], u["directory"]): u
-        for u in yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))[
-            "updates"
-        ]
+        (u["package-ecosystem"], tuple(u.get("directories") or [u["directory"]])): u
+        for u in config["updates"]
     }
-    assert updates[("pip", "/")]["versioning-strategy"] == "increase-if-necessary"
-    locks = updates[("pip", "/.github/requirements")]
+    assert updates[("pip", ("/",))]["versioning-strategy"] == "increase-if-necessary"
+    # The installer must pin the versions of dev.txt (test_package.py): its lock and CI's
+    # move in one pull request, from one entry and one group, or each fails on its own.
+    locks = updates[("pip", ("/.github/requirements", "/installer"))]
     assert locks.get("versioning-strategy") is None
     assert {"dependency-name": "anthropic"} in locks["ignore"]
+    assert list(locks["groups"].values()) == [{"patterns": ["*"]}]
+    pip = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
+    assert len(pip) == 2
+
+
+def test_the_browser_job_runs_the_tests_of_the_app_in_a_run_of_their_own():
+    runs = [step["run"] for step in load("ci.yml")["jobs"]["browser"]["steps"] if "run" in step]
+    tour = [run for run in runs if run.startswith("pytest tests/browser")]
+    app = [run for run in runs if run.startswith("pytest tests/test_ui_browser.py")]
+    assert len(tour) == len(app) == 1
+    assert "tests/test_ui_browser.py" not in tour[0] and "tests/browser" not in app[0]
+
+
+def test_tags_given_by_hand_are_never_expanded_as_file_names():
+    lines = load("sign-releases.yml")["jobs"]["tags"]["steps"][-1]["run"].splitlines()
+    split = next(i for i, line in enumerate(lines) if "printf '%s\\n' $TAGS" in line)
+    assert any(line.startswith("set -f ") for line in lines[:split])

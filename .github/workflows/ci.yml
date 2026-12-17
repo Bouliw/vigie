@@ -155,8 +155,9 @@ jobs:
           test -s assessment/assessment.html
 
   browser:
-    # The guided tour of the app in Google Chrome (preinstalled on the runner), and an
-    # accessibility audit (WCAG 2.1 AA) of the app, the report and the assessment with axe-core.
+    # The guided tour of the app in Google Chrome (preinstalled on the runner), an
+    # accessibility audit (WCAG 2.1 AA) of the app, the report and the assessment with axe-core,
+    # and the app's session and sandboxed pages.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -175,6 +176,9 @@ jobs:
           tar -xzf axe-core.tgz package/axe.min.js
           echo "VIGIE_AXE=$PWD/package/axe.min.js" >> "$GITHUB_ENV"
       - run: pytest tests/browser -m browser -p no:cacheprovider
+      # A run of its own: it starts Playwright itself, which tests/browser keeps running.
+      - name: The app's session and sandboxed pages in Chrome
+        run: pytest tests/test_ui_browser.py -p no:cacheprovider
 
   secrets:
     # Scans the whole git history for secrets, so pushes made without the local pre-push hook are covered too

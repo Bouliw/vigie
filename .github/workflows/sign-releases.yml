@@ -46,6 +46,7 @@ jobs:
           TAGS: ${{ github.event.release.tag_name || inputs.tags }}
         run: |
           set -euo pipefail
+          set -f  # $TAGS is split into words below, never expanded as file names
           if [ -z "$TAGS" ]; then
             TAGS=$(gh release list --exclude-drafts --limit 5 --json tagName --jq '.[].tagName')
           fi
