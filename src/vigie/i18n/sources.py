@@ -89,7 +89,10 @@ def french_for(refs: Mapping[str, Iterable[str] | None]) -> dict[str, dict[str, 
         entry = known.get(ref)
         if not entry:
             continue
-        picked = dict(entry) if fields is None else {f: entry[f] for f in fields if f in entry}
+        # In the entry's order, not the set's: the page must not change from one run to
+        # the next (the order of a set of strings changes with the hash seed).
+        wanted = None if fields is None else set(fields)
+        picked = {f: text for f, text in entry.items() if wanted is None or f in wanted}
         if picked:
             out[ref] = picked
     return out
