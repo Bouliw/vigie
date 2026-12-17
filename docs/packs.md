@@ -96,9 +96,10 @@ when the pack is loaded, and `vigie pack check` reports what it finds:
   `xdm.png`);
 - a workbook, a document or a presentation holds no link to a file or address
   outside it, but hyperlinks to web pages (`http`, `https`, `mailto`); no
-  embedded object, ActiveX control, attached template, macro, link to another
-  workbook or DDE link; no macro-enabled type; no two parts whose names differ
-  only by case;
+  embedded object (a chart's data included: make it a picture), ActiveX
+  control, attached template, macro, link to another workbook, DDE link or data
+  connection; no macro-enabled type; no two parts whose names differ only by
+  case;
 - a PDF names no `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`,
   `/EmbeddedFiles`, `/OpenAction`, `/AA`, `/GoToE`, `/RichMedia`, `/XFA`,
   `/SubmitForm` or `/ImportData`, in its objects or in its object streams, which

@@ -699,6 +699,10 @@ BAD_DOWNLOADS = {
         _document({}, {"xl/externalLinks/externalLink1.xml": "<externalLink/>"}),
         "a link to another file",
     ),
+    "connected.xlsx": (
+        _document({}, {"xl/connections.xml": "<connections/>"}),
+        "a link to another file",
+    ),
     "doctype.docx": (
         _document({SETTINGS: '<!DOCTYPE r [<!ENTITY x "y">]><Relationships/>'}),
         "declares a DOCTYPE",

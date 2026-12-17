@@ -8,8 +8,8 @@ checked when the pack is loaded, so that ``vigie pack check`` reports it:
   (no character that reverses the text around it, as ``x\\u202egnp.md`` shows as
   ``xdm.png``);
 - a workbook, a document or a presentation holds no link to a file or an address outside
-  it but a hyperlink to a web page, no embedded object, control, attached template or
-  macro (:func:`vigie.packs.theme.check_office`);
+  it but a hyperlink to a web page, no embedded object, control, attached template,
+  macro or data connection (:func:`vigie.packs.theme.check_office`);
 - a PDF holds no script, no action run when it opens or on an event, no program to
   launch, no file inside it and no form that sends data, in its objects as in its
   object streams;

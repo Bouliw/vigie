@@ -119,8 +119,9 @@ ACTIVE_RELATIONSHIPS = frozenset(
     }
 )
 ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
-# A workbook's links to other workbooks and its DDE links, which Excel offers to update.
-EXTERNAL_PART = re.compile(r"(^|/)externalLinks/", re.IGNORECASE)
+# A workbook's links to other workbooks and its DDE links, and its connections to data
+# elsewhere, which Excel offers to update when the workbook opens.
+EXTERNAL_PART = re.compile(r"(^|/)(externalLinks/|connections\.xml$)", re.IGNORECASE)
 # The only links to outside an Office file of a pack that a reader follows by a click alone:
 # hyperlinks to a web page or an address.
 WEB_LINK = re.compile(r"(?:https?|mailto):", re.IGNORECASE)
@@ -347,8 +348,8 @@ def check_office(data: bytes, name: str) -> None:
     Every part is checked, as :func:`check_template` checks what a template keeps: no
     relationship to a file or an address outside it, but a hyperlink to a web page or an
     address, which a reader follows by a click; no embedded object or package, ActiveX
-    control, attached template or macro; no link to another workbook or DDE link; no
-    macro-enabled type; no two parts whose names differ only by case.
+    control, attached template or macro; no link to another workbook, DDE link or data
+    connection; no macro-enabled type; no two parts whose names differ only by case.
     """
     archive, parts = _package(data, name, "an Office file")
     with archive:
