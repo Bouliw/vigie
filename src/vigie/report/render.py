@@ -46,6 +46,7 @@ from vigie.report.builder import (
     SOURCES_PER_RULE,
     AlertCard,
     AlertView,
+    CardKey,
     EventView,
     GroupedRule,
     Report,
@@ -321,6 +322,7 @@ def html_view(report: Report) -> dict[str, Any]:
             }
         )
 
+    grouped = {group.rule.id for group in report.grouped_rules}
     cards = [
         {
             "anchor": anchor,
@@ -341,6 +343,9 @@ def html_view(report: Report) -> dict[str, Any]:
             # What its alerts share, which a line of the card does not repeat: the search
             # box finds a line by it too.
             "key": " ".join(f"{name} = {value}" for name, value in alert.key),
+            # For a card of a grouped rule, the id of its source's row in the rule's list
+            # of sources: a live page tells by its count whether its lines can be new.
+            "source": source_id(alert.rule.id, alert.key) if alert.rule.id in grouped else "",
         }
         for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
@@ -431,10 +436,12 @@ def source_row_ids(group: GroupedRule) -> list[str]:
     ``vigie watch`` rewrites the page, so a row that appears can be marked as new. Long
     enough (80 bits) that whoever writes the logs cannot make a new source take the id
     of one already on the page."""
-    return [
-        _digest(json.dumps([group.rule.id, source.key], ensure_ascii=False), 20)
-        for source in group.sources
-    ]
+    return [source_id(group.rule.id, source.key) for source in group.sources]
+
+
+def source_id(rule_id: str, key: CardKey) -> str:
+    """The id of the source of ``key`` of a grouped rule (see :func:`source_row_ids`)."""
+    return _digest(json.dumps([rule_id, key], ensure_ascii=False), 20)
 
 
 def alert_anchors(alerts: list[AlertView]) -> list[str]:

@@ -483,15 +483,24 @@ counts, rule by rule, the alerts whose evidence is not shown. When the search bo
 finds no card, the page says how many alerts and sources it leaves out, so that
 "no card matches" is never read as "no alert matches".
 
-- The live page of `vigie watch` marks an alert as new by the id of its line
-  or card (`render.py:line_ids`, `source_row_ids`: 80 bits, too many to make a
-  new alert take the id of one already on the page), and counts the new alerts
-  of each rule, so that an alert of a source without a card is marked and
-  counted too. What the tab keeps of the page before is a salted fingerprint
-  of each id (`_report.js.j2`, "Live reload"); when a flood of lines fills the
-  storage of the tab, the page keeps its cards and counts and marks no line,
-  and past that keeps nothing, rather than an older state that would mark old
-  alerts as new again (`browser/test_report.py:test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new`).
+- The live page of `vigie watch` counts the new alerts of each rule, so that an
+  alert of a source without a card, or left out of the page, is counted too.
+  It marks as new a line or a card the page before did not show, by its id
+  (`render.py:line_ids`, `source_row_ids`: 80 bits, too many to make a new
+  alert take the id of one already on the page), and only as far as the counts
+  behind it grew: at most as many lines of a source as the source gained
+  alerts, and as many lines, rows and cards of a rule as the rule gained, the
+  last ones by time. An old alert that a shift of the lines brings into view
+  (another source leaves the list, and its lines go to the others) is not
+  marked (`browser/test_report.py:test_a_live_page_marks_no_old_alert_a_shift_of_the_lines_brings_into_view`).
+  A source the page before did not count (a new one, or one it did not list)
+  has gained all of its alerts, so an old source that enters the list as a new
+  one arrives can be marked in its place. What the tab keeps of the page before
+  is a salted fingerprint of each id and the alerts of each rule and listed
+  source (`_report.js.j2`, "Live reload"); when a flood of lines fills the
+  storage of the tab, the page keeps its cards and counts, marks no line, and
+  marks a card when its source or its rule gained alerts, and past that keeps
+  nothing, rather than an older state that would mark old alerts as new again (`browser/test_report.py:test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new`).
 - Every page says where the alerts it leaves out are, and only where they
   are (`Report.elsewhere`): `report.json` when `vigie analyze` writes it with the
   page, `--all-alerts` or `--format ...,json` when it does not, the terminal of

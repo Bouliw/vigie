@@ -262,7 +262,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   {% if a.number in view.sources %}{% set s = view.sources[a.number] %}{{ sources_card(s.group, s, r.elsewhere) }}{% endif %}
   {% set card = view.cards[loop.index0] %}
   {% set n_techniques = (a.attack.techniques | length) + (a.atlas.techniques | length) %}
-  <article class="card sev-{{ a.rule.level }}{% if a.grouped %} grouped-card{% endif %}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}"{% if a.grouped %} data-alerts="{{ a.alert_count }}"{% endif %} data-line="{{ card.line }}" aria-labelledby="{{ card.anchor }}-t">
+  <article class="card sev-{{ a.rule.level }}{% if a.grouped %} grouped-card{% endif %}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}"{% if a.grouped %} data-alerts="{{ a.alert_count }}"{% endif %}{% if card.source %} data-source="{{ card.source }}"{% endif %} data-line="{{ card.line }}" aria-labelledby="{{ card.anchor }}-t">
     <div class="card-head">
       <div>
         <div class="card-line"><span class="badge">{{ lvl(a.rule.level) }}</span> <h3 class="card-title" id="{{ card.anchor }}-t">{{ rule_title(a.rule) }}</h3>{% if a.grouped %} <span class="alerts-pill">{{ t("report.card.n_alerts", n=a.alert_count) }}</span>{% endif %}</div>

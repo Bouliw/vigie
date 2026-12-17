@@ -307,16 +307,27 @@ def test_a_live_page_marks_the_new_alert_of_a_card_that_had_none_listed(browser,
     assert rows.count() == 1 and "host = web02" in rows.first.text_content()
     card = page.locator('article.grouped-card[data-hosts="web02"]')
     assert card.locator(".card-title + .new-badge").count() == 1
-    # A rule of 25 alerts, a card each, gets a 26th: one card lists them all, the 26th new.
+    # A rule of 24 alerts, a card each (on a page of its own), gets a 25th, then a 26th:
+    # one card lists them all. The 26th is new; the 25th, marked new as a card less than a
+    # minute before, keeps its mark as a line.
+    page_file = tmp_path / "users.html"
+    live_page(page_of(tmp_path, "u24", new_users(24)), page_file)
+    page.goto(page_file.as_uri())
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
     live_page(page_of(tmp_path, "u25", new_users(25)), page_file)
     page.reload()
-    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert toast_text(page) == "1 new alert"
     assert page.locator("article.card:not(.sources-card)").count() == 25
+    assert page.locator("article.card.is-new").count() == 1
+    assert "name=svc024" in page.locator("article.card.is-new").text_content()
     live_page(page_of(tmp_path, "u26", new_users(26)), page_file)
     page.reload()
     assert toast_text(page) == "1 new alert"
     new_lines = page.locator("table.alert-rows tr.is-new")
-    assert new_lines.count() == 1 and "name=svc025" in new_lines.first.text_content()
+    assert [re.search(r"name=(\w+)", text)[1] for text in new_lines.all_text_contents()] == [
+        "svc024",
+        "svc025",
+    ]
     assert page.locator("table.alert-rows tbody tr").count() == 26
     # A source without a card gets a third alert: its row and its line are new (on a page
     # of its own, where nothing else is new).
@@ -341,12 +352,16 @@ def test_a_live_page_marks_the_new_alert_of_a_card_that_had_none_listed(browser,
     context.close()
 
 
-# Storage that holds at most localStorage["quota"] characters a value, as a full one would.
+# Storage that holds at most localStorage["quota"] characters a value, as a full one would,
+# and, as one too full for them would, no state with the lines of a page (localStorage
+# "lean").
 QUOTA = """(() => {
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (key, value) {
     const quota = Number(localStorage.getItem("quota") || "Infinity");
-    if (this === sessionStorage && String(value).length > quota) {
+    const text = String(value);
+    if (this === sessionStorage && (text.length > quota ||
+        (localStorage.getItem("lean") && text.indexOf('"lines":"') >= 0))) {
       throw new DOMException("full", "QuotaExceededError");
     }
     return set.call(this, key, value);
@@ -453,5 +468,139 @@ def test_a_search_hides_the_gap_lines_of_the_sources_it_does_not_show(
     assert gaps.count() == 1 and gaps.first.text_content().startswith("host = h03")
     narrowed("", "Showing 2 of 2 cards", 20)
     assert gaps.count() == 10
+    assert errors == []
+    context.close()
+
+
+def names(page, selector):
+    """The account names of the lines ``selector`` finds, with a star when marked new."""
+    return page.eval_on_selector_all(
+        selector,
+        """rows => rows.map(row => row.querySelector('.event').textContent.match(/name=(\\w+)/)[1]
+          + (row.classList.contains('is-new') ? '*' : ''))""",
+    )
+
+
+def marked_cards(page):
+    """The hosts of the cards marked new, LIST for a list of sources."""
+    return page.eval_on_selector_all(
+        "article.card.is-new",
+        "cards => cards.map(c => c.classList.contains('sources-card') ? 'LIST' : c.dataset.hosts)",
+    )
+
+
+def accounts(tmp_path, name, made, **options):
+    """A report of accounts made one minute apart: ``made`` holds (host, name) pairs."""
+    log = "".join(
+        useradd(START + timedelta(minutes=minute), host, account, 2000 + minute)
+        for minute, (host, account) in enumerate(made)
+    )
+    return page_of(tmp_path, name, log, **options)
+
+
+def test_a_live_page_marks_no_old_alert_a_shift_of_the_lines_brings_into_view(
+    browser, tmp_path, monkeypatch
+):
+    """The limits of a page, scaled down: 4 sources listed, 6 lines. B, busiest, has a card
+    that lists b0, b1 and b9. A new source makes T1 leave the list, which gives B more
+    lines: b8, an old alert, comes into view, and is not new; when B gains an alert, that
+    one is."""
+    monkeypatch.setattr(builder, "ROWS_PER_RULE", 6)
+    monkeypatch.setattr(render, "ROWS_PER_RULE", 6)
+    monkeypatch.setattr(builder, "SOURCES_PER_RULE", 4)
+    monkeypatch.setattr(render, "SOURCES_PER_RULE", 4)
+    made = [("B", f"b{index}") for index in range(10)]
+    made += [("H2", "h2"), ("M", "m"), ("T1", "t1a"), ("T1", "t1b"), ("T2", "t2")]
+    page_file = tmp_path / "report.html"
+    live_page(accounts(tmp_path, "v1", made, cards_per_rule=2), page_file)
+    context, page, errors = opened(browser, page_file)
+    b_lines = 'article.grouped-card[data-hosts="B"] table.alert-rows tbody tr:not(.gap)'
+    assert names(page, b_lines) == ["b0", "b1", "b9"]
+    live_page(accounts(tmp_path, "v2", [*made, ("N", "n")], cards_per_rule=2), page_file)
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    assert names(page, b_lines) == ["b0", "b1", "b8", "b9"]
+    assert page.locator("table.alert-rows tr.is-new").count() == 0
+    assert sorted(marked_cards(page)) == ["LIST", "N"]
+    new_rows = page.locator("table.sources tr.is-new")
+    assert new_rows.count() == 1 and "host = N" in new_rows.first.text_content()
+    live_page(
+        accounts(tmp_path, "v3", [*made, ("N", "n"), ("B", "b10")], cards_per_rule=2), page_file
+    )
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    assert names(page, b_lines) == ["b0", "b1", "b9", "b10*"]
+    assert "B" in marked_cards(page)
+    assert errors == []
+    context.close()
+
+
+def test_a_live_page_tells_a_card_that_moves_from_a_new_alert(browser, tmp_path):
+    """Three cards per rule. A, B and C have an alert each, a card each; D's makes the rule
+    list its sources: A, B and D get the cards, C a line. Then D gains one: C gets a
+    card, B loses its own. Only D's alerts are new, with the lines of the page before or
+    without them (a storage too full for them)."""
+    for lean in (False, True):
+        page_file = tmp_path / f"report-{lean}.html"
+        made = [("A", "a1"), ("B", "b1"), ("C", "c1")]
+        live_page(accounts(tmp_path, f"v1-{lean}", made, cards_per_rule=3), page_file)
+        context = browser.new_context(locale="en-US", reduced_motion="reduce")
+        context.add_init_script(QUOTA)
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+        page.goto(page_file.as_uri())
+        made.append(("D", "d1"))
+        live_page(accounts(tmp_path, f"v2-{lean}", made, cards_per_rule=3), page_file)
+        page.reload()
+        assert toast_text(page) == "1 new alert"
+        assert sorted(marked_cards(page)) == ["D", "LIST"]
+        new_rows = page.locator("table.sources tr.is-new")
+        assert new_rows.count() == 1 and "host = D" in new_rows.first.text_content()
+        # A minute later, as the marks of the page before are gone.
+        page.evaluate("() => { const real = Date.now; Date.now = () => real() + 120000; }")
+        if lean:
+            page.evaluate("() => localStorage.setItem('lean', '1')")
+        made.append(("D", "d2"))
+        live_page(accounts(tmp_path, f"v3-{lean}", made, cards_per_rule=3), page_file)
+        page.reload()
+        assert toast_text(page) == "1 new alert"
+        assert stored(page)["mem"]["lines"] is None if lean else True
+        cards = page.locator("article.card:not(.sources-card)")
+        assert sorted(cards.evaluate_all("cs => cs.map(c => c.dataset.hosts)")) == ["A", "C", "D"]
+        if lean:
+            assert marked_cards(page) == ["D"] and page.locator("tr.is-new").count() == 0
+        else:
+            assert sorted(marked_cards(page)) == ["D", "LIST"]
+            assert names(page, "table.alert-rows tr.is-new") == ["d2*"]
+            new_rows = page.locator("table.sources tr.is-new")
+            assert new_rows.count() == 1 and "host = D" in new_rows.first.text_content()
+        assert errors == []
+        context.close()
+
+
+def test_a_live_page_marks_the_new_line_of_a_rule_that_passes_its_cards(browser, tmp_path):
+    """Two cards per rule: A and B have an alert each, a card each. C's, made between theirs
+    but read last, makes the rule list its sources; C gets no card. The list is not new
+    as a whole: its line and its row for C are, and nothing of A or B."""
+    page_file = tmp_path / "report.html"
+    made = [("A", "a1"), ("X", "x"), ("B", "b1")]
+    log = "".join(
+        useradd(START + timedelta(minutes=minute), host, account, 2000 + minute)
+        for minute, (host, account) in enumerate(made)
+        if host != "X"
+    )
+    live_page(page_of(tmp_path, "v1", log, cards_per_rule=2), page_file)
+    context, page, errors = opened(browser, page_file)
+    late = useradd(START + timedelta(minutes=1), "C", "c1", 2001)
+    live_page(page_of(tmp_path, "v2", log + late, cards_per_rule=2), page_file)
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    listing = page.locator(".sources-card")
+    assert listing.locator(".card-title + .new-badge").count() == 1
+    assert names(page, ".sources-card table.alert-rows tbody tr") == ["c1*"]
+    new_rows = page.locator("table.sources tr.is-new")
+    assert new_rows.count() == 1 and "host = C" in new_rows.first.text_content()
+    assert marked_cards(page) == ["LIST"]
     assert errors == []
     context.close()
