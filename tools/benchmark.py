@@ -31,9 +31,8 @@ environment. Usage::
     python tools/benchmark.py --auth 1000000 --agent 0 --windows 0 --hammer 0
     python tools/benchmark.py --src ../vigie-main/src --label main --json main.json
 
-One run of the defaults takes about a minute of CPU time with Vigie 0.8.1 and half
-of it with the versions after it, plus the time to write the inputs (see
-docs/benchmark.md).
+One run of the defaults takes about 70 s of CPU time with Vigie 0.8.1 and 25 s with
+the versions after it, plus the time to write the inputs (see docs/benchmark.md).
 """
 
 from __future__ import annotations
