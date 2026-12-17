@@ -1,0 +1,7 @@
+# Configuration of actionlint (https://github.com/rhysd/actionlint), for checking the workflows locally.
+paths:
+  .github/workflows/apps.yml:
+    ignore:
+      # job.workflow_repository, job.workflow_sha and job.workflow_ref, the repository, the commit and the ref
+      # of the workflow file that defines the job (GitHub's contexts reference), are newer than actionlint 1.7.12.
+      - 'property "workflow_(repository|sha|ref)" is not defined in object type'

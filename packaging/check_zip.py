@@ -2,7 +2,9 @@
 
     python packaging/check_zip.py Vigie-windows.zip
     python packaging/check_zip.py Vigie-macos.zip
+    python packaging/check_zip.py Vigie-macos.zip --pack
 
+--pack: the app was built with a pack (VIGIE_BUNDLE_PACK), which must be in the zip.
 The macOS zip is unzipped with ditto, as the Finder does, which keeps the
 symbolic links and the signature of the bundle; its signature is checked again.
 """
@@ -30,6 +32,7 @@ WINDOWS = {
         "Vigie/_internal/vigie/rules/LICENSE.DRL-1.1.md",
         "Vigie/_internal/tzdata/zoneinfo/Europe/Paris",
     ],
+    "pack": "Vigie/_internal/vigie_pack/vigie-pack.json",
 }
 MACOS = {
     "program": "Vigie.app/Contents/MacOS/Vigie",
@@ -39,6 +42,7 @@ MACOS = {
         *(f"Vigie.app/Contents/Resources/{name}" for name in LICENSES),
         "Vigie.app/Contents/Resources/vigie/rules/LICENSE.DRL-1.1.md",
     ],
+    "pack": "Vigie.app/Contents/Resources/vigie_pack/vigie-pack.json",
 }
 
 
@@ -57,21 +61,25 @@ def note(title: str, message: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("zip", type=Path)
+    parser.add_argument("--pack", action="store_true", help="the app carries a pack")
     args = parser.parse_args()
     try:
-        check(args.zip.resolve())
+        check(args.zip.resolve(), pack=args.pack)
     except Failed as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
-def check(archive: Path) -> None:
+def check(archive: Path, pack: bool = False) -> None:
     with zipfile.ZipFile(archive) as zipped:
         entries = zipped.infolist()
         names = {entry.filename for entry in entries}
         layout = MACOS if MACOS["program"] in names else WINDOWS
-        missing = [name for name in [layout["program"], *layout["needs"]] if name not in names]
+        needs = [layout["program"], *layout["needs"]]
+        if pack:
+            needs.append(layout["pack"])
+        missing = [name for name in needs if name not in names]
         if missing:
             raise Failed(f"missing from {archive.name}: {', '.join(missing)}")
         links = sum(stat.S_ISLNK(entry.external_attr >> 16) for entry in entries)

@@ -4,6 +4,43 @@
 
   var DATA = JSON.parse(document.getElementById("vigie-data").textContent);
   var META = DATA.meta;
+
+  // ------------------------------------------------------------------ language
+  // English is the source text. A pack can bring translations (DATA.i18n: language ->
+  // English text -> translation); what has no translation stays in English.
+  var I18N = DATA.i18n || {};
+  function hasOwn(o, k) { return !!o && Object.prototype.hasOwnProperty.call(o, k); }
+  function knownLang(l) { return l === "en" || hasOwn(I18N, l); }
+  var LANG = (function () {
+    var wanted = null;
+    try { wanted = localStorage.getItem("vigie-lang"); } catch (e) { /* storage unavailable */ }
+    if (wanted && knownLang(wanted)) { return wanted; }
+    return knownLang(META.locale) ? META.locale : "en";
+  })();
+  function fill(text, params) {
+    return String(text).replace(/\{(\w+)\}/g, function (m, k) { return hasOwn(params, k) ? String(params[k]) : m; });
+  }
+  // T("Text with {name}", {name: value}): the text in the language of the page.
+  function T(text, params) {
+    var table = LANG === "en" ? null : I18N[LANG];
+    return fill(hasOwn(table, text) ? table[text] : text, params);
+  }
+  // A count and its noun: TN(n, "{n} control", "{n} controls"). In French, 0 and 1 are singular.
+  function TN(n, one, many, params) {
+    var single = LANG.slice(0, 2) === "fr" ? n < 2 : n === 1;
+    return T(single ? one : many, Object.assign({ n: n }, params || {}));
+  }
+  // The rules checked, in words. Vigie writes "the N detection rules shipped with Vigie";
+  // any other wording (a folder of the user's rules) is translated as a whole, if at all.
+  function detectionSource(fallback) {
+    var src = META.detection_source || "";
+    var m = /^the (\d+) detection rules shipped with Vigie$/.exec(src);
+    if (m) return T("the {n} detection rules shipped with Vigie", { n: fmtNum(+m[1]) });
+    return T(src || fallback);
+  }
+
+  function label(status) { return T(LABELS[status]); }
+  window.VigieT = T;
   var SCALE = META.scale;
   var FACILITATED_BELOW = META.facilitated_below;
   var HINDERED_FROM = META.hindered_from;
@@ -371,7 +408,8 @@
   // Mitigations a control's wording points to (vigie/assess/suggest.py: keep in step).
   function singular(w) { return w.length > 3 && (/s$/.test(w) || /eaux$/.test(w)) ? w.slice(0, -1) : w; }
   function normalizeText(text) {
-    var t = String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    // Every combining mark goes (Unicode category Mn), as unicodedata.category in Python.
+    var t = String(text || "").toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
     return (t.match(/[a-z0-9]+/g) || []).map(singular).join(" ");
   }
   var KW = (function () {
@@ -995,7 +1033,7 @@
       var b = state.base.frameworks.filter(function (x) { return x.fw.key === r.fw.key; })[0];
       var ch = compareFw(b, r);
       var card = el("div", "since-card");
-      add(card, el("p", "k", r.fw.label));
+      add(card, el("p", "k", T(r.fw.label)));
       var big = el("p", "v");
       add(big, ch.before === null ? "–" : num(ch.before), el("span", "arrow", " → "), ch.after === null ? "–" : num(ch.after));
       if (ch.change !== null && ch.change !== 0) { big.appendChild(el("span", "delta " + (ch.change < 0 ? "good" : "bad"), (ch.change > 0 ? "+" : "−") + num(Math.abs(ch.change)))); }
@@ -1198,8 +1236,9 @@
       });
     }
     STATUSES.forEach(function (s) {
-      var n = box.querySelector('[data-status="' + s + '"] .n');
-      animateNumber(n, r.counts[s]);
+      var k = box.querySelector('[data-status="' + s + '"]');
+      k.querySelector(".l").textContent = label(s); k.querySelector(".d").textContent = T(HINTS[s]);
+      animateNumber(k.querySelector(".n"), r.counts[s]);
     });
     var cov = $("coverage"), total = r.evaluated.length;
     cov.textContent = "";
@@ -2447,7 +2486,7 @@
   function bestSheet(sheets) {
     var best = sheets[0], bestCount = 0;
     sheets.forEach(function (rows) {
-      var clean = rows.map(function (r) { return r.map(function (x) { return String(x === undefined || x === null ? "" : x).trim(); }); });
+      var clean = rows.map(function (r) { return r.map(cellText); });
       var h = findHeader(clean);
       if (!("id" in h.cols) && !("title" in h.cols)) { return; }
       var count = clean.slice(h.index + 1).filter(function (r) { return carriesAnswer(r, h.cols); }).length;
@@ -2457,7 +2496,7 @@
   }
 
   function fromRows(rows) {
-    rows = rows.map(function (r) { return r.map(function (c) { return String(c === undefined || c === null ? "" : c).trim(); }); });
+    rows = rows.map(function (r) { return r.map(cellText); });
     var best = findHeader(rows);
     var c = best.cols;
     var extra = moreDescriptions(rows[best.index] || [], c);
@@ -2699,7 +2738,6 @@
     var a = el("a"); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-    state.dirty = false;
   }
   // A cell a spreadsheet will not run as a formula (vigie/safeio.py: safe_csv_cell, csv_text).
   function csvCell(v) {
@@ -2738,6 +2776,7 @@
       rows.push([c.id, c.domain, c.title, c.description, c.mitigations.join(" "), c.techniques.join(" "), c.maturity === null || c.maturity === undefined ? "" : c.maturity, c.notes]);
     });
     download(fileStem() + ".csv", "text/csv;charset=utf-8", "\ufeff" + rows.map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n");
+    state.dirty = false;
   }
   function resultsJson() {
     var r = state.result;
@@ -2823,6 +2862,277 @@
   function fileStem() {
     var stem = fold(titleText()).replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-");
     return stem || "assessment";
+  }
+
+  // ------------------------------------------------------------------ language, packs, templates
+
+  // The static text of the page, recorded once in English: plain text and a few
+  // attributes are looked up as they are; paragraphs with markup carry a key
+  // (data-i18n) and spans whose values change (data-v).
+  var STATIC = null;
+  function recordStatic() {
+    STATIC = { text: [], attrs: [], rich: [] };
+    Array.prototype.forEach.call(document.querySelectorAll("[data-i18n]"), function (node) {
+      STATIC.rich.push({
+        node: node, key: node.getAttribute("data-i18n"),
+        original: Array.prototype.map.call(node.childNodes, function (n) { return n.cloneNode(true); }),
+        links: Array.prototype.map.call(node.querySelectorAll("a[href]"), function (a) { return a.getAttribute("href"); })
+      });
+    });
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        var parent = n.parentNode;
+        if (!parent || !parent.closest || parent.closest("script,style,svg,[data-i18n],[data-no-i18n],#vigie-data")) { return NodeFilter.FILTER_REJECT; }
+        return n.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
+    });
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      STATIC.text.push({ node: node, en: node.nodeValue });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll("[title],[aria-label],[placeholder]"), function (node) {
+      if (node.closest("[data-no-i18n]")) { return; }
+      ["title", "aria-label", "placeholder"].forEach(function (attr) {
+        if (node.hasAttribute(attr) && node.getAttribute(attr).trim()) { STATIC.attrs.push({ node: node, attr: attr, en: node.getAttribute(attr) }); }
+      });
+    });
+  }
+  function richValues() {
+    return {
+      scale: SCALE, facilitated: Math.round(META.facilitated_below * 100), hindered: Math.round(META.hindered_from * 100),
+      detection: detectionSource("the detection rules"), rules: detectionSource("Vigie's Sigma rules"),
+      version: META.vigie_version, date: META.generated_at
+    };
+  }
+  function applyStatic() {
+    if (!STATIC) { recordStatic(); }
+    STATIC.text.forEach(function (x) {
+      var core = x.en.replace(/\s+/g, " ").trim();
+      var lead = x.en.match(/^\s*/)[0], trail = x.en.match(/\s*$/)[0];
+      x.node.nodeValue = LANG === "en" ? x.en : lead + T(core) + trail;
+    });
+    STATIC.attrs.forEach(function (x) { x.node.setAttribute(x.attr, LANG === "en" ? x.en : T(x.en.replace(/\s+/g, " ").trim())); });
+    var table = LANG === "en" ? null : I18N[LANG];
+    STATIC.rich.forEach(function (x) {
+      x.node.textContent = "";
+      if (hasOwn(table, x.key)) { x.node.appendChild(rich(fill(table[x.key], richValues()), x.links)); }
+      else { x.original.forEach(function (n) { x.node.appendChild(n.cloneNode(true)); }); }
+    });
+    document.documentElement.lang = LANG;
+  }
+  function renderStatic() {
+    applyStatic();
+    var v = $("versions");
+    v.textContent = DATA.frameworks.map(function (f) { return T(f.label) + " " + f.version; }).join(", ") + ". " +
+      T("Scale 0-{scale}: {levels}.", { scale: SCALE, levels: META.levels.slice(0, Math.min(META.levels.length, 11)).map(function (n, i) { return i + " " + T(n); }).join(", ") });
+    if (DATA.warnings && DATA.warnings.length) {
+      var w = $("warnings"); w.hidden = false;
+      w.textContent = TN(DATA.warnings.length, "{n} warning while reading the questionnaire: {list}", "{n} warnings while reading the questionnaire: {list}", { list: DATA.warnings.slice(0, 3).join("; ") + (DATA.warnings.length > 3 ? "…" : "") });
+    }
+    var langs = ["en"].concat(Object.keys(I18N).sort());
+    var lb = $("lang-btn");
+    lb.hidden = langs.length < 2;
+    var next = langs[(langs.indexOf(LANG) + 1) % langs.length];
+    lb.textContent = next.toUpperCase();
+    lb.title = T("Show the page in {language}", { language: next.toUpperCase() });
+    lb.setAttribute("aria-label", lb.title);
+    lb.setAttribute("data-lang", next);
+    renderPackBar();
+  }
+  function setLang(lang) {
+    if (!knownLang(lang) || lang === LANG) { return; }
+    LANG = lang;
+    try { localStorage.setItem("vigie-lang", lang); } catch (e) { /* storage unavailable */ }
+    renderLegend(); fillStatusFilter(); renderTabs(); fillStageFilter(); renderStatic();
+    renderQuestionnaire(); renderResults();
+  }
+
+  // ATLAS with or without the profile of attacks augmented by AI (vigie assess --ai-offense).
+  function renderOffense() {
+    var b = $("offense-btn"), variants = DATA.variants && DATA.variants.atlas;
+    b.hidden = !variants;
+    b.setAttribute("aria-pressed", String(state.offense));
+    $("offense-label").textContent = state.offense ? T("ATLAS: attacks augmented by AI") : T("ATLAS: every technique");
+    var method = document.querySelector('[data-i18n="method.offense"]');
+    if (method) { method.hidden = !state.offense; }
+  }
+  function setOffense(on) {
+    var variants = DATA.variants && DATA.variants.atlas;
+    if (!variants || on === state.offense) { return; }
+    var fw = variants[on ? "ai_offense" : "default"];
+    DATA.frameworks = DATA.frameworks.map(function (f) { return f.key === "atlas" ? fw : f; });
+    FW.atlas = fw; state.offense = on;
+    renderTabs(); fillStageFilter(); renderResults();
+  }
+
+  // A pack's settings, questionnaires and files.
+  function renderPackBar() {
+    var pack = DATA.pack, box = $("pack-bar");
+    box.hidden = !pack && (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
+    if (box.hidden) { return; }
+    $("pack-name").textContent = pack ? pack.name + (pack.version ? " " + pack.version : "") : "";
+    $("presets-btn").hidden = !(pack && pack.presets.length);
+    $("templates-btn").hidden = (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
+  }
+  function openPresets() {
+    var body = el("div");
+    body.appendChild(el("p", "", T("A preset sets the rule, the threat profile and the knowledge base for a kind of assessment, and can start from one of the questionnaires of the pack.")));
+    var list = el("div", "sector-list");
+    DATA.pack.presets.forEach(function (preset) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", T(preset.title)));
+      if (preset.description) { add(text, el("small", "", T(preset.description))); }
+      var facts = [preset.rule === "weakest" ? T("Weakest link") : T("Strongest counter-measure")];
+      if (preset.sector) { facts.push(T("Groups that target {sector}", { sector: T(DATA.sectors[preset.sector] || preset.sector) })); }
+      if (preset.groups.length) { facts.push(TN(preset.groups.length, "{n} group", "{n} groups")); }
+      if (preset.ai_offense) { facts.push(T("ATLAS: attacks augmented by AI")); }
+      add(b, text, el("small", "muted", facts.join(" · ")));
+      b.addEventListener("click", function () { closeDrawer(); applyPreset(preset); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    openDrawer(T("Presets"), DATA.pack.name, body);
+  }
+  function applyPreset(preset) {
+    var before = { rule: state.rule, profile: state.profile, offense: state.offense, controls: state.controls, title: state.title };
+    if (preset.questionnaire && !loadTemplate(preset.questionnaire, true)) { return; }
+    state.rule = preset.rule;
+    state.profile = presetProfile(preset);
+    setOffense(preset.ai_offense);
+    renderResults();
+    toast(T("Preset applied: {preset}.", { preset: T(preset.title) }), { label: T("Undo"), run: function () {
+      state.rule = before.rule; state.profile = before.profile; state.controls = before.controls; state.title = before.title;
+      setOffense(before.offense); renderQuestionnaire(); renderResults();
+    } });
+  }
+  function loadTemplate(id, quiet) {
+    var tpl = (DATA.templates || []).filter(function (t) { return t.id === id; })[0];
+    if (!tpl) { return false; }
+    if (state.dirty && answeredCount() && !window.confirm(T("Start from {title}? The answers on the page will be replaced (export them first to keep them).", { title: T(tpl.title) }))) { return false; }
+    var previous = state.controls, previousTitle = state.title;
+    state.controls = tpl.controls.map(function (c) { return Object.assign({}, c, { mitigations: c.mitigations.slice(), techniques: c.techniques.slice() }); });
+    mapControls(state.controls);
+    state.title = tpl.title; state.dirty = false;
+    renderQuestionnaire(); renderResults();
+    if (!quiet) {
+      toast(TN(tpl.controls.length, "{title}: {n} control to rate.", "{title}: {n} controls to rate.", { title: T(tpl.title) }), { label: T("Undo"), run: function () { state.controls = previous; state.title = previousTitle; renderQuestionnaire(); renderResults(); } });
+    }
+    return true;
+  }
+  function openTemplates() {
+    var body = el("div");
+    body.appendChild(el("h3", "", T("Start from a questionnaire")));
+    var list = el("div", "sector-list");
+    (DATA.templates || []).forEach(function (tpl) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", T(tpl.title)));
+      if (tpl.description) { add(text, el("small", "", T(tpl.description))); }
+      add(b, text, el("small", "muted", TN(tpl.controls.length, "{n} control", "{n} controls")));
+      b.addEventListener("click", function () { closeDrawer(); loadTemplate(tpl.id); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    if ((DATA.downloads || []).length) {
+      body.appendChild(el("h3", "", T("Files to download")));
+      var files = el("div", "sector-list");
+      DATA.downloads.forEach(function (d) {
+        var b = el("button", "sector preset"); b.type = "button";
+        var text = el("span"); add(text, el("b", "", T(d.title)));
+        if (d.description) { add(text, el("small", "", T(d.description))); }
+        add(b, text, el("small", "muted", d.name));
+        b.addEventListener("click", function () { download(d.name, d.type, base64Bytes(d.data)); });
+        files.appendChild(b);
+      });
+      body.appendChild(files);
+    }
+    openDrawer(T("Questionnaires"), DATA.pack ? DATA.pack.name : T("Templates"), body);
+  }
+  function base64Bytes(text) {
+    var bin = atob(text), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
+
+  // The mappings of this questionnaire as rows of a library (vigie/assess/library.py), to review
+  // and add to a pack: validated ones keep who validated them, the others are left to sign.
+  function exportLibrary() {
+    var rows = [["control", "mitigations", "techniques", "validated_by", "validated_on", "source", "notes"]];
+    state.controls.forEach(function (c) {
+      if (!c.mitigations.length && !c.techniques.length) { return; }
+      var v = c.validated || {};
+      var note = c.suggested ? "proposed from wording: " + c.suggested.map(function (x) { return x.mitigation + " (" + x.terms.join(", ") + ")"; }).join("; ") : c.validated ? "" : "named in the questionnaire";
+      rows.push([c.title, c.mitigations.join(" "), c.techniques.join(" "), v.by || "", v.on || "", v.source || state.title || "", note]);
+    });
+    var csv = rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+    download(fileStem() + "-mappings.csv", "text/csv;charset=utf-8", "﻿" + csv);
+  }
+
+  // The colors and logo of the pack's theme on the page (light mode).
+  function applyTheme() {
+    var theme = DATA.theme;
+    if (!theme || !DATA.pack) { return; }
+    var root = document.documentElement;
+    if (/^#[0-9a-f]{6}$/i.test(theme.colors.accent)) { root.style.setProperty("--theme-accent", theme.colors.accent); root.classList.add("themed"); }
+    if (theme.logo && theme.logo.png) {
+      var img = $("pack-logo"); img.src = "data:image/png;base64," + theme.logo.png; img.alt = theme.name; img.hidden = false;
+    }
+  }
+
+  // ------------------------------------------------------------- client report
+  // The deck and the PDF handed to a client, built in this page by _restitution.js.j2.
+  function reportT(s, p) { return typeof T === "function" ? T(s, p) : window.VigieRestitution.T(s, p); }
+  function openReport(format) {
+    var R = window.VigieRestitution;
+    if (!R) { return; }
+    var dialog = el("dialog", "report-dialog"), form = el("form");
+    form.method = "dialog";
+    add(form, el("h2", "", format === "pptx" ? reportT("Client report (PowerPoint)") : reportT("Client report (PDF)")),
+      el("p", "muted small", reportT("One slide with the easiest way through, the exposure indexes and the first priorities, built in this page: nothing leaves your computer.")));
+    function field(label, name) {
+      var lab = el("label", "report-field"), input = el("input");
+      input.type = "text"; input.name = name; input.maxLength = 120; input.autocomplete = "off";
+      add(lab, el("span", "", label), input);
+      form.appendChild(lab);
+      return input;
+    }
+    var client = field(reportT("Client"), "client"), author = field(reportT("Author (optional)"), "author");
+    var set = el("fieldset", "report-annexes");
+    set.appendChild(el("legend", "", reportT("Annexes")));
+    var boxes = [["priorities", reportT("Priorities in detail")], ["chains", reportT("The easiest way through, stage by stage")], ["method", reportT("Method and limits")]].map(function (a) {
+      var lab = el("label"), box = el("input"); box.type = "checkbox"; box.value = a[0]; box.checked = true;
+      add(lab, box, " " + a[1]); set.appendChild(lab);
+      return box;
+    });
+    form.appendChild(set);
+    var actions = el("div", "report-actions");
+    var cancel = el("button", "btn", reportT("Cancel")); cancel.type = "button";
+    var go = el("button", "btn btn-primary", reportT("Export")); go.type = "submit";
+    add(actions, cancel, go);
+    form.appendChild(actions);
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+    cancel.addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("close", function () { dialog.remove(); });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var annexes = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      dialog.close();
+      exportReport(format, { client: client.value.trim(), author: author.value.trim(), annexes: annexes, date: new Date().toISOString().slice(0, 10) });
+    });
+    dialog.showModal();
+    client.focus();
+  }
+  function exportReport(format, options) {
+    var R = window.VigieRestitution;
+    var stem = (options.client ? options.client.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() + "-" : "") + fileStem() + "-report";
+    var theme = DATA.theme || null, result = compute(state.controls);
+    var built = R.inspectTemplate(theme).then(function (info) {
+      var model = R.buildModel({ result: result, DATA: DATA, state: state, theme: theme, templateInfo: info, T: typeof T === "function" ? T : null, options: options });
+      return format === "pptx" ? R.toPptx(model, theme) : R.toPdf(model, theme);
+    });
+    built.then(function (bytes) {
+      if (format === "pptx") { download(stem + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes); }
+      else { download(stem + ".pdf", "application/pdf", bytes); }
+    }).catch(function (err) { toast(reportT("Could not build the client report: {error}", { error: err.message })); });
   }
 
   // ------------------------------------------------------------------ wiring
@@ -2922,6 +3232,8 @@
       else if (kind === "library-csv") { exportLibrary("csv"); }
       else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
       else if (kind === "summary") { printSummary(); }
+      else if (kind === "library") { exportLibrary(); }
+      else if (kind === "report-pptx" || kind === "report-pdf") { openReport(kind === "report-pptx" ? "pptx" : "pdf"); }
       else { exportMarkdown(); }
     });
     $("print").addEventListener("click", function () { window.print(); });

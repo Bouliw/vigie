@@ -62,9 +62,18 @@ def test_a_release_waits_for_ci_and_its_signatures():
     assert "workflow_call" in triggers(load("ci.yml"))
     jobs = load("apps.yml")["jobs"]
     assert jobs["tests"]["uses"] == "./.github/workflows/ci.yml"
-    assert set(jobs["release"]["needs"]) == {"tests", "gate", "windows", "macos", "provenance"}
-    # Nothing is attested or signed before CI and the gate passed.
-    assert set(jobs["provenance"]["needs"]) == {"tests", "gate", "windows", "macos"}
+    assert set(jobs["release"]["needs"]) == {
+        "plan", "tests", "gate", "windows", "macos", "provenance",
+    }  # fmt: skip
+    # Nothing is attested or signed before CI and the gate passed (in this repository: a
+    # repository that calls the workflow builds a commit CI checked here).
+    assert set(jobs["provenance"]["needs"]) == {"plan", "tests", "gate", "windows", "macos"}
+    own = "(needs.tests.result == 'success' && needs.gate.result == 'success')"
+    for job in ("provenance", "release"):
+        condition = " ".join(jobs[job]["if"].split())
+        assert own in condition, job
+        assert "needs.windows.result == 'success' && needs.macos.result == 'success'" in condition
+    assert jobs["tests"]["if"] == "needs.plan.outputs.own-release == 'true'"
     gate = "\n".join(step.get("run", "") for step in jobs["gate"]["steps"])
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate
     assert jobs["gate"]["permissions"] == {"contents": "read"}

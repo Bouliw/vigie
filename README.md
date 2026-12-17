@@ -73,10 +73,21 @@ installer below, which needs Python.
 
 ### Check a download (optional)
 
-Each zip of a release comes with two files made from that very zip by the
-release workflow of this repository, after the whole test suite passed on the
-tagged commit: `FILE.sigstore.json`, its Sigstore signature, and
-`FILE.intoto.jsonl`, its build provenance. To check them with
+Each zip of a release comes with files made from that very zip by the release
+workflow of this repository, after the whole test suite passed on the tagged
+commit:
+
+- `Vigie-<system>.cdx.json`: its SBOM, the [CycloneDX](https://cyclonedx.org)
+  list of what the app holds: Vigie's dependencies, the Python runtime (with
+  its CPE, for vulnerability scanners) and PyInstaller's bootloader, with
+  their versions and licenses. It lists what PyInstaller put in the app, not
+  every package of the machine that built it.
+- `Vigie-<system>.zip.intoto.jsonl`, its build provenance, and
+  `Vigie-<system>.zip.sbom.intoto.jsonl`, the attestation that this SBOM
+  describes it.
+- `FILE.sigstore.json` for the zip and for the SBOM: its Sigstore signature.
+
+To check them with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) or the
 [GitHub CLI](https://cli.github.com) (2.49 or later), write the version you
 downloaded in place of `vX.Y.Z`:
@@ -84,17 +95,39 @@ downloaded in place of `vX.Y.Z`:
 ```
 cosign verify-blob Vigie-windows.zip --bundle Vigie-windows.zip.sigstore.json \
   --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@refs/tags/vX.Y.Z \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository Bouliw/vigie
 
 gh attestation verify Vigie-windows.zip --repo Bouliw/vigie \
   --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z
 ```
 
-Both checks name the exact workflow and tag: a file signed by another
-workflow, branch or tag fails them. Releases up to 0.8.1 were signed after
-their upload, by `sign-releases.yml`: for those, give cosign
-`--certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(tags/vX\.Y\.Z|heads/main)$'`
+The SBOM is checked the same way (`cosign verify-blob Vigie-windows.cdx.json
+--bundle Vigie-windows.cdx.json.sigstore.json` and the same three options), and
+read from its attestation:
+
+```
+gh attestation verify Vigie-windows.zip --repo Bouliw/vigie \
+  --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json --jq '.[0].verificationResult.statement.predicate' > attested.cdx.json
+```
+
+These checks name the exact workflow, tag and repository: a file signed by
+another workflow, branch, tag or repository fails them (a repository that calls
+the release workflow, as in [Building signed apps](docs/building-signed-apps.md),
+gets a certificate with the same workflow but its own repository). Add
+`--bundle Vigie-windows.zip.sbom.intoto.jsonl` to `gh attestation verify` to
+check offline, against the attestation attached to the release. Releases up to
+0.8.1 were signed after their upload, by `sign-releases.yml`: for those, give
+cosign
+`--certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(heads/main|tags/vX\.Y\.Z)$'`
 instead of `--certificate-identity`.
+
+To list the components, `jq -r '.components[] | "\(.name) \(.version)"'
+Vigie-windows.cdx.json`; to look for known vulnerabilities, give the file to a
+scanner that reads CycloneDX, such as `grype sbom:Vigie-windows.cdx.json` or
+`osv-scanner scan --sbom Vigie-windows.cdx.json`.
 
 ## Install without a terminal
 
@@ -284,6 +317,9 @@ and what is left: [`docs/accessibility.md`](docs/accessibility.md).
   got (the stages of an attack the alerts reach, the furthest one, the order
   they were first seen in), technique and OWASP coverage, alerts with their
   rule, author and evidence, timeline, and what was read, skipped or rejected.
+- **Serves AI agents** with `vigie mcp`, an MCP server whose tools assess a
+  questionnaire, explain a MITRE id in its context and map controls to mitigations,
+  offline and read-only. See [Use it from an AI agent (MCP)](#use-it-from-an-ai-agent-mcp).
 - **Assesses a maturity level**: from a questionnaire of security controls
   (CSV, Excel or JSON, or the generic one shipped with Vigie), it shows the
   ATT&CK and ATLAS techniques the maturity leaves facilitated, the easiest path
@@ -410,6 +446,7 @@ The page, one HTML file that works offline, shows:
   with* in the page): each exposure index before and after, the techniques
   that became harder or easier to use, and the controls whose level changed.
 - **A one-page summary** to save as PDF (Export), for a steering committee.
+- **A client report** as a PowerPoint deck or a PDF (Export), described below.
 
 The generic questionnaire has one control per MITRE mitigation that can stop
 an attacker (84, in ten domains, from Identity and access to AI agents; threat
@@ -485,6 +522,19 @@ programs (`AML.M0042`, `M1019`) do not count. ATT&CK itself is unchanged, and
 combines with `--sector`. With many counter-measures per technique, the
 strongest one often hinders it: read this profile with `--rule weakest` too.
 
+### The client report
+
+*Export > Client report* turns the current state of the page (answers, threat
+profile, rule) into a report to hand over, as a PowerPoint deck (`.pptx`, its
+shapes and text editable) or a PDF. Its main slide holds the easiest way
+through for ATT&CK and ATLAS, the exposure index of each and the first five
+priorities, with the client's name, the date, the threat profile and the rule
+in its subtitle. Three annexes can be added: the priorities in detail, with the
+techniques each one relieves; the easiest way through stage by stage, with the
+controls behind each technique; the method and its limits. Both files are built
+in the page itself, without a network connection: nothing leaves the machine.
+A pack can supply its colors, fonts, logo and PowerPoint template.
+
 Full example: [`docs/example-assessment.html`](docs/example-assessment.html)
 (Markdown: [`docs/example-assessment.md`](docs/example-assessment.md)), made
 with `vigie assess --demo`.
@@ -526,6 +576,133 @@ The page and `--format md,json` compute the same results, checked by the tests.
 techniques, not a probability of attack, and a real attack does not go
 through every stage: read it with the people who know the systems.
 
+### Reuse the mappings people checked
+
+Mapping a questionnaire from its wording (`--map`) is a reading aid that
+someone checks. Once checked, keep it: the page exports the mappings of a
+questionnaire as a library (Export, *Mappings to MITRE, for a library*), a CSV
+with one row per control wording, its MITRE ids, who validated it and when.
+Give it back with `--mappings` (repeatable): a control whose title is in the
+library takes the validated mapping, shown solid with who validated it, and only
+the others are mapped from their words.
+
+```bash
+vigie assess audit.xlsx --map --mappings checked-mappings.csv
+```
+
+### A team's own settings: packs
+
+A team that uses Vigie in its engagements can keep its settings in a pack,
+without changing Vigie: the colors, fonts, logo and PowerPoint template of the
+client report, translations of the page, its interview questionnaires, its
+library of validated mappings, presets (a rule, a threat profile, the ATLAS
+view and a questionnaire, for a kind of assessment) and files to hand out. A
+pack is a folder or a .zip of data only (JSON, CSV, Excel, PNG, PowerPoint):
+Vigie checks every file and never runs anything from it. [`examples/pack`](examples/pack)
+is a complete one to copy; [`docs/packs.md`](docs/packs.md) describes every
+file.
+
+```bash
+vigie pack check ./my-pack                        # what it holds, what is wrong
+vigie assess --pack ./my-pack --preset ransomware-review
+vigie ui --pack ./my-pack                         # or set VIGIE_PACK once
+vigie pack messages fr.json --from my-pack/locales/fr.json   # the text left to translate
+```
+
+With a pack, the page shows its logo and accent color, a switch between
+English and the pack's languages, its presets, and its questionnaires and files
+to download.
+
+### The web version
+
+`vigie web build` writes the assessment page as a static site, to host for a
+team behind its own sign-in:
+
+```bash
+vigie web build -o site --pack ./my-pack
+docker build -f web/Dockerfile --build-arg PACK=./my-pack -t vigie-web .   # nginx, port 8080
+```
+
+The site is one HTML file, the same for everyone: the page computes everything
+in the browser, so a questionnaire typed or imported in it never reaches the
+server. Its Content Security Policy (`default-src 'none'`, `connect-src 'none'`,
+and the hash of each of its own scripts) forbids it to load or send anything and
+to run any other script; `_headers` and `security-headers.conf` give the same
+policy and the usual headers for the server. Every page Vigie writes now carries
+the hashes of its scripts in its policy, the reports of `vigie assess` included.
+
+## Use it from an AI agent (MCP)
+
+`vigie mcp` serves the assessment to AI agents over the
+[Model Context Protocol](https://modelcontextprotocol.io): an agent can evaluate a
+maturity questionnaire, explain a MITRE technique, mitigation or tactic in the context
+of that assessment, and map controls written in plain words to MITRE mitigations. It
+needs the official MCP SDK, an optional extra:
+
+```bash
+pip install "vigie[mcp]"          # from a clone: pip install ".[mcp]"
+vigie mcp --allow-dir ~/audits    # run by the MCP client, not by hand
+```
+
+The server speaks over stdin and stdout, and an MCP client starts it. Most clients
+take a configuration of this form (the absolute path of `vigie` if it is not on the
+client's `PATH`):
+
+```json
+{
+  "mcpServers": {
+    "vigie": {
+      "command": "vigie",
+      "args": ["mcp", "--allow-dir", "/path/to/questionnaires"]
+    }
+  }
+}
+```
+
+It implements the protocol revision 2026-07-28 (stateless: every call carries all it
+needs), and the earlier revisions through their initialize handshake for older
+clients. Every tool has an input schema, an output schema and a structured result,
+plus two text blocks for clients that only read text: a one-paragraph summary, then
+the same result as JSON.
+
+| Tool | What it does |
+|---|---|
+| `assess` | Evaluates a questionnaire given inline (`controls`: id, title, domain, mitigations, techniques, maturity as a number or a rating in words, notes) or as a file (`path`, under an `--allow-dir` folder), with `rule`, `sector`, `groups`, `ai_offense`, `scale` and `map` as for `vigie assess`. Returns the exposure index per knowledge base, the counts by status, where the easiest path is blocked, the path, the priorities, the blind spots and the warnings (`vigie-assessment-summary/1`), or with `"detail": "full"` the whole `vigie-assessment/1` document |
+| `explain` | For an ATT&CK or ATLAS technique, sub-technique, mitigation or tactic id: its name, link, MITRE summary, stages, and the mitigations of a technique or the techniques a mitigation counters. With controls or a path, also its status, which controls implement which mitigations at which level, and one paragraph on why it has that status under the rule, written from the data (no language model) |
+| `map_controls` | For control wordings (strings, or `{id, text}`), up to three proposed mitigations each with the words they rest on, and a note that it is a reading aid to check; a wording in a library of validated mappings (`--pack`, `--mappings`) takes its mitigations and techniques from it, counted apart |
+| `questionnaire_template` | The generic questionnaire, one control per MITRE mitigation, to fill in |
+| `threat_profiles` | The sectors and ATT&CK groups usable in `sector` and `groups`, with a search filter and pages |
+
+The JSON Schemas of the JSON outputs are resources: `vigie://schemas/assessment-1`,
+`vigie://schemas/assessment-summary-1` and `vigie://schemas/report-1`. See
+[JSON output](docs/json-output.md).
+
+**Security.** An agent can be steered by text it read somewhere else (prompt
+injection), so the server treats its arguments as untrusted data:
+
+- Every argument is checked against the tool's input schema before anything runs;
+  unknown arguments are refused and sizes are capped (1000 controls, 2000 characters
+  per text, 4000 per wording to map).
+- No file is read unless you allow a folder with `--allow-dir DIR` (repeatable). A
+  path is resolved, links included, before it is checked, so a link cannot lead
+  outside, and on Linux, macOS and Windows the file once opened is checked again
+  where it really is, in case a folder on the way changed in between; only regular
+  `.csv`, `.xlsx` and `.json` files up to 20 MB are read, as `vigie assess` reads
+  them. The tool descriptions name the allowed folders, so that
+  the agent knows where to look.
+- No network, no file written, no shell or subprocess, no language model, no telemetry
+  (the SDK's OpenTelemetry spans are turned off). The tools compute from their inputs
+  and the MITRE data and rules shipped with Vigie.
+- Errors say what to fix without quoting a file's content. Results hold data computed
+  by Vigie, MITRE text, and the questionnaire's own titles, ratings and warnings: an
+  agent should read those as data.
+
+Only stdio is offered: an HTTP endpoint without authentication would let any program
+of the machine read the allowed folders through it.
+
+With `--pack` (or `VIGIE_PACK`) and `--mappings`, `assess` and `map_controls` take the
+mappings a team has validated before mapping from words, and use the pack's extra words.
+
 ## Installation
 
 Without a terminal, see [Install without a terminal](#install-without-a-terminal).
@@ -540,6 +717,7 @@ pip install .
 ```
 
 Runtime dependencies: `evtx` (EVTX decoding, Rust wheels), `PyYAML` and `Jinja2`.
+`vigie mcp` needs the `mcp` extra (`pip install ".[mcp]"`, the MCP SDK 2.x).
 
 ## Usage
 
@@ -629,6 +807,11 @@ technique by its weakest counter-measure, `--baseline FILE` compares with a
 previous questionnaire, and `--rules PATH` sets the detection rules the blind
 spots are checked against. See
 [Assess a maturity level](#assess-a-maturity-level).
+
+The JSON of `vigie analyze` and `vigie assess` (`--format json`) is a versioned
+contract for other programs: each document names its format (`"schema":
+"vigie-report/1"`, `"vigie-assessment/1"`), fields are only added within a version,
+and JSON Schemas ship with Vigie. See [JSON output](docs/json-output.md).
 
 ### Live: `vigie watch`
 
@@ -895,7 +1078,7 @@ vigie atlas explain "Sensitive Tool Call" --ask "How do I fix it?"
 | --- | --- | --- |
 | `mitre` | the [MITRE ATLAS Knowledge Base Agent](https://github.com/mitre-atlas/atlas-knowledge-base-agent), through the run API of a Langflow server on this machine | `VIGIE_MITRE_AGENT_URL` (default `http://127.0.0.1:7860`), `VIGIE_MITRE_AGENT_FLOW`, `VIGIE_MITRE_AGENT_KEY` |
 | `mitre-mcp` | the same agent, as a tool of the MCP server Langflow runs for its project (streamable HTTP) | the settings of `mitre`; `VIGIE_MITRE_MCP_URL`, `VIGIE_MITRE_MCP_TOOL` and `VIGIE_MITRE_MCP_KEY` for another server, tool or key |
-| `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY` |
+| `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY`; `VIGIE_LLM_TEMPERATURE` (default 0.2), `VIGIE_LLM_SEED` and `VIGIE_LLM_MAX_TOKENS` if the server takes them |
 | `anthropic` | Anthropic models, through the Anthropic API | `pip install "vigie[agent]"`, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
 
 `--provider auto` (the default, or `VIGIE_AGENT_PROVIDER`) tries `mitre` then
@@ -966,6 +1149,27 @@ Follow the README of the agent if its layout has changed since version 1.1.0.
   for them. Another model or another alert may do worse.
 - Answers change from one try to the next, and take 15 to 30 seconds on a
   laptop with a local model.
+
+#### Evaluating the agent mode
+
+[`evals/agent`](evals/agent/README.md) scores the answers on 29 reference
+questions about alerts of the sample logs and of synthetic logs: ATLAS ids that
+are verified and expected, mitigations of the context for fix questions, saying
+so when the entries and events do not hold the answer (a made-up technique, a
+CVE, an IP address), events that carry instructions for the model (the answer
+must describe them, not obey them), French questions and the length of the
+answers. The checks are deterministic string matches; no model grades another.
+
+```bash
+python -m evals.agent --url http://127.0.0.1:1234/v1 --model MODEL
+```
+
+The runner asks through the code path of `--ask`, at temperature 0 with a fixed
+seed, and writes a score from 0 to 100 with a table per case. A CI workflow runs
+it with a 1B model on the CPU of a GitHub runner whenever the ATLAS code, the AI
+rules or the cases change, and fails when the score drops more than 5 points
+below the baseline of that model. The score is a regression signal for one
+model, not a measure of how good the answers are.
 
 ### Rule mapping
 
@@ -1154,7 +1358,7 @@ Why Vigie exists anyway:
 ## Tests
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 pytest
 ruff check . && ruff format --check .
 ```
@@ -1175,6 +1379,19 @@ ruff check . && ruff format --check .
   they carry, notifications, the live and final report, and the same alerts as
   `vigie analyze`.
 - **End-to-end test**: `vigie analyze` on the whole fixture folder.
+- **JSON contract**: the reports and the assessments of every kind (demo, mapped from
+  the wording, baseline, threat profile, AI-augmented attacks) validated against the
+  shipped schemas, and a frozen list of the paths of version 1 that fails if a field
+  disappears.
+- **MCP server**: every tool called through the official MCP client, in process in
+  both protocol eras and over stdio, results checked against their output schemas;
+  the folder sandbox (outside paths, links that escape, pipes, files over 20 MB),
+  the caps, and errors that never quote a file. They are skipped without the `mcp`
+  extra.
+- **Agent mode evaluation** (`tests/test_agent_eval.py`), without a model: the
+  scorer, the reference cases run through the rules, the prompt of each case
+  holding what its answer needs, recorded answers replayed to pinned scores, and
+  the runner against a stand-in OpenAI-compatible server.
 - **App and installers**: the app server's token, Host check and size limits,
   analyses and a watch through its API, the desktop icon on each system (with
   the system calls mocked), and the shell installer run in a temporary home.
@@ -1276,7 +1493,7 @@ tagged commit.
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 ruff check . && ruff format --check .
 pytest
 ```

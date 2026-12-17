@@ -1,0 +1,672 @@
+"""The build of the standalone apps: the pack and signing settings of packaging/vigie.spec, the
+SBOM of an app, the pack check of the smoke test, and the pinning rules of the apps workflow."""
+
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "packaging" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+support = load("build_support")
+sbom = load("sbom")
+smoke = load("smoke_test")
+
+
+GENERIC = {"id": "generic", "title": "Generic", "file": "questionnaires/generic.csv"}
+
+
+def make_pack(folder: Path, manifest: object = None, files: dict[str, bytes] | None = None) -> Path:
+    folder.mkdir(parents=True)
+    if manifest is None:
+        manifest = {"pack_format": 1, "id": "acme", "version": "1.2.0", "questionnaires": [GENERIC]}
+    (folder / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+    files = {"questionnaires/generic.csv": b"id,control\n", **(files or {})}
+    for name, data in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+    return folder
+
+
+def with_download(name: str) -> dict:
+    return {"pack_format": 1, "id": "acme", "downloads": [{"title": "File", "file": name}]}
+
+
+class TestPack:
+    def test_datas_copy_every_file_under_vigie_pack(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        datas = support.pack_datas(pack)
+        assert sorted((Path(src).relative_to(pack).as_posix(), dest) for src, dest in datas) == [
+            ("questionnaires/generic.csv", str(Path("vigie_pack", "questionnaires"))),
+            ("vigie-pack.json", "vigie_pack"),
+        ]
+
+    def test_only_the_files_the_manifest_names(self, tmp_path):
+        extra = {"tools/helper.dll": b"MZ\x90\x00", "notes.txt": b"draft", ".git/config": b"x"}
+        pack = make_pack(tmp_path / "pack", files=extra)
+        root, files = support.pack_files(pack)
+        assert root == pack
+        assert [file.as_posix() for file in files] == [
+            "questionnaires/generic.csv",
+            "vigie-pack.json",
+        ]
+
+    def test_every_entry_that_names_a_file(self, tmp_path):
+        theme = {
+            "logo": {"file": "theme/logo.png", "box": [0, 0, 10, 10]},
+            "pptx": {"template": "theme/template.potx"},
+        }
+        files = {
+            "locales/fr.json": b"{}",
+            "theme/theme.json": json.dumps(theme).encode(),
+            "theme/logo.png": b"\x89PNG\r\n\x1a\n",
+            "theme/template.potx": b"PK\x03\x04",
+            "mappings/library.csv": b"control,mitigations\n",
+            "mappings/keywords.json": b"{}",
+            "downloads/guide.pdf": b"%PDF-1.7\n",
+            "downloads/unused.pdf": b"%PDF-1.7\n",
+        }
+        manifest = {
+            "pack_format": 1,
+            "id": "acme",
+            "locales": {"fr": "locales/fr.json"},
+            "theme": "theme/theme.json",
+            "questionnaires": [GENERIC],
+            "mappings": ["mappings/library.csv", "mappings/library.csv"],
+            "keywords": "mappings/keywords.json",
+            "downloads": [{"title": "Guide", "file": "downloads/guide.pdf"}],
+        }
+        pack = make_pack(tmp_path / "pack", manifest, files)
+        _, found = support.pack_files(pack)
+        named = set(files) - {"downloads/unused.pdf"}
+        assert {file.as_posix() for file in found} == named | {
+            "vigie-pack.json",
+            "questionnaires/generic.csv",
+        }
+        manifest["mappings"] = "mappings/library.csv"  # one file, without a list
+        (pack / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
+        assert Path("mappings", "library.csv") in support.pack_files(pack)[1]
+
+    def test_the_example_pack(self):
+        from vigie.packs import load_pack
+
+        example = ROOT / "examples" / "pack"
+        load_pack(example)
+        _, files = support.pack_files(example)
+        assert {file.as_posix() for file in files} == {
+            path.relative_to(example).as_posix() for path in example.rglob("*") if path.is_file()
+        }
+
+    def test_the_types_are_those_vigie_reads(self):
+        from vigie.assess.questionnaire import SUFFIXES
+        from vigie.packs import DOWNLOAD_TYPES
+
+        # Questionnaires, downloads, JSON (manifest, locales, keywords, theme), the logo, the
+        # template; mappings are CSV.
+        read = {*SUFFIXES, *DOWNLOAD_TYPES, ".json", ".png", ".pptx", ".potx"}
+        assert read == support.DATA_SUFFIXES
+
+    @pytest.mark.parametrize(
+        ("name", "data"),
+        [
+            ("downloads/guide.pdf", b"\xcf\xfa\xed\xfe" + bytes(28)),  # Mach-O
+            ("downloads/guide.pdf", b"\xca\xfe\xba\xbe" + bytes(28)),  # universal Mach-O
+            ("downloads/guide.docx", b"MZ\x90\x00" + bytes(60)),  # Windows
+            ("downloads/guide.txt", b"\x7fELF" + bytes(12)),  # Linux
+        ],
+    )
+    def test_a_program_is_refused_whatever_its_name(self, tmp_path, name, data):
+        pack = make_pack(tmp_path / "pack", with_download(name), {name: data})
+        with pytest.raises(support.BuildError, match="a program"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize("name", ["tools/helper.dll", "run.command", "guide.docm", "README"])
+    def test_data_types_only(self, tmp_path, name):
+        pack = make_pack(tmp_path / "pack", with_download(name), {name: b"text"})
+        with pytest.raises(support.BuildError, match="data only"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize(
+        "name", ["../secret.csv", "/etc/passwd.csv", "C:/secret.csv", "a\\b.csv", ".", "", 7]
+    )
+    def test_paths_stay_inside_the_pack(self, tmp_path, name):
+        pack = make_pack(tmp_path / "pack", with_download(name))
+        with pytest.raises(support.BuildError, match=r"inside the pack|relative path"):
+            support.pack_datas(pack)
+
+    def test_a_named_file_that_is_missing(self, tmp_path):
+        pack = make_pack(tmp_path / "pack", with_download("downloads/guide.pdf"))
+        with pytest.raises(support.BuildError, match=r"no file downloads/guide\.pdf"):
+            support.pack_datas(pack)
+
+    @pytest.mark.parametrize(
+        ("entry", "theme"),
+        [
+            ({"downloads": "guide.pdf"}, None),
+            ({"questionnaires": ["questionnaires/generic.csv"]}, None),
+            ({"locales": ["fr.json"]}, None),
+            ({"theme": "theme.json"}, ["not an object"]),
+            ({"theme": "theme.json"}, {"logo": "logo.png"}),
+            ({"theme": "theme.json"}, {"pptx": "template.pptx"}),
+        ],
+    )
+    def test_entries_of_the_wrong_shape(self, tmp_path, entry, theme):
+        files = {"theme.json": json.dumps(theme).encode()}
+        pack = make_pack(tmp_path / "pack", {"pack_format": 1, **entry}, files)
+        with pytest.raises(support.BuildError, match=r"must (be|map)|expected"):
+            support.pack_datas(pack)
+
+    def test_the_folder_that_holds_the_pack_is_accepted(self, tmp_path):
+        pack = make_pack(tmp_path / "artifact" / "acme")
+        assert support.find_pack(tmp_path / "artifact") == pack
+
+    def test_no_manifest(self, tmp_path):
+        (tmp_path / "empty").mkdir()
+        with pytest.raises(support.BuildError, match=r"no vigie-pack\.json"):
+            support.pack_datas(tmp_path / "empty")
+
+    @pytest.mark.parametrize("manifest", ["not json {", "[1]", '{"id": "x"}'])
+    def test_a_manifest_that_is_not_a_pack(self, tmp_path, manifest):
+        pack = make_pack(tmp_path / "pack")
+        (pack / "vigie-pack.json").write_text(manifest, encoding="utf-8")
+        with pytest.raises(support.BuildError, match=r"vigie-pack\.json"):
+            support.pack_datas(pack)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
+    @pytest.mark.parametrize("link", ["downloads/link.csv", "downloads"])
+    def test_a_symbolic_link_is_refused(self, tmp_path, link):
+        pack = make_pack(tmp_path / "pack", with_download("downloads/link.csv"))
+        secret = tmp_path / "secret"
+        secret.mkdir()
+        (secret / "link.csv").write_text("key", encoding="utf-8")
+        (pack / "downloads").mkdir()
+        if link == "downloads":
+            (pack / "downloads").rmdir()
+            (pack / "downloads").symlink_to(secret)  # a folder on the way
+        else:
+            (pack / link).symlink_to(secret / "link.csv")
+        with pytest.raises(support.BuildError, match="symbolic link"):
+            support.pack_datas(pack)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
+    def test_a_pack_that_is_a_link_is_refused(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        (tmp_path / "link").symlink_to(pack)
+        with pytest.raises(support.BuildError, match="not a directory"):
+            support.pack_datas(tmp_path / "link")
+
+    def test_size_limits(self, tmp_path, monkeypatch):
+        pack = make_pack(tmp_path / "pack")
+        monkeypatch.setattr(support, "MAX_PACK_FILES", 1)
+        with pytest.raises(support.BuildError, match="larger than"):
+            support.pack_datas(pack)
+
+    def test_environment(self, tmp_path):
+        assert support.bundle_pack({}) is None
+        assert support.bundle_pack({"VIGIE_BUNDLE_PACK": " "}) is None
+        assert support.bundle_pack({"VIGIE_BUNDLE_PACK": str(tmp_path)}) == tmp_path.resolve()
+
+
+class TestSigning:
+    def test_ad_hoc_without_identity(self, tmp_path):
+        options = support.signing_options({}, "darwin", tmp_path / "missing.plist")
+        assert options == {"codesign_identity": None, "entitlements_file": None}
+
+    def test_identity_with_the_default_entitlements(self):
+        default = ROOT / "packaging" / "entitlements.plist"
+        env = {"VIGIE_CODESIGN_IDENTITY": "Developer ID Application: Org (TEAM123456)"}
+        assert support.signing_options(env, "darwin", default) == {
+            "codesign_identity": "Developer ID Application: Org (TEAM123456)",
+            "entitlements_file": str(default),
+        }
+
+    def test_other_entitlements(self, tmp_path):
+        other = tmp_path / "test.plist"
+        other.write_text("<plist/>", encoding="utf-8")
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC", "VIGIE_ENTITLEMENTS_FILE": str(other)}
+        options = support.signing_options(env, "darwin", tmp_path / "default.plist")
+        assert options["entitlements_file"] == str(other.resolve())
+
+    def test_missing_entitlements_file(self, tmp_path):
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC", "VIGIE_ENTITLEMENTS_FILE": str(tmp_path / "x")}
+        with pytest.raises(support.BuildError, match="does not exist"):
+            support.signing_options(env, "darwin", tmp_path)
+
+    def test_entitlements_without_identity(self, tmp_path):
+        with pytest.raises(support.BuildError, match="needs VIGIE_CODESIGN_IDENTITY"):
+            support.signing_options({"VIGIE_ENTITLEMENTS_FILE": "x"}, "darwin", tmp_path)
+
+    def test_windows_is_signed_after_the_build(self, tmp_path):
+        env = {"VIGIE_CODESIGN_IDENTITY": "ABC"}
+        options = support.signing_options(env, "win32", tmp_path)
+        assert options == {"codesign_identity": None, "entitlements_file": None}
+
+    def test_entitlements_grant_no_exception(self):
+        import plistlib
+
+        with (ROOT / "packaging" / "entitlements.plist").open("rb") as handle:
+            assert plistlib.load(handle) == {}
+
+    def test_the_spec_reads_these_settings(self):
+        spec = (ROOT / "packaging" / "vigie.spec").read_text(encoding="utf-8")
+        assert "support.pack_datas(pack)" in spec
+        assert "**signing," in spec
+        assert "codesign_identity=None" not in spec
+
+
+ENVIRONMENT = {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+    "version": 1,
+    "metadata": {"component": {"bom-ref": "root-component", "name": "vigie", "type": "application",
+                               "version": "0.8.1"}},
+    "components": [
+        {"bom-ref": f"{name}=={version}", "name": name, "version": version, "type": "library",
+         "purl": f"pkg:pypi/{name.lower()}@{version}"}
+        for name, version in [("Jinja2", "3.1.6"), ("MarkupSafe", "3.0.4"), ("pip", "26.2.2"),
+                              ("pyinstaller", "6.22.3"), ("altgraph", "0.17.5")]
+    ],
+    "dependencies": [
+        {"ref": "Jinja2==3.1.6", "dependsOn": ["MarkupSafe==3.0.4"]},
+        {"ref": "MarkupSafe==3.0.4"},
+        {"ref": "pip==26.2.2"},
+        {"ref": "pyinstaller==6.22.3", "dependsOn": ["altgraph==0.17.5"]},
+        {"ref": "altgraph==0.17.5"},
+        {"ref": "root-component", "dependsOn": ["Jinja2==3.1.6"]},
+    ],
+}  # fmt: skip
+
+
+class TestSbom:
+    def test_only_what_the_app_holds(self, tmp_path):
+        pack = make_pack(tmp_path / "pack")
+        bom = sbom.make(ENVIRONMENT, {"jinja2", "markupsafe", "pyinstaller"}, pack)
+        names = [c["name"] for c in bom["components"]]
+        assert names == ["Jinja2", "MarkupSafe", "pyinstaller", "python", "acme"]
+        python = bom["components"][3]
+        assert python["cpe"].startswith("cpe:2.3:a:python:python:")
+        assert bom["components"][4] == {
+            "type": "data",
+            "bom-ref": "bundled-pack",
+            "name": "acme",
+            "version": "1.2.0",
+            "description": "Pack bundled as vigie_pack/",
+        }
+        graph = {entry["ref"]: entry.get("dependsOn", []) for entry in bom["dependencies"]}
+        assert graph["root-component"] == [
+            "Jinja2==3.1.6", "bundled-pack", "pyinstaller==6.22.3", "python-runtime"
+        ]  # fmt: skip
+        assert graph["pyinstaller==6.22.3"] == []  # altgraph only builds the app
+        assert "pip==26.2.2" not in graph
+        assert sbom.problems(bom, ["jinja2", "python", "acme"]) == []
+        assert ENVIRONMENT["components"][3].get("properties") is None  # the input is untouched
+
+    def test_a_pack_without_a_version(self, tmp_path):
+        manifest = {"pack_format": 1, "id": "acme", "questionnaires": [GENERIC]}
+        pack = make_pack(tmp_path / "pack", manifest)
+        component = sbom.pack_component(pack)
+        assert re.fullmatch(r"sha256:[0-9a-f]{16}", component["version"])
+        assert sbom.problems(sbom.make(ENVIRONMENT, {"jinja2"}, pack), ["acme"]) == []
+        (pack / "notes.txt").write_text("not bundled", encoding="utf-8")
+        assert sbom.pack_component(pack) == component  # the same files: the same version
+        (pack / "questionnaires" / "generic.csv").write_text("id,control\nC1,x\n", encoding="utf-8")
+        assert sbom.pack_component(pack)["version"] != component["version"]
+
+    def test_bundled_distributions_from_the_collected_files(self, tmp_path):
+        collected = tmp_path / "site" / "jinja2" / "__init__.py"
+        files = {os.path.realpath(collected): "jinja2", "/elsewhere/pip.py": "pip"}
+        assert sbom.bundled([str(collected), "/usr/lib/python3.13/os.py"], files) == {
+            "jinja2",
+            "pyinstaller",
+        }
+
+    def test_owners_of_the_installed_files(self):
+        from importlib import metadata
+
+        owners = sbom.owners(metadata.distributions())
+        assert owners[os.path.realpath(yaml.__file__)] == "pyyaml"
+
+    @pytest.mark.parametrize(
+        ("change", "problem"),
+        [
+            ({"bomFormat": "SPDX"}, "bomFormat"),
+            ({"specVersion": "1.2"}, "specVersion"),
+            ({"serialNumber": None}, "serialNumber"),
+            ({"metadata": {}}, "root component"),
+            ({"components": []}, "no components"),
+            ({"components": [{"name": "x", "bom-ref": "x"}]}, "no name, version"),
+            ({"dependencies": [{"ref": "ghost"}]}, "unknown component: ghost"),
+        ],
+    )
+    def test_problems(self, change, problem):
+        bom = {**ENVIRONMENT, **change}
+        assert any(problem in found for found in sbom.problems(bom))
+
+    def test_missing_expected_component(self):
+        assert sbom.problems(ENVIRONMENT, ["PyYAML"]) == ["missing components: pyyaml"]
+
+    def test_check_command(self, tmp_path, capsys):
+        good = tmp_path / "good.cdx.json"
+        good.write_text(json.dumps(ENVIRONMENT), encoding="utf-8")
+        assert sbom.main(["check", str(good), "--expect", "jinja2"]) == 0
+        bad = tmp_path / "bad.cdx.json"
+        bad.write_text("{", encoding="utf-8")
+        assert sbom.main(["check", str(bad)]) == 1
+        assert "not JSON" in capsys.readouterr().err
+
+    def test_schema_validation(self, tmp_path):
+        pytest.importorskip("cyclonedx.validation.json")
+        bom = sbom.make(ENVIRONMENT, {"jinja2"})
+        assert sbom.schema_problems(json.dumps(bom), "1.6") == []
+        bom["components"][0]["type"] = "spaceship"
+        assert sbom.schema_problems(json.dumps(bom), "1.6")
+
+
+class TestSmokePack:
+    def test_the_bundled_pack_matches(self, tmp_path):
+        pack = make_pack(tmp_path / "artifact" / "acme")
+        program = tmp_path / "dist" / "Vigie" / "Vigie.exe"
+        bundled = make_pack(program.parent / "_internal" / "vigie_pack")
+        smoke.check_pack(program, tmp_path / "artifact")
+        (bundled / "questionnaires" / "generic.csv").write_text("changed", encoding="utf-8")
+        with pytest.raises(smoke.Failed, match=r"differs.*generic.csv"):
+            smoke.check_pack(program, pack)
+
+    def test_macos_layout(self, tmp_path):
+        pack = make_pack(tmp_path / "acme")
+        program = tmp_path / "Vigie.app" / "Contents" / "MacOS" / "Vigie"
+        make_pack(tmp_path / "Vigie.app" / "Contents" / "Resources" / "vigie_pack")
+        smoke.check_pack(program, pack)
+
+    def test_no_pack_in_the_app(self, tmp_path):
+        pack = make_pack(tmp_path / "acme")
+        with pytest.raises(smoke.Failed, match="no vigie_pack"):
+            smoke.check_pack(tmp_path / "Vigie" / "Vigie.exe", pack)
+
+    def test_only_the_files_the_manifest_names(self, tmp_path):
+        pack = make_pack(tmp_path / "acme", files={"extra/left-out.dll": b"not a library"})
+        program = tmp_path / "dist" / "Vigie" / "Vigie.exe"
+        bundled = make_pack(program.parent / "_internal" / "vigie_pack")
+        smoke.check_pack(program, pack)  # the file named by nothing is not expected
+        (bundled / "extra").mkdir()
+        (bundled / "extra" / "left-out.dll").write_bytes(b"not a library")
+        with pytest.raises(smoke.Failed, match=r"differs.*left-out\.dll"):
+            smoke.check_pack(program, pack)
+
+
+@pytest.fixture(scope="module")
+def workflows():
+    folder = ROOT / ".github" / "workflows"
+    return {path.name: path.read_text(encoding="utf-8") for path in folder.glob("*.yml")}
+
+
+class TestWorkflows:
+    """What OpenSSF Scorecard checks (Pinned-Dependencies, Token-Permissions), kept as is."""
+
+    def test_actions_are_pinned_to_a_commit(self, workflows):
+        for name, text in workflows.items():
+            for line in re.findall(r"^\s*(?:- )?uses:\s*(\S.*)", text, flags=re.M):
+                if line.startswith("./"):
+                    continue
+                assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d[\w.]*", line), (
+                    name,
+                    line,
+                )
+
+    def test_apps_jobs_have_permissions_and_timeouts(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        assert apps["permissions"] == {"contents": "read"}
+        for job_id, job in apps["jobs"].items():
+            assert "permissions" in job, job_id
+            if "uses" not in job:
+                assert job["timeout-minutes"] <= 60, job_id
+
+    def test_reusable_interface(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        call = apps[True]["workflow_call"]  # PyYAML reads the key "on" as True
+        assert set(call["inputs"]) == {
+            "core-ref", "pack-artifact", "release", "test-signing", "windows-timestamp-url",
+            "environment",
+        }  # fmt: skip
+        # The two jobs that sign run in the caller's environment, when it names one.
+        for job_id in ("windows", "macos"):
+            assert apps["jobs"][job_id]["environment"] == "${{ inputs.environment }}"
+        assert all(not secret["required"] for secret in call["secrets"].values())
+        assert "test-signing" in apps[True]["workflow_dispatch"]["inputs"]
+
+    def test_nothing_of_the_pack_is_signed(self, workflows):
+        # Windows signs what it lists, macOS what PyInstaller takes for a library: the pack holds
+        # no program (packaging/build_support.py), and the jobs check it again.
+        windows = step(workflows["apps.yml"], "windows", "List the files to sign")["run"]
+        assert "vigie_pack" in windows
+        assert ".StartsWith(" in windows
+        macos = step(workflows["apps.yml"], "macos", "Check the bundle and its signature")["run"]
+        assert "-path '*/vigie_pack/*'" in macos
+        assert "Mach-O" in macos
+
+    @pytest.mark.parametrize(
+        ("job", "checked", "removed"),
+        [
+            ("windows", "Check the signatures", "Remove the signing key"),
+            ("macos", "Check the bundle and its signature", "Remove the signing keychain"),
+        ],
+    )
+    def test_the_signing_key_is_gone_before_the_app_runs(self, workflows, job, checked, removed):
+        steps = yaml.safe_load(workflows["apps.yml"])["jobs"][job]["steps"]
+        names = [s.get("name") for s in steps]
+        position = names.index(removed)
+        assert names[position - 1] == checked
+        assert steps[position]["if"] == "always()"
+        keys = re.compile(r"Import-PfxCertificate|security import")
+        assert any(keys.search(s.get("run", "")) for s in steps[:position])
+        assert not any(keys.search(s.get("run", "")) for s in steps[position + 1 :])
+        # And again at the end, whatever happened.
+        assert steps[-1]["if"] == "always()"
+        assert steps[-1]["name"].startswith("Remove the signing")
+
+    def test_pages_publish_only_the_page_and_robots_txt(self, workflows, tmp_path):
+        from vigie.web import build
+
+        # GitHub Pages cannot send the headers of the header files: they would only be published.
+        steps = yaml.safe_load(workflows["pages.yml"])["jobs"]["build"]["steps"]
+        upload = next(s for s in steps if "upload-pages-artifact" in s.get("uses", ""))
+        folder = upload["with"]["path"]
+        script = step(workflows["pages.yml"], "build", "Build the page")["run"]
+        copied = re.findall(rf"^cp (.+) {re.escape(folder)}/$", script, flags=re.M)
+        names = {Path(source).name for line in copied for source in line.split()}
+        assert names == {"index.html", "robots.txt"}
+        assert names <= {path.name for path in build(tmp_path / "site").files}
+
+    def test_signing_secrets_never_reach_a_shell_command_line(self, workflows):
+        for line in workflows["apps.yml"].splitlines():
+            if "secrets." in line:
+                assert re.match(r"\s+[\w-]+: \$\{\{", line), line
+
+    def test_requirements_are_hashed(self):
+        for name in ("apps.txt", "sbom.txt"):
+            lines = (ROOT / ".github" / "requirements" / name).read_text(encoding="utf-8")
+            lines = lines.splitlines()
+            pins = [n for n, line in enumerate(lines) if re.match(r"[a-z0-9][\w.-]*==", line)]
+            assert pins, name
+            for n in pins:
+                assert lines[n + 1].strip().startswith("--hash=sha256:"), (name, lines[n])
+
+
+# The macOS and Linux shells run the workflow scripts below; on Windows, "bash" is often the WSL
+# launcher with no Linux inside.
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="the workflow scripts need bash on macOS or Linux",
+)
+
+
+def step(workflow: str, job: str, name: str) -> dict:
+    found = yaml.safe_load(workflow)["jobs"][job]["steps"]
+    return next(s for s in found if s.get("name") == name)
+
+
+def run_step(script: str, env: dict[str, str], tmp_path: Path) -> tuple[int, dict[str, str]]:
+    """Run a step's script as the runner does (bash -eo pipefail), with its outputs."""
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), **env},
+        timeout=60,
+        check=False,
+    )
+    lines = output.read_text(encoding="utf-8").splitlines()
+    return result.returncode, dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+PLAN = {
+    "GITHUB_SHA": "a" * 40,
+    "GITHUB_EVENT_NAME": "push",
+    "GITHUB_REF": "refs/tags/v1.0.0",
+    "GITHUB_REF_TYPE": "tag",
+    "GITHUB_REF_NAME": "v1.0.0",
+    "JOB_WORKFLOW_SHA": "b" * 40,
+    "CORE_REF": "",
+    "PACK_ARTIFACT": "",
+    "RELEASE": "false",
+    "TEST_PACK": "false",
+}
+
+
+@needs_bash
+class TestWhatToBuild:
+    """The plan job of the apps workflow: its commit in this repository, Bouliw/vigie otherwise."""
+
+    @pytest.fixture
+    def plan(self, workflows, tmp_path):
+        name = "Choose the source, the pack and whether to release"
+        script = step(workflows["apps.yml"], "plan", name)["run"]
+        return lambda **env: run_step(script, {**PLAN, **env}, tmp_path)
+
+    def test_a_version_tag_of_this_repository(self, plan):
+        code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie")
+        assert code == 0
+        assert out["repository"] == "Bouliw/vigie"
+        assert out["ref"] == "a" * 40
+        assert (out["own-release"], out["release"]) == ("true", "true")
+
+    def test_a_caller_whose_workflow_is_also_named_apps_yml(self, plan):
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps",
+            GITHUB_WORKFLOW_REF="org/apps/.github/workflows/apps.yml@refs/tags/v1.0.0",
+            WORKFLOW_REF="org/apps/.github/workflows/apps.yml@refs/tags/v1.0.0",
+            JOB_WORKFLOW_REPOSITORY="Bouliw/vigie",
+            RELEASE="true",
+        )
+        assert code == 0
+        assert out["repository"] == "Bouliw/vigie"
+        assert out["ref"] == "b" * 40  # the commit in the caller's uses:, not the caller's
+        assert (out["own-release"], out["release"]) == ("false", "true")
+
+    def test_core_ref(self, plan):
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie", CORE_REF="v0.9.0"
+        )
+        assert (code, out["ref"]) == (0, "v0.9.0")
+
+    def test_no_job_context(self, plan):
+        code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="")
+        assert code == 1
+        assert out == {}
+
+
+def shell_commands(text: str, program: str) -> list[list[str]]:
+    """The ``program`` commands of a document or a workflow's comments, continuations joined."""
+    lines = [re.sub(r"^\s*#\s?", "", line) for line in text.splitlines()]
+    joined = re.sub(r"\\\n\s*", " ", "\n".join(lines))
+    return [shlex.split(line) for line in joined.splitlines() if line.strip().startswith(program)]
+
+
+def option(command: list[str], name: str) -> str | None:
+    return command[command.index(name) + 1] if name in command else None
+
+
+DOCUMENTS = ["README.md", "docs/building-signed-apps.md", ".github/workflows/sign-releases.yml"]
+SIGNER = "https://github.com/Bouliw/vigie/.github/workflows/sign-releases.yml@"
+
+
+class TestCheckingADownload:
+    """The documented checks of a download: the workflow that signed it and the repository that ran
+    it, since a repository that calls the workflow gets a certificate with the same workflow."""
+
+    @pytest.mark.parametrize("document", DOCUMENTS)
+    def test_cosign_checks_the_workflow_and_the_repository(self, document):
+        text = (ROOT / document).read_text(encoding="utf-8")
+        commands = shell_commands(text, "cosign verify-blob")
+        assert commands
+        for command in commands:
+            identity = re.compile(option(command, "--certificate-identity-regexp"))
+            assert identity.pattern.startswith(r"^https://github\.com/Bouliw/vigie/\.github/")
+            assert identity.search(SIGNER + "refs/tags/v1.0.0")
+            assert not identity.search(SIGNER.replace("sign-releases", "apps") + "refs/tags/v1.0.0")
+            repository = option(command, "--certificate-github-workflow-repository")
+            assert repository == ("<org>/<repo>" if "building" in document else "Bouliw/vigie")
+            issuer = option(command, "--certificate-oidc-issuer")
+            assert issuer == "https://token.actions.githubusercontent.com"
+
+    def test_this_repository_signs_on_main_and_version_tags_only(self, workflows):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        command = shell_commands(readme, "cosign")[0]
+        identity = re.compile(option(command, "--certificate-identity-regexp"))
+        # Releases up to v0.7.0 were signed from main, by hand.
+        for ref in ("refs/heads/main", "refs/tags/v0.7.0", "refs/tags/v1.0.0"):
+            assert identity.search(SIGNER + ref), ref
+        for ref in ("refs/heads/main2", "refs/heads/dev", "refs/tags/latest", "refs/pull/1/merge"):
+            assert not identity.search(SIGNER + ref), ref
+        # The workflow refuses to sign elsewhere, with the same pattern.
+        script = step(workflows["sign-releases.yml"], "sign", "Sign the release files")["run"]
+        guard = re.search(r'\[\[ "\$GITHUB_REF" =~ (\S+) \]\]', script).group(1)
+        assert identity.pattern.endswith("@" + guard.lstrip("^"))
+
+    @pytest.mark.parametrize("document", DOCUMENTS)
+    def test_attestations_name_the_workflow_that_built_the_zip(self, document):
+        text = (ROOT / document).read_text(encoding="utf-8")
+        commands = shell_commands(text, "gh attestation verify")
+        assert commands
+        for command in commands:
+            assert option(command, "--repo") in ("Bouliw/vigie", "<org>/<repo>")
+            assert option(command, "--signer-workflow") == "Bouliw/vigie/.github/workflows/apps.yml"
+
+
+@needs_bash
+class TestSigningRefs:
+    @pytest.fixture
+    def sign(self, workflows, tmp_path):
+        script = step(workflows["sign-releases.yml"], "sign", "Sign the release files")["run"]
+        # Only the check that comes first: the rest needs gh and cosign.
+        script = script.split('if [ -z "$TAGS" ]', 1)[0] + "echo checked\n"
+        return lambda **env: run_step(script, env, tmp_path)[0]
+
+    def test_this_repository(self, sign):
+        here = {"GITHUB_REPOSITORY": "Bouliw/vigie", "WORKFLOW_REPOSITORY": "Bouliw/vigie"}
+        assert sign(**here, GITHUB_REF="refs/tags/v1.0.0") == 0
+        assert sign(**here, GITHUB_REF="refs/heads/main") == 0
+        assert sign(**here, GITHUB_REF="refs/heads/feature") == 1
+
+    def test_a_calling_repository_signs_on_its_own_tags(self, sign):
+        caller = {"GITHUB_REPOSITORY": "org/apps", "WORKFLOW_REPOSITORY": "Bouliw/vigie"}
+        assert sign(**caller, GITHUB_REF="refs/tags/release-2027") == 0

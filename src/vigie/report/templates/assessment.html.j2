@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Vigie {{ meta.vigie_version }}">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{ csp_script }}; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>{{ tx("assess.doc_title", title=title_text) }}</title>
-<script>
+<script id="vigie-boot">
 document.documentElement.className = window.self !== window.top ? "js framed" : "js";
 try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "light" || vigieTheme === "dark") { document.documentElement.setAttribute("data-theme", vigieTheme); } } catch (e) {}
 </script>
@@ -30,6 +30,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <symbol id="i-target" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></symbol>
   <symbol id="i-compare" viewBox="0 0 16 16"><path d="M5 2.5v11M11 2.5v11M2.5 5.5 5 3l2.5 2.5M8.5 10.5 11 13l2.5-2.5"/></symbol>
   <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+  <symbol id="i-pack" viewBox="0 0 16 16"><path d="M2.5 5 8 2.2 13.5 5v6L8 13.8 2.5 11zM2.5 5 8 7.8 13.5 5M8 7.8v6"/></symbol>
   <symbol id="i-ext" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 7 9M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></symbol>
   <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
 </svg>
@@ -235,11 +236,14 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
 <script type="application/json" id="vigie-data">{{ payload | tojson }}</script>
 <script type="application/json" id="vigie-i18n">{{ i18n_json() }}</script>
 <script type="application/json" id="vigie-sources">{{ sources_json() }}</script>
-<script>
+<script id="vigie-shared">
 {% include "_i18n.js.j2" %}
 {% include "_shared.js.j2" %}
 </script>
-<script>
+<script id="vigie-restitution">
+{% include "_restitution.js.j2" %}
+</script>
+<script id="vigie-page">
 {% include "_assess.js.j2" %}
 </script>
 </body>

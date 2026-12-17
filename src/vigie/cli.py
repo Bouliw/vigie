@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import gc
 import json
 import os
@@ -48,7 +49,12 @@ from vigie.assess.references import data_info as references_info
 from vigie.assess.render import render_html as render_assessment_html
 from vigie.assess.render import render_json as render_assessment_json
 from vigie.assess.render import render_markdown as render_assessment_markdown
-from vigie.assess.suggest import map_questionnaire
+from vigie.assess.suggest import (
+    map_questionnaire,
+    merge_keywords,
+    normalized_keywords,
+    raw_keywords,
+)
 from vigie.assess.trace import Trace, package_digest, rules_digest
 from vigie.atlas import agent, default_atlas_data
 from vigie.atlas.context import render_text, technique_context
@@ -57,7 +63,7 @@ from vigie.collect import detect_format
 from vigie.demo import DEMO_LOGS, DEMO_YEAR, DEMOS, Demo, demo_for
 from vigie.i18n import LANGS
 from vigie.models import LEVELS
-from vigie.packs import Pack, PackError, find_pack
+from vigie.packs import Pack, PackError, Preset, find_pack
 from vigie.parsers import unifiedlog
 from vigie.report.builder import CARDS_PER_RULE, Report, build_report
 from vigie.report.render import write_html, write_json, write_markdown
@@ -116,6 +122,7 @@ examples:
   vigie rules                         list the detection rules
   vigie atlas explain AML.T0051       what MITRE ATLAS says about a technique
   vigie atlas explain 1 --ask "How do I fix it?"   ask a local model about an alert
+  vigie mcp --allow-dir ./audits      serve the assessment tools to an AI agent (MCP)
   vigie shortcut --remove             remove the desktop icon of the app
 """
 
@@ -126,7 +133,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return EXIT_USAGE
-    if args.command != "shortcut":
+    if args.command not in ("shortcut", "mcp"):  # an MCP client starts mcp: no icon
         _first_run()
     try:
         return args.handler(args)
@@ -493,7 +500,7 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--rule",
         choices=("strongest", "weakest"),
-        default="strongest",
+        default=None,
         help="how a technique's level follows from its mitigations: as hard as the strongest "
         "assessed one (default) or the weakest, so that a mature control no longer hides an "
         "immature one",
@@ -524,6 +531,26 @@ def _parser() -> argparse.ArgumentParser:
         help="comma-separated list of html, md and json (default: html,md)",
     )
     evaluate.add_argument(
+        "--mappings",
+        action="append",
+        dest="links",
+        type=Path,
+        metavar="FILE",
+        help="a mapping library (the same as --links): its validated links come before any "
+        "word is read; repeatable",
+    )
+    evaluate.add_argument(
+        "--questionnaire",
+        metavar="ID",
+        help="with a pack and no ANSWERS: start from this questionnaire of the pack",
+    )
+    evaluate.add_argument(
+        "--preset",
+        metavar="ID",
+        help="with a pack: its preset of rule, threat profile, ATLAS profile and questionnaire "
+        "(options given on the command line win)",
+    )
+    evaluate.add_argument(
         "--no-open", action="store_true", help="do not open the page in the browser"
     )
     evaluate.add_argument(
@@ -536,6 +563,61 @@ def _parser() -> argparse.ArgumentParser:
     _pack_argument(evaluate)
     _plain_argument(evaluate)
     evaluate.set_defaults(handler=_assess)
+
+    web = commands.add_parser(
+        "web",
+        help="the assessment as a static web site, to host behind your sign-in",
+        description="Write the assessment page as a static site (one HTML file, with its HTTP "
+        "headers for nginx and for hosts that read a _headers file). Everything is computed "
+        "in the browser: the server sends the same page to everyone and receives nothing, and "
+        "the page's Content Security Policy forbids it to send anything anywhere.",
+    )
+    web_commands = web.add_subparsers(dest="web_command", metavar="build", required=True)
+    web_build = web_commands.add_parser("build", help="write the site to a folder")
+    web_build.add_argument(
+        "-o", "--output", type=Path, default=Path("vigie-web"), help="folder (default: ./vigie-web)"
+    )
+    web_build.add_argument("--title", help="title of the questionnaire on the page")
+    web_build.add_argument(
+        "--questionnaire", metavar="ID", help="start from this questionnaire of the pack"
+    )
+    web_build.add_argument(
+        "--preset", metavar="ID", help="start with this preset of the pack (rule, profiles)"
+    )
+    _pack_argument(web_build)
+    web_build.set_defaults(handler=_web_build)
+
+    packs = commands.add_parser(
+        "pack",
+        help="check a pack, or list the text of the page for its translations",
+        description="A pack is a team's own settings for Vigie, as data only: theme and "
+        "PowerPoint template of the client report, translations of the page, questionnaires, "
+        "a library of validated mappings to MITRE, presets and files to download.",
+    )
+    pack_commands = packs.add_subparsers(
+        dest="pack_command", metavar="check|messages", required=True
+    )
+    pack_check = pack_commands.add_parser("check", help="read a pack and say what it holds")
+    pack_check.add_argument("path", type=Path, help="the pack: a folder or a .zip")
+    pack_check.add_argument(
+        "--strict",
+        action="store_true",
+        help="also fail on warnings and on text of the page a locale leaves in English",
+    )
+    pack_messages = pack_commands.add_parser(
+        "messages",
+        help="write the English text of the page, to translate (JSON: English -> translation)",
+    )
+    pack_messages.add_argument("output", type=Path, help="the JSON file to write")
+    pack_messages.add_argument(
+        "--from",
+        dest="existing",
+        type=Path,
+        metavar="LOCALE",
+        help="a locale file whose translations to keep (the rest is left empty)",
+    )
+    pack_messages.set_defaults(handler=_pack_messages)
+    pack_check.set_defaults(handler=_pack_check)
 
     icon = commands.add_parser(
         "shortcut",
@@ -600,6 +682,41 @@ def _parser() -> argparse.ArgumentParser:
         help="who answers --ask (default: auto, or VIGIE_AGENT_PROVIDER)",
     )
     explain.set_defaults(handler=_explain)
+
+    server = commands.add_parser(
+        "mcp",
+        help="serve the assessment tools to an AI agent (Model Context Protocol, stdio)",
+        description="Run an MCP server on stdin and stdout, for an MCP client to start: an AI "
+        "agent can then assess a maturity questionnaire (assess), explain a MITRE ATT&CK or "
+        "ATLAS technique, mitigation or tactic in the context of an assessment (explain), "
+        "propose MITRE mitigations for control wordings (map_controls), get the generic "
+        "questionnaire (questionnaire_template) and list the sectors and groups of threat "
+        "profiles (threat_profiles). The JSON Schemas of Vigie's JSON outputs are resources "
+        "(vigie://schemas/assessment-1, vigie://schemas/report-1). Offline: no network, no "
+        "file written, and no file read outside the folders given with --allow-dir. Needs "
+        'the MCP SDK: pip install "vigie[mcp]".',
+        epilog='MCP client configuration: {"mcpServers": {"vigie": {"command": "vigie", '
+        '"args": ["mcp", "--allow-dir", "/path/to/questionnaires"]}}}. The agent\'s arguments '
+        "are treated as untrusted data: sizes are capped and errors never quote a file.",
+    )
+    server.add_argument(
+        "--allow-dir",
+        action="append",
+        type=Path,
+        metavar="DIR",
+        help="folder whose questionnaires (.csv, .xlsx, .json, up to 20 MB) the tools may "
+        "read, subfolders included; repeatable. Without it, controls are given inline and "
+        "no file is read",
+    )
+    server.add_argument(
+        "--mappings",
+        action="append",
+        type=Path,
+        metavar="CSV",
+        help="a library of validated mappings: the tools take them before mapping from words",
+    )
+    _pack_argument(server)
+    server.set_defaults(handler=_mcp)
     return parser
 
 
@@ -650,13 +767,52 @@ def _report_lang_argument(parser: argparse.ArgumentParser) -> None:
     _pack_argument(parser)
 
 
-def _pack_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--pack",
-        metavar="PATH",
-        help="brand pack (a folder with a pack.json): colors, font and logo of the pages; "
-        "default: $VIGIE_PACK, or a pack folder in Vigie's data folder",
+
+MCP_HINT = 'vigie: vigie mcp needs the MCP SDK 2.x: pip install "vigie[mcp]"'
+
+
+def _mcp(args: argparse.Namespace) -> int:
+    try:
+        import mcp.server  # noqa: F401  (the optional extra)
+    except ImportError:
+        print(MCP_HINT, file=sys.stderr)
+        return EXIT_USAGE
+    if not _mcp_sdk_supported():
+        print(MCP_HINT, file=sys.stderr)
+        return EXIT_USAGE
+    folders = args.allow_dir or []
+    for folder in folders:
+        if not folder.is_dir():
+            raise UsageError(f"--allow-dir: {folder} is not a folder")
+    from vigie.mcp_server import serve
+
+    pack = _pack(args.pack)
+    library = MappingLibrary()
+    if pack is not None:
+        library = library.merged(pack.library)
+    if args.mappings:
+        try:
+            library = library.merged(load_libraries(args.mappings))
+        except LibraryError as exc:
+            raise UsageError(f"--mappings: {exc}") from exc
+    words = (
+        normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
+        if pack is not None and pack.keywords
+        else None
     )
+    return serve(folders, library or None, words)
+
+
+def _mcp_sdk_supported() -> bool:
+    """Whether the installed MCP SDK is a 2.x from 2.3 (the 1.x API differs)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        found = version("mcp")
+    except PackageNotFoundError:  # bundled without its metadata: trust the import
+        return True
+    parts = [int(part) for part in found.split(".")[:2] if part.isdigit()]
+    return len(parts) == 2 and parts[0] == 2 and parts[1] >= 3
 
 
 def _explain(args: argparse.Namespace) -> int:
@@ -1110,8 +1266,17 @@ def _assess(args: argparse.Namespace) -> int:
         return _write_template(console, args.template)
     formats = _formats(args.format)
     _check_output(args.output)
-    pack = _pack(args.pack) if "html" in formats else None
+    pack = _pack(args.pack)
     lang = _lang(args.lang, pack)
+    preset = _preset(pack, args.preset)
+    if preset is not None:
+        args.rule = args.rule or preset.rule
+        if not (args.sector or args.group):
+            args.sector = preset.sector or None
+            args.group = list(preset.groups) or None
+        args.ai_offense = args.ai_offense or preset.ai_offense
+        args.questionnaire = args.questionnaire or preset.questionnaire or None
+    args.rule = args.rule or "strongest"
     logs, year = args.logs, None
     example = None
     if args.demo is not None:  # "" for the generic sample, else a sector example
@@ -1126,6 +1291,11 @@ def _assess(args: argparse.Namespace) -> int:
         if args.answers:
             questionnaire = questionnaires.load(args.answers, scale=scale, unmapped_ok=True)
             trace.add_file("questionnaire", args.answers)
+        elif args.questionnaire:
+            questionnaire = _pack_questionnaire(pack, args.questionnaire)
+            trace.rules["pack questionnaire"] = f"{pack.id} {pack.version}: {args.questionnaire}"
+            if not args.map and any(not c.maps_to_something for c in questionnaire.controls):
+                args.map = True  # a pack's questionnaire may rely on its mapping library
         else:
             questionnaire = questionnaires.generic()
             trace.rules["generic questionnaire"] = package_digest("questionnaire.csv")
@@ -1407,11 +1577,16 @@ def _write_template_file(questionnaire: questionnaires.Questionnaire, path: Path
 def _mapped_csv(
     questionnaire: questionnaires.Questionnaire, suggested: dict[str, list[dict[str, Any]]]
 ) -> str:
-    """The questionnaire with the proposed mitigations, and on what words each rests."""
+    """The questionnaire with the proposed mitigations, and on what words each rests; a
+    control a mapping library maps says so instead."""
     rows = questionnaires.to_rows(questionnaire)
     rows[0].append("mapped by vigie")
     for row, control in zip(rows[1:], questionnaire.controls, strict=True):
         found = suggested.get(control.id, [])
+        library = _library_links(control)
+        if library and not found:
+            row.append(f"validated{_validated_by(library[0])} (mapping library)")
+            continue
         row.append(
             "; ".join(
                 f"{s['mitigation']} {s['confidence']} ({', '.join(map(str, s['terms']))})"
@@ -1422,6 +1597,16 @@ def _mapped_csv(
     return safeio.csv_text(rows)
 
 
+def _library_links(control: questionnaires.Control) -> list[questionnaires.Link]:
+    """The links a mapping library gave a control, that count."""
+    return [link for link in control.links if link.source == "library" and link.active]
+
+
+def _validated_by(link: questionnaires.Link) -> str:
+    who = f" by {link.validated_by}" if link.validated_by else ""
+    return who + (f" on {link.validated_on}" if link.validated_on else "")
+
+
 def _mapping_summary(
     console: Console,
     questionnaire: questionnaires.Questionnaire,
@@ -1429,11 +1614,124 @@ def _mapping_summary(
 ) -> None:
     unmapped = [c for c in questionnaire.controls if not c.maps_to_something]
     likely = sum(1 for found in suggested.values() if found[0]["confidence"] == "likely")
+    library = sum(1 for c in questionnaire.controls if _library_links(c))
+    known = f"{library} control(s) took a validated mapping; " if library else ""
     console.print(
-        f"Mapped {len(suggested)} control(s) from their wording ({likely} likely, "
+        f"{known}Mapped {len(suggested)} control(s) from their wording ({likely} likely, "
         f"{len(suggested) - likely} possible); {len(unmapped)} left unmapped. Check "
         "questionnaire-mapped.csv (or the page), correct it, and run vigie assess on it."
     )
+
+
+def _web_build(args: argparse.Namespace) -> int:
+    from vigie.web import build
+
+    pack = _pack(args.pack)
+    preset = _preset(pack, args.preset)
+    questionnaire_id = args.questionnaire or (preset.questionnaire if preset else "")
+    questionnaire = _pack_questionnaire(pack, questionnaire_id) if questionnaire_id else None
+    _check_output(args.output)
+    try:
+        site = build(args.output, pack, questionnaire, preset, args.title)
+    except ProfileError as exc:
+        raise UsageError(f"preset {preset.id if preset else ''}: {exc}") from exc
+    for path in site.files:
+        print(path)
+    print(
+        f"Serve {site.index.parent} as static files, with the headers of security-headers.conf "
+        "(nginx) or _headers; nothing else is needed."
+    )
+    return 0
+
+
+def _pack_check(args: argparse.Namespace) -> int:
+    from vigie.packs import load_pack
+    from vigie.packs.messages import missing
+
+    try:
+        pack = load_pack(args.path)
+    except (PackError, OSError) as exc:
+        print(f"vigie: {exc}", file=sys.stderr)
+        return 1
+    print(f"{pack.name} ({pack.id}{' ' + pack.version if pack.version else ''})")
+    if pack.description:
+        print(f"  {pack.description}")
+    locales = ", ".join(sorted(pack.locales)) or "none"
+    print(f"  locales: {locales} (default: {pack.default_locale or 'en'})")
+    template = "yes" if pack.theme["pptx"]["template"] else "no"
+    print(f"  theme: {pack.theme['name']}, PowerPoint template: {template}")
+    print(f"  questionnaires: {', '.join(q.id for q in pack.questionnaires) or 'none'}")
+    print(f"  validated mappings: {len(pack.library)}")
+    print(f"  presets: {', '.join(p.id for p in pack.presets) or 'none'}")
+    print(f"  downloads: {', '.join(d.name for d in pack.downloads) or 'none'}")
+    problems = list(pack.warnings)
+    knowledge = default_knowledge()
+    for preset in pack.presets:
+        if not (preset.sector or preset.groups):
+            continue
+        try:
+            knowledge.profile(preset.sector, list(preset.groups))
+        except ProfileError as exc:
+            problems.append(f"preset {preset.id}: {exc}")
+    gaps = {lang: missing(messages) for lang, messages in pack.locales.items()}
+    for problem in problems:
+        print(f"  warning: {problem}")
+    for lang, left in gaps.items():
+        if left:
+            print(f"  {lang}: {len(left)} text(s) left in English, e.g. {left[0][:70]!r}")
+    if args.strict and (problems or any(gaps.values())):
+        return 1
+    return 0
+
+
+def _pack_messages(args: argparse.Namespace) -> int:
+    from vigie.packs.messages import catalog
+
+    existing: dict[str, str] = {}
+    if args.existing:
+        try:
+            data = json.loads(args.existing.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise UsageError(f"--from: {exc}") from exc
+        if isinstance(data, dict):
+            existing = {k: v for k, v in data.items() if isinstance(v, str)}
+    out = catalog(existing)
+    args.output.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    left = sum(1 for k, v in out.items() if not k.startswith("_") and v == "")
+    print(f"Wrote {len(out) - 2} texts to {args.output} ({left} to translate).")
+    return 0
+
+
+def _pack_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pack",
+        metavar="PATH",
+        help="a pack (a folder or a .zip with vigie-pack.json): a team's theme, languages, "
+        "questionnaires, validated mappings and presets; default: $VIGIE_PACK, a pack folder "
+        "in Vigie's data folder, or the pack bundled in the app",
+    )
+
+
+def _preset(pack: Pack | None, preset_id: str | None) -> Preset | None:
+    if not preset_id:
+        return None
+    if pack is None:
+        raise UsageError("--preset needs a pack", "add --pack PATH or set VIGIE_PACK")
+    found = next((p for p in pack.presets if p.id == preset_id), None)
+    if found is None:
+        names = ", ".join(p.id for p in pack.presets) or "none"
+        raise UsageError(f"the pack has no preset {preset_id!r} (it has: {names})")
+    return found
+
+
+def _pack_questionnaire(pack: Pack | None, questionnaire_id: str) -> questionnaires.Questionnaire:
+    if pack is None:
+        raise UsageError("--questionnaire needs a pack", "add --pack PATH or set VIGIE_PACK")
+    found = pack.questionnaire(questionnaire_id)
+    if found is None:
+        names = ", ".join(q.id for q in pack.questionnaires) or "none"
+        raise UsageError(f"the pack has no questionnaire {questionnaire_id!r} (it has: {names})")
+    return copy.deepcopy(found.questionnaire)
 
 
 def _assessment_summary(console: Console, assessment: Assessment, with_logs: bool) -> None:

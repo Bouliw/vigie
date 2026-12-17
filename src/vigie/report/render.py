@@ -53,6 +53,7 @@ from vigie.report.builder import (
 )
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
+from vigie.schemas import REPORT_FORMAT
 
 # "&" too: a Markdown viewer reads "&ZeroWidthSpace;" as the invisible character it names.
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#&])")
@@ -538,6 +539,10 @@ def write_json(report: Report, out: TextIO) -> None:
 
 
 def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
+    """The fields of the JSON report, in order. Version 1 of the format, documented in
+    docs/json-output.md: within version 1 fields are only added, and
+    ``src/vigie/schemas/report-1.schema.json`` validates every report."""
+    yield "schema", REPORT_FORMAT
     for f in dataclasses.fields(report):
         if f.name not in JSON_EXCLUDED:
             yield f.name, getattr(report, f.name)

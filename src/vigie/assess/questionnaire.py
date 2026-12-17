@@ -44,6 +44,7 @@ import json
 import re
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -75,6 +76,25 @@ LEVEL_NAMES_5 = (
 )
 MITIGATION_ID = re.compile(r"\b(AML\.M\d{4}|M\d{4})\b", re.IGNORECASE)
 TECHNIQUE_ID = re.compile(r"\b(AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b", re.IGNORECASE)
+# What zipfile raises on a damaged archive besides BadZipFile: an unknown compression, a
+# stream that does not decompress, a truncated entry, a name that does not decode.
+ZIP_ERRORS: tuple[type[Exception], ...] = (
+    zipfile.BadZipFile,
+    NotImplementedError,
+    RuntimeError,
+    EOFError,
+    OSError,
+    ValueError,
+    zlib.error,
+)
+try:
+    import lzma
+
+    ZIP_ERRORS += (lzma.LZMAError,)
+except ImportError:  # a Python built without lzma cannot open such entries at all
+    pass
+# A cell that starts like this is a formula to a spreadsheet (CSV injection).
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 NOT_ASSESSED = {
     "",
     "-",
@@ -403,26 +423,42 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         raise QuestionnaireError(f"{path}: no such file")
     if path.stat().st_size > MAX_FILE_BYTES:
         raise QuestionnaireError(f"{path.name}: the file is larger than 20 MB")
-    suffix = path.suffix.lower()
+    check_suffix(path.name)
+    return parse_bytes(path.read_bytes(), path.name, scale=scale, unmapped_ok=unmapped_ok)
+
+
+SUFFIXES = (".xlsx", ".xlsm", ".json", ".csv", ".tsv", ".txt")
+
+
+def check_suffix(name: str) -> None:
+    """Refuse a file name whose extension is not one of a questionnaire."""
+    suffix = Path(name).suffix.lower()
+    if suffix not in SUFFIXES:
+        raise QuestionnaireError(
+            f"{name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
+        )
+
+
+def parse_bytes(
+    data: bytes, name: str, scale: int | None = None, unmapped_ok: bool = False
+) -> Questionnaire:
+    """Read a questionnaire from the bytes of a file called ``name`` (its extension decides),
+    through the same hardened readers as :func:`load`."""
+    check_suffix(name)
+    if len(data) > MAX_FILE_BYTES:
+        raise QuestionnaireError(f"{name}: the file is larger than 20 MB")
+    suffix = Path(name).suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        sheet, rows = best_named_sheet(read_xlsx_sheets(path.read_bytes()))
+        sheet, rows = best_named_sheet(read_xlsx_sheets(data))
         questionnaire = from_rows(
-            rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok, sheet=sheet
+            rows, scale=scale, source=name, unmapped_ok=unmapped_ok, sheet=sheet
         )
     elif suffix == ".json":
-        questionnaire = parse_json(
-            _decode(path.read_bytes()), scale, path.name, unmapped_ok=unmapped_ok
-        )
-    elif suffix in (".csv", ".tsv", ".txt"):
-        questionnaire = parse_csv(
-            _decode(path.read_bytes()), scale=scale, source=path.name, unmapped_ok=unmapped_ok
-        )
+        questionnaire = parse_json(_decode(data), scale, name, unmapped_ok=unmapped_ok)
     else:
-        raise QuestionnaireError(
-            f"{path.name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
-        )
+        questionnaire = parse_csv(_decode(data), scale=scale, source=name, unmapped_ok=unmapped_ok)
     if not questionnaire.title:
-        questionnaire.title = path.stem
+        questionnaire.title = Path(name).stem
     return questionnaire
 
 
@@ -492,7 +528,7 @@ def from_rows(
     sheet: str = "",
 ) -> Questionnaire:
     """Build a questionnaire from table rows, the first recognizable one being the header."""
-    rows = [[str(cell).strip() for cell in row] for row in rows]
+    rows = [[read_cell(cell) for cell in row] for row in rows]
     header_index, columns = _find_header(rows)
     header = rows[header_index] if rows else []
     extra = _more_descriptions(header, columns)
@@ -647,6 +683,26 @@ def to_csv(questionnaire: Questionnaire) -> str:
     from vigie import safeio
 
     return safeio.csv_text(to_rows(questionnaire))
+
+
+def csv_cell(value: object) -> str:
+    """``value`` as a CSV cell a spreadsheet shows as text, never runs as a formula.
+
+    A cell that starts with = + - @, a tab or a carriage return gets an apostrophe
+    first, as Excel writes text that looks like a formula; :func:`read_cell` drops it
+    again, so a questionnaire written and read back keeps its values (a cell that
+    already starts with apostrophes before such a character gets one more).
+    """
+    text = str(value)
+    return "'" + text if text.lstrip("'").startswith(FORMULA_START) else text
+
+
+def read_cell(value: object) -> str:
+    """The text of a cell read from a table: the apostrophe of :func:`csv_cell` dropped."""
+    text = str(value)
+    if text[:1] == "'" and text.lstrip("'").startswith(FORMULA_START):
+        text = text[1:]
+    return text.strip()
 
 
 def read_xlsx(data: bytes) -> list[list[str]]:
@@ -1052,7 +1108,8 @@ def _scale(value: Any) -> int:
             raise ValueError(value)  # 5.9 is no scale, rather than 5
         scale = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise QuestionnaireError(f"the scale must be a whole number, not {value!r}") from exc
+        # The value is not echoed: it comes from the file, which may not be the user's own.
+        raise QuestionnaireError("the scale must be a whole number") from exc
     if not 1 <= scale <= MAX_SCALE:
         raise QuestionnaireError(f"the scale must be between 1 and {MAX_SCALE}")
     return scale

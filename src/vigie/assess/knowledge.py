@@ -153,7 +153,7 @@ class KnowledgeBase:
         if sector and not sector.strip():
             raise ProfileError("the sector is empty; known sectors: " + ", ".join(self.sectors))
         if sector:
-            key = _sector_key(sector, self.sectors)
+            key = sector_key(sector, self.sectors)
             if key is None:
                 raise ProfileError(
                     f"unknown sector {sector!r}; known sectors: {', '.join(self.sectors)}"
@@ -191,8 +191,9 @@ class KnowledgeBase:
         )
 
 
-def _sector_key(value: str, sectors: dict[str, str]) -> str | None:
-    """The sector named exactly, or by the start of its label (3 letters at least)."""
+def sector_key(value: str, sectors: dict[str, str]) -> str | None:
+    """The key of the sector ``value`` names: its key, its label, or the start of its label
+    (3 letters at least)."""
     wanted = value.strip().casefold()
     if not wanted:
         return None

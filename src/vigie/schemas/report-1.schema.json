@@ -1,0 +1,531 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bouliw.github.io/vigie/schemas/report-1.schema.json",
+  "title": "Vigie log report, version 1",
+  "description": "What `vigie analyze --format json` writes (report.json): the alerts the detection rules raised on a set of logs, mapped to MITRE ATT&CK, MITRE ATLAS and the OWASP Top 10 lists for LLM and agentic applications, with their evidence, a timeline and what was read. Log content (user names, command lines, prompts) is attacker-controlled data: escape it before display. Times are RFC 3339 in UTC with a Z suffix. Within version 1 fields are only added: objects with fixed keys accept other keys, so documents of later 1.x releases validate against this schema. See docs/json-output.md.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "generated_at",
+    "min_level",
+    "vigie_version",
+    "attack_version",
+    "attack_copyright",
+    "atlas_version",
+    "atlas_copyright",
+    "owasp_copyright",
+    "event_count",
+    "first_event",
+    "last_event",
+    "level_counts",
+    "hidden_by_level",
+    "tactics",
+    "atlas_tactics",
+    "atlas_context",
+    "owasp",
+    "rules",
+    "alerts",
+    "timeline",
+    "full_timeline",
+    "timeline_omitted",
+    "files",
+    "skipped",
+    "rule_count",
+    "rule_errors",
+    "watch_started",
+    "refresh",
+    "alert_count"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vigie-report/1",
+      "description": "The format of this document and its major version: always vigie-report/1 within version 1. A consumer should check it before reading the rest."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the report was built, in UTC (2026-12-15T10:42:07.123456Z)."
+    },
+    "min_level": {
+      "$ref": "#/$defs/level",
+      "description": "Lowest severity shown (--min-level): alerts below it are only counted, in hidden_by_level."
+    },
+    "vigie_version": {"type": "string", "description": "The Vigie release that wrote the report."},
+    "attack_version": {"type": "string", "description": "Release of the MITRE ATT&CK data shipped with Vigie (19.2)."},
+    "attack_copyright": {"type": "string", "description": "Attribution the MITRE ATT&CK Terms of Use require."},
+    "atlas_version": {"type": "string", "description": "Release of the MITRE ATLAS data shipped with Vigie (2026.10)."},
+    "atlas_copyright": {"type": "string", "description": "Attribution the MITRE ATLAS license requires."},
+    "owasp_copyright": {"type": "string", "description": "Attribution the OWASP Top 10 lists require (CC BY-SA 4.0)."},
+    "event_count": {"type": "integer", "minimum": 0, "description": "Log events read and run through the rules."},
+    "first_event": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Time of the earliest event, null when no event was read."
+    },
+    "last_event": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Time of the latest event, null when no event was read."
+    },
+    "level_counts": {
+      "type": "object",
+      "description": "Shown alerts per severity, from critical down to min_level, every level present even at 0.",
+      "propertyNames": {"$ref": "#/$defs/level"},
+      "additionalProperties": {"type": "integer", "minimum": 0, "description": "Alerts at this level."}
+    },
+    "hidden_by_level": {
+      "type": "object",
+      "description": "Alerts below min_level, not shown, per severity; only levels with at least one alert.",
+      "propertyNames": {"$ref": "#/$defs/level"},
+      "additionalProperties": {"type": "integer", "minimum": 1, "description": "Alerts at this level."}
+    },
+    "tactics": {
+      "type": "array",
+      "description": "The MITRE ATT&CK tactics the shown alerts map to, in matrix order.",
+      "items": {"$ref": "#/$defs/tacticView"}
+    },
+    "atlas_tactics": {
+      "type": "array",
+      "description": "The MITRE ATLAS tactics the shown alerts map to, in matrix order; empty without AI alerts.",
+      "items": {"$ref": "#/$defs/tacticView"}
+    },
+    "atlas_context": {
+      "type": "array",
+      "description": "The ATLAS context of every ATLAS technique of the shown alerts, by id: what an analyst reads next to an alert, from the bundled ATLAS data.",
+      "items": {"$ref": "#/$defs/atlasContext"}
+    },
+    "owasp": {
+      "type": "array",
+      "description": "The OWASP Top 10 lists (LLM applications first, then agentic applications) with the entries the shown alerts map to; lists without any are left out.",
+      "items": {"$ref": "#/$defs/owaspListView"}
+    },
+    "rules": {
+      "type": "array",
+      "description": "One line per rule that raised a shown alert, most severe first, then most alerts.",
+      "items": {"$ref": "#/$defs/ruleSummary"}
+    },
+    "alerts": {
+      "type": "array",
+      "description": "The shown alerts (at min_level and above), most severe first.",
+      "items": {"$ref": "#/$defs/alert"}
+    },
+    "timeline": {
+      "type": "array",
+      "description": "Events in time order: those behind the shown alerts, or every event with --full-timeline; at most --timeline-limit (5000 by default).",
+      "items": {"$ref": "#/$defs/event"}
+    },
+    "full_timeline": {"type": "boolean", "description": "True when the timeline lists every event, not only those behind the alerts."},
+    "timeline_omitted": {"type": "integer", "minimum": 0, "description": "Events left out of the timeline by its limit."},
+    "files": {
+      "type": "array",
+      "description": "Every log file read, in the order read.",
+      "items": {"$ref": "#/$defs/file"}
+    },
+    "skipped": {
+      "type": "array",
+      "description": "Files not read, with the reason in parentheses: `notes.txt (unsupported format)`.",
+      "items": {"type": "string", "description": "A path relative to the analyzed folder, then the reason."}
+    },
+    "rule_count": {"type": "integer", "minimum": 0, "description": "Detection and correlation rules loaded."},
+    "rule_errors": {
+      "type": "array",
+      "description": "Rules rejected while loading, one sentence each with the reason.",
+      "items": {"type": "string", "description": "A rejected rule and why."}
+    },
+    "watch_started": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When `vigie watch` started, for its live report; null for `vigie analyze`."
+    },
+    "refresh": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Seconds between two reloads of a live `vigie watch` page; 0 otherwise."
+    },
+    "alert_count": {"type": "integer", "minimum": 0, "description": "Number of shown alerts: the length of `alerts`."}
+  },
+  "$defs": {
+    "level": {
+      "enum": ["informational", "low", "medium", "high", "critical"],
+      "description": "A Sigma severity level, from least to most severe."
+    },
+    "tactic": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "shortname", "name", "url"],
+      "description": "A MITRE ATT&CK or ATLAS tactic.",
+      "properties": {
+        "id": {"type": "string", "description": "Tactic id: TA0006, AML.TA0005."},
+        "shortname": {"type": "string", "description": "Lowercase name with dashes: credential-access."},
+        "name": {"type": "string", "description": "Name: Credential Access."},
+        "url": {"type": "string", "description": "Its page on attack.mitre.org or atlas.mitre.org."}
+      }
+    },
+    "technique": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "name", "tactics", "url", "parent_name"],
+      "description": "A MITRE ATT&CK or ATLAS technique or sub-technique.",
+      "properties": {
+        "id": {"type": "string", "description": "Technique id: T1110.001, AML.T0051.001."},
+        "name": {"type": "string", "description": "Its own name (Password Guessing for T1110.001)."},
+        "tactics": {
+          "type": "array",
+          "description": "Shortnames of its tactics.",
+          "items": {"type": "string", "description": "A tactic shortname."}
+        },
+        "url": {"type": "string", "description": "Its page on attack.mitre.org or atlas.mitre.org."},
+        "parent_name": {
+          "type": ["string", "null"],
+          "description": "Name of the parent technique for a sub-technique (Brute Force), null for a technique. The full name is `parent_name: name`."
+        }
+      }
+    },
+    "tacticView": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["tactic", "alert_count", "techniques"],
+      "description": "A tactic the alerts reach.",
+      "properties": {
+        "tactic": {"$ref": "#/$defs/tactic"},
+        "alert_count": {"type": "integer", "minimum": 1, "description": "Shown alerts mapped to it."},
+        "techniques": {
+          "type": "array",
+          "description": "The techniques of those alerts that belong to this tactic, sorted by id.",
+          "items": {"$ref": "#/$defs/technique"}
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "name", "url", "note"],
+      "description": "Another ATLAS object and what links it to the technique.",
+      "properties": {
+        "id": {"type": "string", "description": "ATLAS id: AML.M0015, AML.T0012, AML.CS0074."},
+        "name": {"type": "string", "description": "Its name."},
+        "url": {"type": "string", "description": "Its page on atlas.mitre.org."},
+        "note": {
+          "type": "string",
+          "description": "For a mitigation, what it does against this technique; for a related technique, why it is related; for a case study, its type, year and summary. May be empty."
+        }
+      }
+    },
+    "atlasContext": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "technique",
+        "description",
+        "tactics",
+        "maturity",
+        "mitigations",
+        "related",
+        "case_studies",
+        "case_study_count",
+        "mitigations_from",
+        "case_studies_from"
+      ],
+      "description": "What the bundled MITRE ATLAS data says about a technique.",
+      "properties": {
+        "technique": {"$ref": "#/$defs/technique"},
+        "description": {"type": "string", "description": "Its ATLAS description."},
+        "tactics": {
+          "type": "array",
+          "description": "Its tactics, in matrix order.",
+          "items": {"$ref": "#/$defs/tactic"}
+        },
+        "maturity": {
+          "type": "string",
+          "description": "How far MITRE has seen it go: Feasible, Demonstrated or Realized; empty when ATLAS gives none."
+        },
+        "mitigations": {
+          "type": "array",
+          "description": "The mitigations ATLAS lists against it.",
+          "items": {"$ref": "#/$defs/reference"}
+        },
+        "related": {
+          "type": "array",
+          "description": "Related techniques.",
+          "items": {"$ref": "#/$defs/reference"}
+        },
+        "case_studies": {
+          "type": "array",
+          "maxItems": 3,
+          "description": "Up to three case studies that employ it, newest first.",
+          "items": {"$ref": "#/$defs/reference"}
+        },
+        "case_study_count": {"type": "integer", "minimum": 0, "description": "How many case studies employ it in all."},
+        "mitigations_from": {
+          "type": "string",
+          "description": "Id of the parent technique when a sub-technique has no mitigation of its own and shows its parent's; empty otherwise."
+        },
+        "case_studies_from": {
+          "type": "string",
+          "description": "Id of the parent technique when a sub-technique has no case study of its own and shows its parent's; empty otherwise."
+        }
+      }
+    },
+    "owaspItem": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "name", "url", "list"],
+      "description": "An entry of an OWASP Top 10 list.",
+      "properties": {
+        "id": {"type": "string", "description": "Its id: LLM01:2025, ASI04."},
+        "name": {"type": "string", "description": "Its name: Prompt Injection."},
+        "url": {"type": "string", "description": "Its page on genai.owasp.org (the list itself for the agentic list, which has no page per entry)."},
+        "list": {"enum": ["llm", "asi"], "description": "Its list: `llm` for LLM applications 2025, `asi` for agentic applications 2026."}
+      }
+    },
+    "owaspList": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["key", "title", "edition", "url", "items"],
+      "description": "An OWASP Top 10 list.",
+      "properties": {
+        "key": {"enum": ["llm", "asi"], "description": "`llm` or `asi`, the prefix of its tags."},
+        "title": {"type": "string", "description": "Its title."},
+        "edition": {"type": "string", "description": "The year of the list: 2025, 2026."},
+        "url": {"type": "string", "description": "Its page on genai.owasp.org."},
+        "items": {
+          "type": "array",
+          "description": "All ten entries, in published order.",
+          "items": {"$ref": "#/$defs/owaspItem"}
+        }
+      }
+    },
+    "owaspListView": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["list", "items"],
+      "description": "A list with the entries the alerts map to.",
+      "properties": {
+        "list": {"$ref": "#/$defs/owaspList"},
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The entries some alert maps to, in published order.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["item", "alert_count", "rules"],
+            "description": "An entry and the alerts behind it.",
+            "properties": {
+              "item": {"$ref": "#/$defs/owaspItem"},
+              "alert_count": {"type": "integer", "minimum": 1, "description": "Shown alerts mapped to it."},
+              "rules": {
+                "type": "array",
+                "description": "The rules behind those alerts, most severe first.",
+                "items": {"$ref": "#/$defs/rule"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "id",
+        "title",
+        "level",
+        "kind",
+        "name",
+        "description",
+        "status",
+        "author",
+        "date",
+        "references",
+        "tags",
+        "falsepositives",
+        "license",
+        "path"
+      ],
+      "description": "A Sigma rule, as its file describes it. Rules given with --rules are the user's: their text is not Vigie's.",
+      "properties": {
+        "id": {"type": "string", "description": "The rule's Sigma id (a UUID)."},
+        "title": {"type": "string", "description": "Its title."},
+        "level": {"$ref": "#/$defs/level"},
+        "kind": {
+          "enum": ["detection", "correlation"],
+          "description": "`detection` for a rule matching single events, `correlation` for one matching a pattern across events (a brute force)."
+        },
+        "name": {"type": ["string", "null"], "description": "Its Sigma name, which correlations refer to; null when it has none."},
+        "description": {"type": "string", "description": "What it detects and what to check next."},
+        "status": {"type": "string", "description": "Its Sigma status: stable, test, experimental; may be empty."},
+        "author": {"type": "string", "description": "Its authors, credited as the Detection Rule License requires."},
+        "date": {"type": "string", "description": "Its date as written in the rule; may be empty."},
+        "references": {"type": "array", "description": "Its references, as written.", "items": {"type": "string", "description": "A reference, usually a URL."}},
+        "tags": {"type": "array", "description": "Its tags: attack.*, atlas.*, owasp.*.", "items": {"type": "string", "description": "A tag."}},
+        "falsepositives": {"type": "array", "description": "Known false positives.", "items": {"type": "string", "description": "A false positive."}},
+        "license": {"type": "string", "description": "Its license when not Vigie's own (DRL-1.1 for rules adapted from SigmaHQ); empty otherwise."},
+        "path": {
+          "type": "string",
+          "description": "Where it comes from: vigie/rules/<folder>/<file> for a shipped rule, the file name for another one; never an absolute path."
+        }
+      }
+    },
+    "ruleSummary": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["rule", "alert_count", "first_seen", "last_seen"],
+      "description": "A rule that fired, and when.",
+      "properties": {
+        "rule": {"$ref": "#/$defs/rule"},
+        "alert_count": {"type": "integer", "minimum": 1, "description": "Shown alerts it raised."},
+        "first_seen": {"type": "string", "format": "date-time", "description": "Time of the first event of its first alert."},
+        "last_seen": {"type": "string", "format": "date-time", "description": "Time of the last event of its last alert."}
+      }
+    },
+    "mapping": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["techniques", "tactics", "unknown", "revoked"],
+      "description": "What a rule's tags resolve to in one MITRE knowledge base.",
+      "properties": {
+        "techniques": {
+          "type": "array",
+          "description": "Its techniques, sorted by id.",
+          "items": {"$ref": "#/$defs/technique"}
+        },
+        "tactics": {
+          "type": "array",
+          "description": "Their tactics in matrix order (the tactic tags when the rule names no technique).",
+          "items": {"$ref": "#/$defs/tactic"}
+        },
+        "unknown": {
+          "type": "array",
+          "description": "Tags of this namespace that match nothing in the bundled data.",
+          "items": {"type": "string", "description": "A tag as written."}
+        },
+        "revoked": {
+          "type": "array",
+          "description": "Revoked ATT&CK ids the rule names, each [old id, replacement id]; always empty for ATLAS.",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[old id, replacement id].",
+            "items": {"type": "string", "description": "A technique id."}
+          }
+        }
+      }
+    },
+    "owaspMapping": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["items", "unknown"],
+      "description": "What a rule's owasp.* tags resolve to.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Its OWASP entries, LLM list first, in published order.",
+          "items": {"$ref": "#/$defs/owaspItem"}
+        },
+        "unknown": {
+          "type": "array",
+          "description": "owasp.* tags that match no entry.",
+          "items": {"type": "string", "description": "A tag as written."}
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "rule",
+        "attack",
+        "atlas",
+        "owasp",
+        "first_seen",
+        "last_seen",
+        "hosts",
+        "group",
+        "event_count",
+        "evidence"
+      ],
+      "description": "A rule that fired, with the events that made it fire.",
+      "properties": {
+        "rule": {"$ref": "#/$defs/rule"},
+        "attack": {"$ref": "#/$defs/mapping", "description": "Its MITRE ATT&CK mapping."},
+        "atlas": {"$ref": "#/$defs/mapping", "description": "Its MITRE ATLAS mapping (rules about AI systems)."},
+        "owasp": {"$ref": "#/$defs/owaspMapping", "description": "Its OWASP Top 10 entries (rules about AI systems)."},
+        "first_seen": {"type": "string", "format": "date-time", "description": "Time of its first event."},
+        "last_seen": {"type": "string", "format": "date-time", "description": "Time of its last event."},
+        "hosts": {
+          "type": "array",
+          "description": "Hosts of its events, sorted (the application for agent logs).",
+          "items": {"type": "string", "description": "A host name as logged."}
+        },
+        "group": {
+          "type": "object",
+          "description": "For a correlation, the group-by values its events share ({\"src_ip\": \"203.0.113.45\"}); empty for a detection.",
+          "additionalProperties": {"type": ["string", "null"], "description": "The shared value, null when the field was missing."}
+        },
+        "event_count": {"type": "integer", "minimum": 1, "description": "Events behind the alert."},
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "description": "Up to 10 of those events in time order: the first nine and always the last, the decisive step of an ordered correlation.",
+          "items": {"$ref": "#/$defs/event"}
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["timestamp", "source", "event_id", "host", "origin", "summary", "alert_titles", "level"],
+      "description": "One log event, summarized. Its values come from the logs: attacker-controlled.",
+      "properties": {
+        "timestamp": {"type": "string", "format": "date-time", "description": "When it happened, in UTC."},
+        "source": {
+          "type": "string",
+          "description": "Its log channel, lowercase: security, system, sysmon, powershell, auth, unifiedlog, agentlog..."
+        },
+        "event_id": {"type": ["integer", "null"], "description": "Windows event id; null for formats without one."},
+        "host": {"type": ["string", "null"], "description": "Machine (or AI application) that logged it, when known."},
+        "origin": {"type": "string", "description": "Where it was read: file.evtx#42, auth.log:17."},
+        "summary": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "One line: the log message, or the key Windows fields; at most 240 characters, ending with … when cut. Text hidden in invisible Unicode tag characters is shown decoded, never as the characters."
+        },
+        "alert_titles": {
+          "type": "array",
+          "description": "Titles of the shown alerts it belongs to.",
+          "items": {"type": "string", "description": "A rule title."}
+        },
+        "level": {
+          "anyOf": [{"$ref": "#/$defs/level"}, {"type": "null"}],
+          "description": "Severity of the most severe shown alert it belongs to; null for an event behind none."
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["path", "format", "events", "warnings"],
+      "description": "A log file read.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path relative to the analyzed folder, with / separators (the file name when one file was analyzed)."
+        },
+        "format": {
+          "type": "string",
+          "description": "Format recognized: evtx, winjson, authlog, unifiedlog, agentlog. Later releases may read more formats."
+        },
+        "events": {"type": "integer", "minimum": 0, "description": "Events read from it."},
+        "warnings": {
+          "type": "array",
+          "description": "What its parser could not read (a corrupted record), one sentence each.",
+          "items": {"type": "string", "description": "A parser warning."}
+        }
+      }
+    }
+  }
+}

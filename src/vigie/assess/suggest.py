@@ -21,6 +21,10 @@ French, listed for each mitigation in ``data/keywords.json``:
 It is a reading aid, not a classifier: every proposal says which words it rests
 on, and the page and the CSV written by ``vigie assess --map`` let a person
 check them. The same rules run in the page (``templates/_assess.js.j2``).
+
+A mapping a person has checked is kept in a mapping library and applied before
+any word is read (``vigie.assess.links``); a pack can add words of its own to
+``keywords.json`` (``merge_keywords``).
 """
 
 from __future__ import annotations
@@ -85,7 +89,11 @@ def raw_keywords() -> dict[str, Any]:
 
 @lru_cache(maxsize=1)
 def keywords() -> dict[str, Any]:
-    raw = raw_keywords()
+    return normalized_keywords(raw_keywords())
+
+
+def normalized_keywords(raw: dict[str, Any]) -> dict[str, Any]:
+    """The words of ``raw`` (the shape of ``keywords.json``), normalized for matching."""
     return {
         "context": list(dict.fromkeys(normalize(term) for term in raw["context"])),
         "model_words": list(dict.fromkeys(normalize(term) for term in raw["model_words"])),
@@ -101,6 +109,26 @@ def keywords() -> dict[str, Any]:
     }
 
 
+def merge_keywords(base: dict[str, Any], extra: dict[str, Any] | None) -> dict[str, Any]:
+    """``base`` with the words of ``extra`` added: new terms for a mitigation, new ones."""
+    if not extra:
+        return base
+    merged: dict[str, Any] = {
+        key: list(base.get(key, [])) + [t for t in extra.get(key, []) if t not in base.get(key, [])]
+        for key in ("context", "model_words", "offense")
+    }
+    mitigations = {key: dict(entry) for key, entry in base["mitigations"].items()}
+    for mitigation_id, entry in extra.get("mitigations", {}).items():
+        current = mitigations.setdefault(mitigation_id, {"terms": [], "ai": False})
+        current["terms"] = list(current["terms"]) + [
+            term for term in entry.get("terms", []) if term not in current["terms"]
+        ]
+        if entry.get("ai"):
+            current["ai"] = True
+    merged["mitigations"] = mitigations
+    return merged
+
+
 def _first_spelling(terms: list[str]) -> dict[str, str]:
     spelled: dict[str, str] = {}
     for term in terms:
@@ -108,9 +136,14 @@ def _first_spelling(terms: list[str]) -> dict[str, str]:
     return spelled
 
 
-def suggest(text: str, known: set[str] | None = None) -> list[Suggestion]:
-    """The mitigations ``text`` points to, best first; ``known`` limits them to ids in use."""
-    data = keywords()
+def suggest(
+    text: str, known: set[str] | None = None, data: dict[str, Any] | None = None
+) -> list[Suggestion]:
+    """The mitigations ``text`` points to, best first; ``known`` limits them to ids in use.
+
+    ``data`` is a result of ``normalized_keywords`` (default: ``keywords.json``).
+    """
+    data = data or keywords()
     words = normalize(text).split()
     if not words:
         return []
@@ -167,19 +200,23 @@ def _near(words: list[str], term: str, positions: list[int]) -> bool:
 
 
 def map_questionnaire(
-    questionnaire: Questionnaire, known: set[str] | None = None
+    questionnaire: Questionnaire,
+    known: set[str] | None = None,
+    data: dict[str, Any] | None = None,
 ) -> tuple[Questionnaire, list[Mapped]]:
     """Link each control to the mitigations its wording points to, as proposals.
 
     The proposals count for the controls nobody mapped; a control with a link made by
-    a person keeps them aside, to show where they disagree (see :mod:`vigie.assess.links`).
+    a person, or taken from a mapping library, keeps them aside, to show where they
+    disagree (see :mod:`vigie.assess.links`). ``data`` holds the words to look for (see
+    ``suggest``): those of ``keywords.json``, with a pack's words added.
     """
     from vigie.assess.links import add_automatic
 
     proposals: dict[str, list[Link]] = {}
     found_by_id: dict[str, tuple[Suggestion, ...]] = {}
     for control in questionnaire.controls:
-        found = tuple(suggest(f"{control.title} {control.description}", known))
+        found = tuple(suggest(f"{control.title} {control.description}", known, data))
         found_by_id[control.id] = found
         proposals[control.id] = [wording_link(s) for s in found]
     mapped = add_automatic(questionnaire, proposals)

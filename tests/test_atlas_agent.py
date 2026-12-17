@@ -641,3 +641,39 @@ def test_a_missing_key_is_not_reported_as_an_old_sdk():
     old = TypeError("create() got an unexpected keyword argument 'fallbacks'")
     assert _type_error(old) == "the anthropic package is too old: upgrade it"
     assert _type_error(TypeError("other")).startswith("the anthropic package failed")
+
+
+# --- Sampling settings of the local provider (repeatable answers for the evaluation) --------
+
+
+def test_local_provider_sends_the_sampling_settings_of_the_environment(stub):
+    ask("local", {"VIGIE_LLM_URL": f"{stub}/v1"})
+    body = Stub.seen[-1][2]
+    assert body["temperature"] == 0.2 and "seed" not in body and "max_tokens" not in body
+    env = {
+        "VIGIE_LLM_URL": f"{stub}/v1",
+        "VIGIE_LLM_TEMPERATURE": "0",
+        "VIGIE_LLM_SEED": "7",
+        "VIGIE_LLM_MAX_TOKENS": " 512 ",
+    }
+    ask("local", env)
+    body = Stub.seen[-1][2]
+    assert (body["temperature"], body["seed"], body["max_tokens"]) == (0.0, 7, 512)
+    assert body["messages"][0]["content"] == agent.SYSTEM
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("VIGIE_LLM_TEMPERATURE", "hot"),
+        ("VIGIE_LLM_TEMPERATURE", "nan"),
+        ("VIGIE_LLM_TEMPERATURE", "3"),
+        ("VIGIE_LLM_SEED", "-1"),
+        ("VIGIE_LLM_SEED", "1.5"),
+        ("VIGIE_LLM_MAX_TOKENS", "0"),
+    ],
+)
+def test_odd_sampling_settings_are_refused_before_anything_is_sent(stub, variable, value):
+    with pytest.raises(agent.AgentError, match=variable):
+        ask("local", {"VIGIE_LLM_URL": f"{stub}/v1", variable: value})
+    assert not any(path.endswith("/chat/completions") for path, _, _ in Stub.seen)

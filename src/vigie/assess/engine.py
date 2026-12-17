@@ -182,6 +182,7 @@ class Assessment:
     # Mitigations proposed from the wording of controls that named none (--map):
     # control id -> [{"mitigation", "score", "terms"}]
     suggested: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    validated: dict[str, Any] = field(default_factory=dict)  # control id -> LibraryEntry
     rule: str = "strongest"  # "weakest": a technique is as hard as its weakest mitigation
     knowledge: KnowledgeBase | None = None  # the MITRE knowledge it was computed with
     convictions: Any = None  # the expert convictions applied (vigie.assess.convictions)

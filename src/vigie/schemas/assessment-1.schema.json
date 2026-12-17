@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bouliw.github.io/vigie/schemas/assessment-1.schema.json",
+  "title": "Vigie assessment, version 1",
+  "description": "What `vigie assess --format json` writes (assessment.json): a maturity questionnaire mapped to MITRE ATT&CK and ATLAS, with the status of every technique, the easiest path through the stages of an attack, an exposure index per knowledge base and the controls to raise first. Within version 1 fields are only added: objects with fixed keys accept other keys, so documents of later 1.x releases validate against this schema. Levels are maturity levels on the questionnaire's scale, from 0 to `scale`. See docs/json-output.md.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "title",
+    "source",
+    "scale",
+    "generated_at",
+    "generated_by",
+    "controls",
+    "ratings",
+    "rule",
+    "ai_offense",
+    "frameworks",
+    "priorities",
+    "observed",
+    "observed_open",
+    "warnings",
+    "unknown_ids",
+    "profile",
+    "detection",
+    "comparison",
+    "suggested"
+  ],
+  "properties": {
+    "schema": {
+      "const": "vigie-assessment/1",
+      "description": "The format of this document and its major version: always vigie-assessment/1 within version 1. A consumer should check it before reading the rest."
+    },
+    "title": {
+      "type": "string",
+      "description": "Title of the questionnaire: the --title option, the title of a JSON questionnaire, or the file name without its extension. Empty for a questionnaire given without one."
+    },
+    "source": {
+      "type": "string",
+      "description": "Name of the questionnaire file (no folder), `generic` for the questionnaire shipped with Vigie, `inline` for controls given to the MCP server, empty when unknown."
+    },
+    "scale": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "Top of the maturity scale: levels go from 0 (absent) to this value. 5 unless set otherwise."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the assessment was computed, RFC 3339 in UTC to the second (2026-12-15T10:42:07+00:00)."
+    },
+    "generated_by": {
+      "type": "string",
+      "pattern": "^Vigie ",
+      "description": "The Vigie release that computed it, `Vigie <version>`."
+    },
+    "controls": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["total", "answered"],
+      "description": "How many controls the questionnaire has, and how many carry a maturity.",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of controls in the questionnaire."
+        },
+        "answered": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of controls with a maturity level (the others are not assessed)."
+        }
+      }
+    },
+    "ratings": {
+      "type": "object",
+      "description": "Ratings written in words (an audit's \"Maîtrisée\", \"Needs improvement\") and the level each one was read as, on the questionnaire's scale. Empty when every maturity was a number.",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0,
+        "description": "The level the rating was read as, from 0 to scale."
+      }
+    },
+    "rule": {
+      "enum": ["strongest", "weakest"],
+      "description": "How a technique's level follows from its mitigations: `strongest`, as hard as its most mature assessed mitigation (the default); `weakest`, as hard as its least mature one, so a mature control does not hide an immature one."
+    },
+    "ai_offense": {
+      "type": "boolean",
+      "description": "True when the MITRE ATLAS knowledge base was narrowed to the attacks where the adversary uses AI (--ai-offense): its techniques are then countered through the ATT&CK techniques they speed up. The ATLAS framework's scope says so too."
+    },
+    "frameworks": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One entry per MITRE knowledge base, ATT&CK (key `attack`) first, then ATLAS (key `atlas`).",
+      "items": {"$ref": "#/$defs/framework"}
+    },
+    "priorities": {
+      "type": "array",
+      "maxItems": 12,
+      "description": "What to raise first, most useful first (at most 12): the answered controls below the hindered level whose raise to it would stop the most techniques from being facilitated. Each technique counts by how common it is, double on the easiest path, triple when seen in the logs, half when it only serves the stages before any contact with the organization.",
+      "items": {"$ref": "#/$defs/priority"}
+    },
+    "observed": {
+      "type": "object",
+      "description": "Alerts per technique in the logs the assessment was crossed with (--logs), sub-techniques counted under their technique. Empty without logs.",
+      "propertyNames": {"$ref": "#/$defs/techniqueId"},
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Number of alerts mapped to the technique or one of its sub-techniques."
+      }
+    },
+    "observed_open": {
+      "type": "array",
+      "description": "Techniques seen in the logs that the maturity leaves open (facilitated or with no preventive control), most alerts first.",
+      "items": {"$ref": "#/$defs/techniqueId"}
+    },
+    "warnings": {
+      "type": "array",
+      "description": "What could not be read as expected in the questionnaire, one sentence each (a row's maturity that is neither a number nor a known rating, a control mapped to nothing, a duplicate id). They quote the questionnaire's own cells.",
+      "items": {"type": "string", "description": "One warning."}
+    },
+    "unknown_ids": {
+      "type": "array",
+      "description": "Mitigation or technique ids named by controls that the MITRE data shipped with this Vigie release does not know; they count for nothing.",
+      "items": {"type": "string", "description": "An id as written in the questionnaire, uppercase."}
+    },
+    "profile": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "required": ["label", "sector", "groups"],
+      "description": "The threat profile (--sector, --group): ATT&CK is narrowed to the techniques of these groups. Null without a profile.",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "The profile in words: \"groups that target Healthcare and life sciences\", or the names of the groups chosen."
+        },
+        "sector": {
+          "type": "string",
+          "description": "Key of the sector the groups were chosen by (healthcare, financial...), empty when groups were named."
+        },
+        "groups": {
+          "type": "array",
+          "description": "ATT&CK ids of the groups of the profile, sorted.",
+          "items": {"type": "string", "pattern": "^G\\d{4}$", "description": "An ATT&CK group id."}
+        }
+      }
+    },
+    "detection": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "required": ["source", "blind_spots"],
+      "description": "Which techniques left open no detection rule covers. Null when detection was not checked.",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The detection rules checked, in words: \"the 53 detection rules shipped with Vigie\"."
+        },
+        "blind_spots": {
+          "type": "array",
+          "description": "Techniques left open (facilitated or with no preventive control) that no rule detects, by id. A technique is detected when a rule is mapped to it or to one of its sub-techniques: a rule exists, not that its logs are collected.",
+          "items": {"$ref": "#/$defs/techniqueId"}
+        }
+      }
+    },
+    "comparison": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "required": ["baseline", "frameworks", "controls"],
+      "description": "What changed since a previous assessment (--baseline), computed with the same knowledge, profile and rule. Null without a baseline.",
+      "properties": {
+        "baseline": {
+          "type": "string",
+          "description": "Title of the previous questionnaire."
+        },
+        "frameworks": {
+          "type": "array",
+          "description": "One entry per knowledge base, in the order of `frameworks`.",
+          "items": {"$ref": "#/$defs/frameworkChange"}
+        },
+        "controls": {
+          "type": "array",
+          "description": "Controls present in both questionnaires (same id) whose maturity changed.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["control", "before", "after"],
+            "description": "A control whose maturity changed.",
+            "properties": {
+              "control": {"type": "string", "description": "Id of the control."},
+              "before": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": "Its maturity in the baseline, null when not assessed then."
+              },
+              "after": {
+                "type": ["number", "null"],
+                "minimum": 0,
+                "description": "Its maturity now, null when not assessed now."
+              }
+            }
+          }
+        }
+      }
+    },
+    "suggested": {
+      "type": "object",
+      "description": "Mitigations proposed from the wording of controls that named none (--map, or `map` in the MCP server), by control id; empty without mapping. A reading aid to check, not a classification: each proposal says which words it rests on. The proposed ids are also counted in the assessment.",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 3,
+        "description": "Up to three proposals for one control, best first.",
+        "items": {"$ref": "#/$defs/suggestion"}
+      }
+    }
+  },
+  "$defs": {
+    "techniqueId": {
+      "type": "string",
+      "pattern": "^(T\\d{4}|AML\\.T\\d{4})$",
+      "description": "A technique id, ATT&CK (T1110) or ATLAS (AML.T0051). Assessments work on techniques: sub-techniques count under their technique."
+    },
+    "mitigationId": {
+      "type": "string",
+      "pattern": "^(M\\d{4}|AML\\.M\\d{4})$",
+      "description": "A mitigation id, ATT&CK (M1032) or ATLAS (AML.M0020)."
+    },
+    "stageShortname": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$",
+      "description": "The shortname of a stage of an attack (a MITRE tactic): initial-access, credential-access, ai-model-access..."
+    },
+    "status": {
+      "enum": ["facilitated", "unpreventable", "partial", "hindered", "unassessed"],
+      "description": "What the maturity leaves of a technique: `facilitated`, its counter-measure is below 40% of the scale; `partial` (partly hindered), from 40% to below 80%; `hindered`, from 80%; `unpreventable`, MITRE lists no preventive mitigation against it and no control counters it directly (detection is the defense); `unassessed`, none of its mitigations is implemented by an answered control. A new status would be a new major version."
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["facilitated", "unpreventable", "partial", "hindered", "unassessed"],
+      "description": "Number of techniques per status. Closed: statuses are a closed set within version 1.",
+      "properties": {
+        "facilitated": {"type": "integer", "minimum": 0, "description": "Techniques facilitated."},
+        "unpreventable": {"type": "integer", "minimum": 0, "description": "Techniques with no preventive control."},
+        "partial": {"type": "integer", "minimum": 0, "description": "Techniques partly hindered."},
+        "hindered": {"type": "integer", "minimum": 0, "description": "Techniques hindered."},
+        "unassessed": {"type": "integer", "minimum": 0, "description": "Techniques not assessed."}
+      }
+    },
+    "framework": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["key", "name", "scope", "version", "exposure_index", "counts", "blocked_at", "path", "techniques"],
+      "description": "The assessment against one MITRE knowledge base.",
+      "properties": {
+        "key": {
+          "enum": ["attack", "atlas"],
+          "description": "`attack` for MITRE ATT&CK Enterprise (information systems), `atlas` for MITRE ATLAS (AI systems)."
+        },
+        "name": {"type": "string", "description": "Name of the knowledge base: MITRE ATT&CK, MITRE ATLAS."},
+        "scope": {
+          "type": "string",
+          "description": "What it covers: Enterprise, AI systems, or AI-augmented attacks when ATLAS is narrowed to them (ai_offense)."
+        },
+        "version": {"type": "string", "description": "Release of the MITRE data shipped with Vigie (19.2, 2026.10)."},
+        "exposure_index": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Exposure index from 0 (every assessed technique fully hindered) to 100 (none hindered at all): the mean of 1 - level / scale over the assessed techniques controls can prevent, weighted by how common each one is, times 100, rounded half up. Null when no such technique is assessed. It compares answers of the same questionnaire, not organizations."
+        },
+        "counts": {"$ref": "#/$defs/counts"},
+        "blocked_at": {
+          "anyOf": [{"$ref": "#/$defs/stageShortname"}, {"type": "null"}],
+          "description": "Shortname of the first stage where even the easiest technique is hindered, where the easiest path stops; null when nothing blocks it. The matching entry of `path` (its last) has it as stage_shortname."
+        },
+        "path": {
+          "type": "array",
+          "description": "The easiest path: the stages of an attack in order, each with the technique an attacker would find the easiest, up to the stage it is blocked at. At each stage a facilitated technique comes first, then one no control prevents, then the least hindered; among equals the one seen in the logs, then the most common.",
+          "items": {"$ref": "#/$defs/step"}
+        },
+        "techniques": {
+          "type": "object",
+          "description": "Every technique of the knowledge base (narrowed by the profile, if any), by id, in stage order.",
+          "propertyNames": {"$ref": "#/$defs/techniqueId"},
+          "additionalProperties": {"$ref": "#/$defs/technique"}
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["stage", "technique", "name", "status", "stage_id", "stage_shortname"],
+      "description": "One stage of the easiest path.",
+      "properties": {
+        "stage": {"type": "string", "description": "Name of the stage (the MITRE tactic): Initial Access."},
+        "technique": {"$ref": "#/$defs/techniqueId", "description": "The technique an attacker would find the easiest at this stage."},
+        "name": {"type": "string", "description": "Name of that technique."},
+        "status": {"$ref": "#/$defs/status"},
+        "stage_id": {
+          "type": "string",
+          "pattern": "^(TA\\d{4}|AML\\.TA\\d{4})$",
+          "description": "Id of the stage's MITRE tactic: TA0001, AML.TA0004."
+        },
+        "stage_shortname": {"$ref": "#/$defs/stageShortname", "description": "Shortname of the stage, as in blocked_at."}
+      }
+    },
+    "technique": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["status", "level", "controls", "observed", "detected", "name"],
+      "description": "What the maturity leaves of one technique.",
+      "properties": {
+        "status": {"$ref": "#/$defs/status"},
+        "level": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "The level the technique is as hard as, from 0 to scale: the maturity of its most mature assessed mitigation (its least mature with the weakest rule), or of a control that counters it directly. Null when not assessed."
+        },
+        "controls": {
+          "type": "array",
+          "description": "Ids of the controls that implement one of its mitigations or counter it directly, answered or not, in questionnaire order.",
+          "items": {"type": "string", "description": "A control id."}
+        },
+        "observed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Alerts on the technique or a sub-technique in the logs crossed with the assessment; 0 without logs."
+        },
+        "detected": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Detection rules mapped to the technique or a sub-technique; 0 when detection was not checked (detection is null)."
+        },
+        "name": {"type": "string", "description": "Name of the technique in the MITRE data."}
+      }
+    },
+    "priority": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["control", "title", "current", "target", "relieved", "on_path", "observed"],
+      "description": "A control to raise.",
+      "properties": {
+        "control": {"type": "string", "description": "Id of the control."},
+        "title": {"type": "string", "description": "Its title in the questionnaire."},
+        "current": {"type": "number", "minimum": 0, "description": "Its maturity now, from 0 to scale."},
+        "target": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The level to raise it to: the lowest level that counts as hindered, 80% of the scale rounded up (4 on 0-5)."
+        },
+        "relieved": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Techniques no longer facilitated once it is raised (with the weakest rule, only those its raise alone would relieve), sorted by id.",
+          "items": {"$ref": "#/$defs/techniqueId"}
+        },
+        "on_path": {"type": "integer", "minimum": 0, "description": "How many of them are on the easiest path."},
+        "observed": {"type": "integer", "minimum": 0, "description": "How many of them were seen in the logs."}
+      }
+    },
+    "frameworkChange": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["key", "exposure_index", "counts", "blocked_at", "improved", "worsened"],
+      "description": "The change of one knowledge base since the baseline. Each pair is [before, after].",
+      "properties": {
+        "key": {"enum": ["attack", "atlas"], "description": "The knowledge base, as frameworks[].key."},
+        "exposure_index": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[before, after] exposure index, each from 0 to 100 or null.",
+          "items": {"type": ["integer", "null"], "minimum": 0, "maximum": 100, "description": "An exposure index."}
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["facilitated", "unpreventable", "partial", "hindered", "unassessed"],
+          "description": "[before, after] number of techniques per status.",
+          "properties": {
+            "facilitated": {"$ref": "#/$defs/pair", "description": "[before, after] facilitated techniques."},
+            "unpreventable": {"$ref": "#/$defs/pair", "description": "[before, after] techniques with no preventive control."},
+            "partial": {"$ref": "#/$defs/pair", "description": "[before, after] techniques partly hindered."},
+            "hindered": {"$ref": "#/$defs/pair", "description": "[before, after] techniques hindered."},
+            "unassessed": {"$ref": "#/$defs/pair", "description": "[before, after] techniques not assessed."}
+          }
+        },
+        "blocked_at": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "[before, after] stage shortname where the easiest path is blocked, or null.",
+          "items": {"anyOf": [{"$ref": "#/$defs/stageShortname"}, {"type": "null"}], "description": "A stage shortname or null."}
+        },
+        "improved": {
+          "type": "array",
+          "description": "Techniques now harder for an attacker (facilitated to partly hindered or hindered, partly hindered to hindered), sorted.",
+          "items": {"$ref": "#/$defs/techniqueId"}
+        },
+        "worsened": {
+          "type": "array",
+          "description": "Techniques now easier for an attacker, sorted.",
+          "items": {"$ref": "#/$defs/techniqueId"}
+        }
+      }
+    },
+    "pair": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "[before, after] counts.",
+      "items": {"type": "integer", "minimum": 0, "description": "A count."}
+    },
+    "suggestion": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["mitigation", "score", "confidence", "terms"],
+      "description": "A mitigation proposed from the wording of a control.",
+      "properties": {
+        "mitigation": {"$ref": "#/$defs/mitigationId"},
+        "score": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Points of the words found: each phrase counts one point per word, plus one. Proposals start at 2."
+        },
+        "confidence": {
+          "enum": ["likely", "possible"],
+          "description": "`likely` from 4 points, `possible` below."
+        },
+        "terms": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The words and phrases of the control the proposal rests on, as written in Vigie's keyword list.",
+          "items": {"type": "string", "description": "A word or phrase found."}
+        }
+      }
+    }
+  }
+}

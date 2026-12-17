@@ -46,17 +46,21 @@ classifiers = [
 vigie = "vigie.cli:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
+dev = ["jsonschema>=4.26.0", "pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.6"]
 # Only for the anthropic provider of `vigie atlas explain --ask`.
 # 0.120.0 is the first release with the "default" server-side fallback. CI runs the provider
 # against this floor (.github/requirements/agent-floor.in): keep the two equal.
 agent = ["anthropic>=0.120.0"]
+# Only for `vigie mcp`, the MCP server for AI agents (the 2.x SDK, protocol 2026-07-28).
+mcp = ["mcp>=2.3,<3"]
 
 [tool.setuptools.dynamic]
 version = { attr = "vigie.__version__" }
 
 [tool.setuptools.packages.find]
+# Only the vigie package: evals/ (evaluations that need a language model) stays in the repository.
 where = ["src"]
+include = ["vigie*"]
 
 [tool.setuptools.package-data]
 "vigie.atlas" = ["data/*.json", "data/*.txt", "data/*.md"]
@@ -73,17 +77,20 @@ where = ["src"]
 "vigie.icons" = ["*.svg", "*.png", "*.ico", "*.icns"]
 "vigie.ui" = ["templates/*.j2"]
 "vigie.report" = ["templates/*.j2"]
+"vigie.schemas" = ["*.schema.json"]
 "vigie.rules" = ["*.md", "ai/*.yml", "linux/*.yml", "macos/*.yml", "windows/*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repository root, so that the tests import evals/ (never installed) as well.
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 markers = ["browser: drives the app in a real browser (needs Playwright and Chrome or Chromium)"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]

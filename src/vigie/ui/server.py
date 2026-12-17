@@ -1587,7 +1587,7 @@ class Handler(BaseHTTPRequestHandler):
             detection_source=f"the {len(rules)} detection rules shipped with Vigie",
         )
         lang = self.app.lang(self.headers.get("Accept-Language") or "")
-        return render_assessment(result, lang=lang, pack=self.app.pack).encode("utf-8")
+        return render_assessment(result, lang=lang, pack=self.app.pack, mode="app").encode("utf-8")
 
     def _report_file(self, report_id: str) -> Path:
         if not REPORT_ID.match(report_id) or self.app.recent.get(report_id) is None:

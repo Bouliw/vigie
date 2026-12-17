@@ -723,7 +723,7 @@ def _local(env: Mapping[str, str]) -> Call:
             f"{base}/chat/completions",
             {
                 "model": model,
-                "temperature": 0.2,
+                **_sampling(env),
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
@@ -737,6 +737,33 @@ def _local(env: Mapping[str, str]) -> Call:
             raise AgentError(f"{base} answered in a shape Vigie does not know") from exc
 
     return call
+
+
+def _sampling(env: Mapping[str, str]) -> dict[str, Any]:
+    """Sampling settings of the ``local`` provider, from the environment.
+
+    ``VIGIE_LLM_TEMPERATURE`` (default 0.2), and when set ``VIGIE_LLM_SEED`` and
+    ``VIGIE_LLM_MAX_TOKENS``: a temperature of 0 with a fixed seed makes the answers
+    repeatable where the server allows it (the evaluation of the agent mode does so),
+    and a cap on the length keeps a model that repeats itself from running on.
+    """
+    settings: dict[str, Any] = {"temperature": 0.2}
+    for variable, key, kind, low, high in (
+        ("VIGIE_LLM_TEMPERATURE", "temperature", float, 0.0, 2.0),
+        ("VIGIE_LLM_SEED", "seed", int, 0, 2**31 - 1),
+        ("VIGIE_LLM_MAX_TOKENS", "max_tokens", int, 1, 131072),
+    ):
+        raw = env.get(variable, "").strip()
+        if not raw:
+            continue
+        try:
+            value = kind(raw)
+        except ValueError:
+            value = None
+        if value is None or not low <= value <= high or value != value:  # NaN too
+            raise AgentError(f"{variable} expects a number from {low:g} to {high:g}, got {raw!r}")
+        settings[key] = value
+    return settings
 
 
 def _anthropic(env: Mapping[str, str]) -> Call:
