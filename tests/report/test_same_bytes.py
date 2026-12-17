@@ -7,10 +7,12 @@ same logs. The timestamp of the run is the one part of a report that may differ.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from vigie.i18n.sources import french_for, index
@@ -39,13 +41,16 @@ def _report(logs: Path, out: Path, seed: str) -> dict[str, str]:
         capture_output=True,
         timeout=300,
     )
+    # Only when the report was written may differ: "Generated on ..." in the pages,
+    # "generated_at" in the JSON. That time is masked, and nothing else.
+    when = json.loads((out / "report.json").read_text(encoding="utf-8"))["generated_at"]
+    shown = datetime.fromisoformat(when.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M:%SZ")
     texts = {}
     for name in ("report.html", "report.md", "report.json"):
         text = (out / name).read_text(encoding="utf-8")
-        # Only the line that gives when the report was written may differ: "Generated
-        # on ..." in the pages, "generated_at" in the JSON.
-        lines = [line for line in text.splitlines() if "enerated" not in line]
-        texts[name] = "\n".join(lines)
+        masked = text.replace(when, "<generated>").replace(shown, "<generated>")
+        assert masked != text, f"no time of the run found in {name}"
+        texts[name] = masked
     return texts
 
 
