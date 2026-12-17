@@ -333,24 +333,41 @@ def html_view(report: Report) -> dict[str, Any]:
                 for name, mapping in (("attack", alert.attack), ("atlas", alert.atlas))
                 if mapping.techniques or mapping.tactics
             ),
-            # An id per line of a card that lists its alerts, as stable as the anchors.
-            "row_ids": alert_anchors(list(alert.rows)),
+            # An id per line of a card that lists its alerts, which stays the same when
+            # vigie watch rewrites the page, and that of the card's first alert: the
+            # line it gets when its card lists its alerts.
+            "row_ids": line_ids(list(alert.rows)),
+            "line": line_ids([alert.alert])[0],
+            # What its alerts share, which a line of the card does not repeat: the search
+            # box finds a line by it too.
+            "key": " ".join(f"{name} = {value}" for name, value in alert.key),
         }
         for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
     # The card that lists every source of a grouped rule goes before the rule's first card.
     links = {card.number: view["anchor"] for card, view in zip(report.cards, cards, strict=True)}
     first = {card.number: view for card, view in zip(report.cards, cards, strict=True)}
-    sources = {
-        group.first_card: {
+    sources = {}
+    for group in report.grouped_rules:
+        row_ids = source_row_ids(group)
+        # The lines of the alerts of the sources without a card, source by source.
+        lined = [
+            (source, row_id)
+            for source, row_id in zip(group.sources, row_ids, strict=True)
+            if source.lined
+        ]
+        ids = iter(line_ids([alert for source, _ in lined for alert in source.rows]))
+        sources[group.first_card] = {
             **first[group.first_card],
             "group": group,
             "anchor": source_anchor(group),
             "links": links,
-            "row_ids": source_row_ids(group),
+            "row_ids": row_ids,
+            "lines": [
+                {"source": source, "id": row_id, "line_ids": [next(ids) for _ in source.rows]}
+                for source, row_id in lined
+            ],
         }
-        for group in report.grouped_rules
-    }
     return {
         "cards": cards,
         "sources": sources,
@@ -385,19 +402,7 @@ def card_anchors(cards: list[AlertCard]) -> list[str]:
 
 def source_anchor(group: GroupedRule) -> str:
     """The anchor of the card that lists the sources of a grouped rule: one per rule."""
-    digest = hashlib.sha1(group.rule.id.encode("utf-8", "backslashreplace"), usedforsecurity=False)
-    return "s-" + digest.hexdigest()[:12]
-
-
-def source_row_ids(group: GroupedRule) -> list[str]:
-    """An id per row of the list of a grouped rule's sources, which stays the same when
-    ``vigie watch`` rewrites the page, so a row that appears can be marked as new."""
-    ids = []
-    for source in group.sources:
-        key = json.dumps([group.rule.id, source.key], ensure_ascii=False)
-        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
-        ids.append(digest.hexdigest()[:10])
-    return ids
+    return "s-" + _digest(group.rule.id, 12)
 
 
 def _digest(text: str, size: int) -> str:
@@ -421,6 +426,17 @@ def _unique(bases: Iterable[str]) -> list[str]:
     return unique
 
 
+def source_row_ids(group: GroupedRule) -> list[str]:
+    """An id per row of the list of a grouped rule's sources, which stays the same when
+    ``vigie watch`` rewrites the page, so a row that appears can be marked as new. Long
+    enough (80 bits) that whoever writes the logs cannot make a new source take the id
+    of one already on the page."""
+    return [
+        _digest(json.dumps([group.rule.id, source.key], ensure_ascii=False), 20)
+        for source in group.sources
+    ]
+
+
 def alert_anchors(alerts: list[AlertView]) -> list[str]:
     """An id per alert that stays the same when ``vigie watch`` rewrites the page: the
     anchor of its card."""
@@ -436,6 +452,34 @@ def alert_anchors(alerts: list[AlertView]) -> list[str]:
                 ]
             ),
             12,
+        )
+        for alert in alerts
+    )
+
+
+def line_ids(alerts: list[AlertView]) -> list[str]:
+    """An id per line of a list of alerts (one per alert), which stays the same when
+    ``vigie watch`` rewrites the page, so a line that appears can be marked as new.
+
+    It covers what the line shows (its time, hosts, place in the logs and event), and is
+    long enough (80 bits) that whoever writes the logs cannot make a new alert take the
+    id of one already on the page; a card's anchor stays as it was."""
+    return _unique(
+        "l-"
+        + _digest(
+            json.dumps(
+                [
+                    alert.rule.id,
+                    alert.first_seen.isoformat(),
+                    alert.group,
+                    alert.hosts,
+                    alert.evidence[0].origin if alert.evidence else "",
+                    alert.evidence[0].summary if alert.evidence else "",
+                ],
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            20,
         )
         for alert in alerts
     )

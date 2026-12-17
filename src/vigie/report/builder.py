@@ -15,9 +15,10 @@ The model holds only what the reader needs, already sorted and filtered:
 * the cards the HTML and Markdown reports show for them: one per alert, except
   for a rule that raised more alerts than ``cards_per_rule``, whose alerts are
   grouped by key (one source address, one host): a card for some of the groups,
-  each listing its alerts one line each when the rule matches single events, and
-  a list of the groups, so that no source of an alert drops out of a page (the
-  JSON output keeps every alert);
+  and a list of the groups, so that no source of an alert drops out of a page.
+  When the rule matches single events, each of its alerts gets a line too: in
+  the card of its group, or in the list for a group without a card (the JSON
+  output keeps every alert);
 * a timeline of the events behind the shown alerts, or of every event: the
   first and the last ones when there are more than ``timeline_limit``;
 * what was read, skipped, or rejected (files, parser warnings, rule errors).
@@ -70,9 +71,10 @@ CARDS_PER_RULE = 25
 # ones, and every one with a card, and counts the others.
 SOURCES_PER_RULE = 5000
 EXAMPLES = 3  # alerts whose evidence a grouped card shows: the first ones and the last one
-# Most alerts the cards of a grouped rule that matches single events list between them,
-# one line each (its time, where it is in the logs, its event): every alert in all but a
-# flood, where a card lists its first and last ones and counts the others.
+# Most alerts a grouped rule that matches single events lists, one line each (its time,
+# where it is in the logs, its event), in the cards of its sources and, for the sources
+# without a card, in the list of its sources: every alert in all but a flood, where each
+# source keeps its first and last ones and the others are counted.
 ROWS_PER_RULE = 10_000
 CardKey = tuple[tuple[str, str], ...]
 # Where the reader of a page finds the alerts its cards leave out, by what wrote it.
@@ -192,7 +194,13 @@ class AlertCard:
 
 @dataclass(frozen=True)
 class SourceView:
-    """One source of a grouped rule: its alerts that share a key (see :func:`card_key`)."""
+    """One source of a grouped rule: its alerts that share a key (see :func:`card_key`).
+
+    A source without a card, of a rule that matches single events, lists its alerts in
+    ``rows``, one line each, as a grouped card does: all of them, or the first
+    ``rows_head`` and the last ones, with ``rows_omitted`` alerts between them (after
+    them, when only its first alert has a line; all of them, when none has).
+    """
 
     key: CardKey
     alert_count: int
@@ -201,6 +209,15 @@ class SourceView:
     last_seen: datetime
     card: int | None  # the number of its card, or None if it has none
     skipped_before: int = 0  # sources left out of the list between the one before and it
+    rows: tuple[AlertView, ...] = ()
+    rows_head: int = 0
+    rows_omitted: int = 0
+
+    @property
+    def lined(self) -> bool:
+        """Whether the list of sources lists its alerts: those of a source without a card,
+        of a rule that matches single events."""
+        return bool(self.rows or self.rows_omitted)
 
 
 @dataclass(frozen=True)
@@ -216,21 +233,40 @@ class GroupedRule:
     # every one with a card (``group_count`` counts them all).
     sources: tuple[SourceView, ...] = ()
     first_card: int = 0  # number of the first card of the rule, where its sources are listed
-    shown_evidence: int = 0  # alerts whose evidence the cards show (rows or examples)
+    # Alerts whose evidence the page shows: in the rows or the examples of the cards, and
+    # in the rows of the sources without a card.
+    shown_evidence: int = 0
     # When the first and the last of the sources left out of the list were first seen.
     unlisted_first: datetime | None = None
     unlisted_last: datetime | None = None
 
     @property
     def omitted_alerts(self) -> int:
-        """Alerts of the sources without a card: listed, but without their evidence."""
+        """Alerts of the sources without a card (listed with their lines, for a rule that
+        matches single events)."""
         return self.alert_count - self.shown_alerts
 
     @property
     def unshown_alerts(self) -> int:
-        """Alerts whose evidence no card shows: those of the sources without a card, and
-        those of a card beyond its examples or its rows."""
+        """Alerts whose evidence the page does not show: those of a correlation's sources
+        without a card and of the sources left out of the list, and those of a card or a
+        source past its examples or its rows."""
         return self.alert_count - self.shown_evidence
+
+    @property
+    def lined_sources(self) -> tuple[SourceView, ...]:
+        """The listed sources without a card whose alerts the list gives one line each."""
+        return tuple(source for source in self.sources if source.lined)
+
+    @property
+    def lined_alerts(self) -> int:
+        """Alerts of :attr:`lined_sources`, with a line or between the lines."""
+        return sum(source.alert_count for source in self.lined_sources)
+
+    @property
+    def lines_omitted(self) -> int:
+        """Alerts of :attr:`lined_sources` left out between their lines."""
+        return sum(source.rows_omitted for source in self.lined_sources)
 
     @property
     def omitted_cards(self) -> int:
@@ -315,11 +351,6 @@ class Report:
     @property
     def alert_count(self) -> int:
         return len(self.alerts)
-
-    @property
-    def omitted_alerts(self) -> int:
-        """Alerts behind no card: their sources are listed, their evidence is not shown."""
-        return sum(rule.omitted_alerts for rule in self.grouped_rules)
 
     @property
     def source_count(self) -> int:
@@ -449,10 +480,11 @@ def alert_cards(
     ``keys`` holds the :func:`card_key` of each alert. A rule with at most ``per_rule``
     alerts gets a card per alert. Beyond that, its alerts are grouped by key (a source),
     ``per_rule`` sources get a card (see :func:`pick_cards`), and the rule lists its
-    sources with their alerts and times, so that none drops out of the page. A card of
-    a rule that matches single events lists its alerts, one line each (see
-    :data:`ROWS_PER_RULE`), so that the event of none drops out either. Cards keep the
-    order of their first alert: most severe first, then by time.
+    sources with their alerts and times, so that none drops out of the page. For a rule
+    that matches single events, every alert of a listed source gets a line too (see
+    :func:`_line_shares`): in its card, or in the list for a source without a card, so
+    that the event of none drops out either. Cards keep the order of their first alert:
+    most severe first, then by time.
     """
     if per_rule is None:
         return [AlertCard.single(alert, number) for number, alert in enumerate(alerts, 1)], []
@@ -466,23 +498,34 @@ def alert_cards(
             cards.extend(AlertCard.single(alert, number) for number, alert, _ in numbered)
             continue
         rule = numbered[0][1].rule
-        groups: dict[CardKey, list[tuple[int, AlertView]]] = {}
+        groups: dict[CardKey, list[AlertView]] = {}
+        members: dict[CardKey, list[tuple[int, AlertView]]] = {}
         for number, alert, key in numbered:
-            groups.setdefault(key, []).append((number, alert))
-        made = [_card(members, key) for key, members in groups.items()]
+            members.setdefault(key, []).append((number, alert))
+            groups.setdefault(key, []).append(alert)
+        made = [_card(group, key) for key, group in members.items()]
         kept = pick_cards(made, per_rule)
-        if rule.kind != "correlation":
-            kept = _with_rows(kept, groups)
-        cards.extend(kept)
         with_card = {card.number for card in kept}
         in_time = sorted(made, key=lambda card: (card.first_seen, card.number))
         listed = _listed(in_time, with_card, SOURCES_PER_RULE)
+        shares = {} if rule.kind == "correlation" else _line_shares(in_time, listed, with_card)
+        # A grouped card lists its first and its last alert at least, whatever the budget.
+        kept = [
+            _with_rows(card, groups[card.key], max(2, shares[card.number]))
+            if card.grouped and card.number in shares
+            else card
+            for card in kept
+        ]
+        cards.extend(kept)
         unlisted = [card for card, keep in zip(in_time, listed, strict=True) if not keep]
         sources, skipped = [], 0
         for card, keep in zip(in_time, listed, strict=True):
             if not keep:
                 skipped += 1
                 continue
+            lines: tuple[tuple[AlertView, ...], int, int] = ((), 0, 0)
+            if card.number not in with_card and card.number in shares:
+                lines = _lines(groups[card.key], shares[card.number])
             sources.append(
                 SourceView(
                     key=card.key,
@@ -492,6 +535,9 @@ def alert_cards(
                     last_seen=card.last_seen,
                     card=card.number if card.number in with_card else None,
                     skipped_before=skipped,
+                    rows=lines[0],
+                    rows_head=lines[1],
+                    rows_omitted=lines[2],
                 )
             )
             skipped = 0
@@ -504,7 +550,8 @@ def alert_cards(
                 shown_alerts=sum(card.alert_count for card in kept),
                 sources=tuple(sources),
                 first_card=min(with_card),
-                shown_evidence=sum(card.shown_evidence for card in kept),
+                shown_evidence=sum(card.shown_evidence for card in kept)
+                + sum(len(source.rows) for source in sources),
                 unlisted_first=unlisted[0].first_seen if unlisted else None,
                 unlisted_last=unlisted[-1].first_seen if unlisted else None,
             )
@@ -527,44 +574,41 @@ def _listed(in_time: list[AlertCard], with_card: set[int], limit: int) -> list[b
     ]
 
 
-def _with_rows(
-    cards: list[AlertCard], groups: dict[CardKey, list[tuple[int, AlertView]]]
-) -> list[AlertCard]:
-    """The cards of a grouped rule that matches single events, each grouped one listing
-    its alerts, one line each: ROWS_PER_RULE lines at most between them, so a card gets
-    every alert when they fit, and its first and last ones otherwise (two at least, its
-    first and its last alert, should the budget be smaller than the cards)."""
-    grouped = [card for card in cards if card.grouped]
-    shares = dict(
-        zip(
-            (card.number for card in grouped),
-            _shares([card.alert_count for card in grouped], ROWS_PER_RULE),
-            strict=True,
-        )
-    )
-    out = []
-    for card in cards:
-        if card.number not in shares:
-            out.append(card)
-            continue
-        alerts = [alert for _, alert in groups[card.key]]
-        share = min(len(alerts), max(2, shares[card.number]))
-        tail = share // 2 if share < len(alerts) else 0
-        head = share - tail
-        out.append(
-            dataclasses.replace(
-                card,
-                rows=tuple(alerts[:head]) + tuple(alerts[len(alerts) - tail :]),
-                rows_head=head,
-                rows_omitted=len(alerts) - head - tail,
-            )
-        )
-    return out
+def _line_shares(
+    in_time: list[AlertCard], listed: list[bool], with_card: set[int]
+) -> dict[int, int]:
+    """How many lines each listed source of a grouped rule that matches single events
+    gets, by the number of its first alert: ROWS_PER_RULE lines between them, carded or
+    not (see :func:`_shares`). A source with a card of one alert needs none: its card
+    shows the alert's evidence. Sources left out of the list get none: they are counted."""
+    lined = [
+        card
+        for card, keep in zip(in_time, listed, strict=True)
+        if keep and (card.grouped or card.number not in with_card)
+    ]
+    sizes = [card.alert_count for card in lined]
+    return dict(zip((card.number for card in lined), _shares(sizes, ROWS_PER_RULE), strict=True))
+
+
+def _lines(alerts: list[AlertView], share: int) -> tuple[tuple[AlertView, ...], int, int]:
+    """The lines of ``share`` of ``alerts`` (in time order): every one when they fit, the
+    first and the last ones otherwise; with how many come first, and how many are left
+    out between them."""
+    share = min(len(alerts), share)
+    tail = share // 2 if share < len(alerts) else 0
+    head = share - tail
+    return tuple(alerts[:head]) + tuple(alerts[len(alerts) - tail :]), head, len(alerts) - share
+
+
+def _with_rows(card: AlertCard, alerts: list[AlertView], share: int) -> AlertCard:
+    """A grouped card that lists ``share`` of its ``alerts``, one line each."""
+    rows, head, omitted = _lines(alerts, share)
+    return dataclasses.replace(card, rows=rows, rows_head=head, rows_omitted=omitted)
 
 
 def _shares(sizes: list[int], budget: int) -> list[int]:
-    """How many of ``budget`` lines each of the cards of ``sizes`` alerts gets: the
-    smallest cards all of theirs, the others an even share of what is left (the total
+    """How many of ``budget`` lines each of the sources of ``sizes`` alerts gets: the
+    smallest sources all of theirs, the others an even share of what is left (the total
     never goes past ``budget``)."""
     shares = [0] * len(sizes)
     left = budget
@@ -583,7 +627,8 @@ def pick_cards(made: list[AlertCard], count: int) -> list[AlertCard]:
     Ties go to the source whose first alert comes first in the report. Whoever writes
     the logs can still make decoys that take every one of these places: the picks only
     raise the cost of hiding a source. What keeps every source on the page is the list
-    of the rule's sources (see :func:`alert_cards`), not the cards.
+    of the rule's sources (see :func:`alert_cards`), not the cards; for a rule that
+    matches single events, the list gives the alerts of a source without a card too.
     """
     if len(made) <= count:
         return list(made)

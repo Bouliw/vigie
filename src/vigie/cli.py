@@ -1046,15 +1046,16 @@ def _cards_line(report: Report, written: list[Path], *, short: bool = False) -> 
         f"in the {' and '.join(pages)} report{'s' if len(pages) > 1 else ''}, "
         f"which list {listed} of the grouped rule{'s' if rules != 1 else ''}"
     )
-    # Alerts the cards hold no evidence of: those of the sources without a card, and those
-    # of a card past its examples (a correlation) or past its lines (a rule on single events).
+    # Alerts the pages hold no evidence of: those of the sources with neither a card nor a
+    # line (a correlation's, or those left out of a list), and those of a card or a source
+    # past its examples (a correlation) or past its lines (a rule on single events).
     unshown = report.unshown_alerts
     if unshown:
         text += (
             f"; they do not show the evidence of {unshown:,} alert{'s' if unshown != 1 else ''}"
             + (", which report.json has" if json_written else "")
-            + ": those of sources without a card, and those of a card past its examples "
-            "or its lines"
+            + ": those of sources with neither a card nor a line, and those of a card or a "
+            "source past its examples or its lines"
         )
     return text + " (--all-alerts gives each alert a card)"
 

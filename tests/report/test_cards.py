@@ -67,7 +67,7 @@ def test_few_alerts_get_one_card_each(brute_forces):
     assert [card.alert for card in report.cards] == report.alerts
     assert [card.number for card in report.cards] == list(range(1, 10))
     assert not any(card.grouped for card in report.cards)
-    assert report.grouped_rules == [] and report.omitted_alerts == 0
+    assert report.grouped_rules == [] and report.unshown_alerts == 0
 
 
 def test_a_busy_rule_is_grouped_by_key(brute_forces):
@@ -87,7 +87,7 @@ def test_a_busy_rule_is_grouped_by_key(brute_forces):
     assert rule.rule.title == "SSH Brute Force"
     assert (rule.alert_count, rule.group_count, rule.card_count) == (9, 3, 2)
     assert (rule.shown_alerts, rule.omitted_alerts, rule.omitted_cards) == (7, 2, 1)
-    assert report.omitted_alerts == 2 and rule.unlisted == 0 and rule.first_card == 1
+    assert report.unshown_alerts == 5 and rule.unlisted == 0 and rule.first_card == 1
     # Every source is listed, in time order, with or without a card.
     assert [(s.key[0][1], s.alert_count, s.event_count, s.card) for s in rule.sources] == [
         ("203.0.113.66", 6, 60, 1),

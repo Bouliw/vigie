@@ -106,7 +106,7 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 
 {% if r.grouped_rules %}
 {% set rules = r.grouped_rules | length %}
-**{{ n_of(rules, "rule", "rules") }} raised more than {{ r.cards_per_rule }} alerts: {{ "its" if rules == 1 else "their" }} alerts are grouped by source, and {% if r.unlisted_sources %}{{ "its" if rules == 1 else "their" }} sources are listed, even those without a card; past {{ sources_per_rule }} sources for a rule, its list keeps the first and the last ones, and every one with a card.{% else %}every source is listed, even those without a card.{% endif %}** A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a list of its sources, with their alerts and when they were seen. At most {{ r.cards_per_rule }} {{ "source per rule gets a card of its own: the one with the most alerts" if r.cards_per_rule == 1 else "sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts" }}. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, it lists every alert, one line each (past {{ rows_per_rule }} lines for a rule, the first and the last ones of each card); for a correlation, it shows the evidence of the first alerts and the last one. Cards are numbered by their first alert, counting every alert, most severe first.
+**{{ n_of(rules, "rule", "rules") }} raised more than {{ r.cards_per_rule }} alerts: {{ "its" if rules == 1 else "their" }} alerts are grouped by source, and {% if r.unlisted_sources %}{{ "its" if rules == 1 else "their" }} sources are listed, even those without a card; past {{ sources_per_rule }} sources for a rule, its list keeps the first and the last ones, and every one with a card.{% else %}every source is listed, even those without a card.{% endif %}** A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a list of its sources, with their alerts and when they were seen. At most {{ r.cards_per_rule }} {{ "source per rule gets a card of its own: the one with the most alerts" if r.cards_per_rule == 1 else "sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts" }}. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, every alert is listed, one line each: in the card of its source, or after the list of sources for a source without a card (past {{ rows_per_rule }} lines for a rule, the first and the last ones of each source); for a correlation, a card shows the evidence of its first alerts and its last one. Cards are numbered by their first alert, counting every alert, most severe first.
 
 {{ every_alert(r.elsewhere) }}
 
@@ -141,6 +141,31 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% if g.unlisted %}
 
 {% if g.unlisted_first == g.unlisted_last %}{{ n_of(g.unlisted, "source", "sources") }} of this rule, {{ "" if g.unlisted == 1 else "all " }}first seen at {{ g.unlisted_first | ts }}, {{ "is" if g.unlisted == 1 else "are" }} not listed{% else %}{{ n_of(g.unlisted, "source", "sources") }} of this rule, first seen from {{ g.unlisted_first | ts }} to {{ g.unlisted_last | ts }}, {{ "is" if g.unlisted == 1 else "are" }} not listed{% endif %}: past {{ sources_per_rule }} sources, the list keeps the first and the last ones, and every one with a card. {{ every_alert(r.elsewhere) }}
+{% endif %}
+{% if g.lined_sources %}
+{% set left = g.lines_omitted %}
+
+{% if left %}The alerts of the sources without a card, one line each, source by source in the order of the list: all those of a source when the page has room for them, its first and its last ones otherwise; {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out between them {{ "is" if left == 1 else "are" }} not listed.{% else %}Every alert of the sources without a card, one line each, source by source in the order of the list.{% endif %}
+
+
+| Source | Time | Origin | Event |
+|---|---|---|---|
+{% for s in g.lined_sources %}
+{% set source_key %}{% for name, value in s.key %}{{ name | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% else %}no key{% endfor %}{% endset %}
+{% for x in s.rows %}
+{% if s.rows_omitted and loop.index0 == s.rows_head %}
+| … | | | {{ n_of(s.rows_omitted, "alert", "alerts") }} of this source, from {{ s.rows[loop.index0 - 1].first_seen | ts }} to {{ x.first_seen | ts }}, {{ "is" if s.rows_omitted == 1 else "are" }} not listed |
+{% endif %}
+| {{ source_key }} | {{ x.first_seen | ts }} | {% if x.evidence %}{{ x.evidence[0].origin | md }} | {{ x.evidence[0].summary | md }}{% else %}- | -{% endif %} |
+{% endfor %}
+{% if s.rows_omitted and s.rows_head == s.rows | length %}
+| … | | | {{ n_of(s.rows_omitted, "alert", "alerts") }} of this source, from {{ (s.rows[-1].first_seen if s.rows else s.first_seen) | ts }} to {{ s.last_seen | ts }}, {{ "is" if s.rows_omitted == 1 else "are" }} not listed |
+{% endif %}
+{% endfor %}
+{% if left %}
+
+{% if r.elsewhere == "json" %}report.json, next to this file, lists {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out, with {{ "its" if left == 1 else "their" }} evidence.{% else %}{{ "The alert" if left == 1 else "The " ~ left ~ " alerts" }} left out {{ "is" if left == 1 else "are" }} not in this file: the note at the top of the alerts says how to see {{ "it" if left == 1 else "them" }}.{% endif %}
+{% endif %}
 {% endif %}
 
 {% endfor %}

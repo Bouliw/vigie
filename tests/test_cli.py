@@ -459,8 +459,8 @@ def test_all_alerts(tmp_path, capsys):
     assert (
         "Cards: 30 alerts in 1 card in the HTML and Markdown reports, which list the 1 source "
         "of the grouped rule; they do not show the evidence of 27 alerts, which report.json "
-        "has: those of sources without a card, and those of a card past its examples or its "
-        "lines (--all-alerts gives each alert a card)."
+        "has: those of sources with neither a card nor a line, and those of a card or a source "
+        "past its examples or its lines (--all-alerts gives each alert a card)."
     ) in capsys.readouterr().out
     assert main([*argv, str(every), "--all-alerts"]) == 0
     assert "Cards:" not in capsys.readouterr().out
@@ -503,8 +503,8 @@ def test_no_source_drops_out_of_the_default_reports(flooded, tmp_path, capsys):
     assert (
         "Cards: 751 alerts in 25 cards in the HTML and Markdown reports, which list the 26 "
         "sources of the grouped rule; they do not show the evidence of 678 alerts: those of "
-        "sources without a card, and those of a card past its examples or its lines "
-        "(--all-alerts gives each alert a card)."
+        "sources with neither a card nor a line, and those of a card or a source past its "
+        "examples or its lines (--all-alerts gives each alert a card)."
     ) in printed
     assert "json" not in printed.split("Cards:")[1].split("\n")[0]
 

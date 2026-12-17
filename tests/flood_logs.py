@@ -63,3 +63,39 @@ def new_users(count: int = 5001, needle_at: int = 2500, host: str = "web01") -> 
         )
         when += timedelta(minutes=1)
     return "".join(lines)
+
+
+def useradd(when: datetime, host: str, name: str, uid: int) -> str:
+    return (
+        f"{when:%b} {when.day:2d} {when:%H:%M:%S} {host} useradd[1422]: new user: "
+        f"name={name}, UID={uid}, GID={uid}, home=/srv/{name}, shell=/bin/bash, "
+        "from=/dev/pts/1\n"
+    )
+
+
+def decoys_take_every_card(busy: int = 5) -> str:
+    """Accounts made on 27 hosts, ten seconds apart, so that decoys take all 25 cards of the
+    rule: 12 hosts with one account each, then 4 busy hosts with ``busy`` each, then web01
+    with two, the second one ``backdoor``, then 3 more busy hosts, then 7 hosts with one
+    each. The cards go to the 7 busiest, the 6 last active and the 12 first active (which
+    are also the quietest): web01 has none, and with ``busy=850`` a timeline of 5,000
+    events leaves its alerts out too."""
+    lines, when, uid = [], START, 2000
+
+    def add(host: str, name: str | None = None) -> None:
+        nonlocal when, uid
+        lines.append(useradd(when, host, name or f"svc{uid}", uid))
+        when += timedelta(seconds=10)
+        uid += 1
+
+    for index in range(12):
+        add(f"early{index:02d}")
+    for index in range(7):
+        if index == 4:
+            add("web01")
+            add("web01", "backdoor")
+        for _ in range(busy):
+            add(f"busy{index:02d}")
+    for index in range(7):
+        add(f"late{index:02d}")
+    return "".join(lines)

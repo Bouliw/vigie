@@ -169,8 +169,8 @@
       "other": "{n} rules raised more than {limit} alerts: their alerts are grouped by source, and their sources are listed, even those without a card; past {max} sources for a rule, its list keeps the first and the last ones, and every one with a card."
     },
     "grouped.how": {
-      "one": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} source per rule gets a card of its own: the one with the most alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, it lists every alert, one line each (past {rows} lines for a rule, the first and the last ones of each card); for a correlation, it shows the evidence of the first alerts and the last one.",
-      "other": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, it lists every alert, one line each (past {rows} lines for a rule, the first and the last ones of each card); for a correlation, it shows the evidence of the first alerts and the last one."
+      "one": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} source per rule gets a card of its own: the one with the most alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, every alert is listed, one line each: in the card of its source, or in the list of sources for a source without a card (past {rows} lines for a rule, the first and the last ones of each source); for a correlation, a card shows the evidence of its first alerts and its last one.",
+      "other": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, every alert is listed, one line each: in the card of its source, or in the list of sources for a source without a card (past {rows} lines for a rule, the first and the last ones of each source); for a correlation, a card shows the evidence of its first alerts and its last one."
     },
     "grouped.every_json_html": "<code>report.json</code>, written next to this page, lists every alert with its evidence; <code>vigie analyze LOGS --all-alerts</code> gives each one its own card on this page, which can then get very large.",
     "grouped.every_watch_html": "Every alert is printed in the terminal where <code>vigie watch</code> runs; <code>vigie watch --all-alerts</code> gives each one its own card on this page, which can then get very large.",
@@ -221,6 +221,19 @@
     "sources.gap": {
       "one": "{n} source is not listed here.",
       "other": "{n} sources are not listed here."
+    },
+    "sources.rows_title": {
+      "one": "The alert of the source without a card, one line",
+      "other": "The {n} alerts of the sources without a card, one line each"
+    },
+    "sources.rows_intro": "Every alert of the sources without a card, source by source in the order of the list above: when it happened, where it is in the logs, and its event. The search box above finds a word in these lines.",
+    "sources.rows_intro_capped": {
+      "one": "The alerts of the sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the alert left out between them is not listed. The search box above finds a word in these lines.",
+      "other": "The alerts of the sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the {n} alerts left out between them are not listed. The search box above finds a word in these lines."
+    },
+    "sources.rows_gap": {
+      "one": "{n} alert of this source, from {first} to {last}, is not listed.",
+      "other": "{n} alerts of this source, from {first} to {last}, are not listed."
     },
     "toolbar.label": "Filter alerts",
     "toolbar.search_placeholder": "Search rules, techniques, hosts, evidence",
@@ -687,8 +700,8 @@
       "other": "{n} règles ont levé plus de {limit} alertes : leurs alertes sont regroupées par source, et leurs sources sont listées, même celles sans fiche ; au-delà de {max} sources pour une règle, sa liste garde les premières et les dernières, et toutes celles qui ont une fiche."
     },
     "grouped.how": {
-      "one": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} source par règle a sa propre fiche : celle qui compte le plus d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, elle liste chaque alerte, chacune sur une ligne (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque fiche) ; pour une corrélation, elle montre les preuves des premières alertes et de la dernière.",
-      "other": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} sources par règle ont leur propre fiche, choisies à tour de rôle : celle qui compte le plus d'alertes, la dernière active, la première active et celle qui compte le moins d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, elle liste chaque alerte, chacune sur une ligne (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque fiche) ; pour une corrélation, elle montre les preuves des premières alertes et de la dernière."
+      "one": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} source par règle a sa propre fiche : celle qui compte le plus d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, chaque alerte est listée, chacune sur une ligne : dans la fiche de sa source, ou dans la liste des sources pour une source sans fiche (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque source) ; pour une corrélation, une fiche montre les preuves de ses premières alertes et de la dernière.",
+      "other": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} sources par règle ont leur propre fiche, choisies à tour de rôle : celle qui compte le plus d'alertes, la dernière active, la première active et celle qui compte le moins d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, chaque alerte est listée, chacune sur une ligne : dans la fiche de sa source, ou dans la liste des sources pour une source sans fiche (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque source) ; pour une corrélation, une fiche montre les preuves de ses premières alertes et de la dernière."
     },
     "grouped.every_json_html": "<code>report.json</code>, écrit à côté de cette page, liste toutes les alertes avec leurs preuves ; <code>vigie analyze LOGS --all-alerts</code> donne à chacune sa propre fiche sur cette page, qui peut alors devenir très lourde.",
     "grouped.every_watch_html": "Chaque alerte s'affiche dans le terminal où tourne <code>vigie watch</code> ; <code>vigie watch --all-alerts</code> donne à chacune sa propre fiche sur cette page, qui peut alors devenir très lourde.",
@@ -739,6 +752,19 @@
     "sources.gap": {
       "one": "{n} source n'est pas listée ici.",
       "other": "{n} sources ne sont pas listées ici."
+    },
+    "sources.rows_title": {
+      "one": "L'alerte de la source sans fiche, sur une ligne",
+      "other": "Les {n} alertes des sources sans fiche, chacune sur une ligne"
+    },
+    "sources.rows_intro": "Chaque alerte des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : quand elle a eu lieu, où elle se trouve dans les journaux, et son événement. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+    "sources.rows_intro_capped": {
+      "one": "Les alertes des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; l'alerte laissée de côté entre elles n'est pas listée. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+      "other": "Les alertes des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; les {n} alertes laissées de côté entre elles ne sont pas listées. Le champ de recherche ci-dessus trouve un mot dans ces lignes."
+    },
+    "sources.rows_gap": {
+      "one": "{n} alerte de cette source, du {first} au {last}, n'est pas listée.",
+      "other": "{n} alertes de cette source, du {first} au {last}, ne sont pas listées."
     },
     "toolbar.label": "Filtrer les alertes",
     "toolbar.search_placeholder": "Rechercher des règles, techniques, hôtes, preuves",
