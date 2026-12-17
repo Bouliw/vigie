@@ -740,6 +740,152 @@ class TestReviewedCode:
             assert words in section, words
 
 
+APP_FILES = ("zip", "cdx.json")
+PROVENANCE_FILES = (
+    "zip.intoto.jsonl", "zip.sbom.intoto.jsonl", "zip.sigstore.json", "cdx.json.sigstore.json",
+)  # fmt: skip
+
+
+class TestTheFilesOfARelease:
+    """The provenance and release jobs take the build jobs' uploads by their IDs, and check
+    each file against the SHA-256 of the job that made it, before attesting or releasing."""
+
+    def test_the_build_jobs_hand_over_their_upload_and_its_hashes(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        scripts = set()
+        for job, app in (("windows", "Vigie-windows"), ("macos", "Vigie-macos")):
+            assert apps["jobs"][job]["outputs"] == {
+                "artifact-id": "${{ steps.upload.outputs.artifact-id }}",
+                "zip-sha256": "${{ steps.hashes.outputs.zip }}",
+                "sbom-sha256": "${{ steps.hashes.outputs.sbom }}",
+            }
+            steps = apps["jobs"][job]["steps"]
+            upload = next(n for n, s in enumerate(steps) if s.get("id") == "upload")
+            hashes = steps[upload - 1]
+            assert hashes["id"] == "hashes" and hashes["env"] == {"APP": app}
+            assert steps[upload]["with"]["name"] == app
+            assert steps[upload]["with"]["path"].split() == [f"{app}.{x}" for x in APP_FILES]
+            scripts.add(hashes["run"])
+        assert len(scripts) == 1
+
+    @pytest.mark.parametrize(
+        ("job", "ids"),
+        [
+            ("provenance", ["windows", "macos"]),
+            ("release", ["windows", "macos", "provenance"]),
+        ],
+    )
+    def test_the_downloads_are_by_id_and_checked_first(self, workflows, job, ids):
+        steps = yaml.safe_load(workflows["apps.yml"])["jobs"][job]["steps"]
+        downloads = [s for s in steps if "download-artifact" in s.get("uses", "")]
+        assert len(downloads) == 1 and steps[0] is downloads[0]
+        options = downloads[0]["with"]
+        assert "name" not in options and options["merge-multiple"] is True
+        assert options["artifact-ids"] == ",".join(
+            f"${{{{ needs.{n}.outputs.artifact-id }}}}" for n in ids
+        )
+        assert steps[1]["name"] == "Check the apps against the hashes of the jobs that built them"
+        if job == "release":
+            assert steps[2]["name"].startswith("Check the attestations and the signatures")
+        # Nothing is attested, signed or published before the checks.
+        for later in steps[: 3 if job == "release" else 2]:
+            assert "attest" not in later.get("uses", ""), later
+            assert not re.search(r"\b(cosign|gh) ", later.get("run", "")), later
+        apps = yaml.safe_load(workflows["apps.yml"])["jobs"]
+        assert steps[1] == next(
+            s for s in apps["provenance"]["steps"] if s.get("name") == steps[1]["name"]
+        )
+
+
+needs_sha256sum = pytest.mark.skipif(
+    sys.platform == "win32" or not all(shutil.which(t) for t in ("bash", "sha256sum")),
+    reason="the workflow scripts need bash and sha256sum",
+)
+
+
+@needs_sha256sum
+class TestTheChecksOfARelease:
+    @pytest.fixture
+    def apps(self, tmp_path):
+        folder = tmp_path / "apps"
+        folder.mkdir()
+        for app in ("Vigie-windows", "Vigie-macos"):
+            for suffix in APP_FILES + PROVENANCE_FILES:
+                (folder / f"{app}.{suffix}").write_bytes(f"{app}.{suffix}".encode() * 7)
+        return folder
+
+    def sha256(self, path: Path) -> str:
+        import hashlib
+
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_the_build_jobs_hash_what_they_upload(self, workflows, tmp_path, apps):
+        script = step(workflows["apps.yml"], "macos", "Hash the zip and the SBOM")["run"]
+        python = Path(sys.executable).parent
+        env = {"APP": "Vigie-macos", "PATH": f"{python}{os.pathsep}{os.environ['PATH']}"}
+        if not shutil.which("python", path=env["PATH"]):
+            pytest.skip("no python command")
+        code, out = run_step(script, env, tmp_path, apps)
+        assert code == 0
+        assert out == {
+            "zip": self.sha256(apps / "Vigie-macos.zip"),
+            "sbom": self.sha256(apps / "Vigie-macos.cdx.json"),
+        }
+
+    @pytest.fixture
+    def check_apps(self, workflows, tmp_path, apps):
+        name = "Check the apps against the hashes of the jobs that built them"
+        script = step(workflows["apps.yml"], "provenance", name)["run"]
+        hashes = {
+            f"{system.upper()}_{kind}": self.sha256(apps / f"Vigie-{system}.{suffix}")
+            for system in ("windows", "macos")
+            for kind, suffix in (("ZIP", "zip"), ("SBOM", "cdx.json"))
+        }
+        return lambda **env: run_step(script, {**hashes, **env}, tmp_path, tmp_path, full=True)
+
+    def test_the_files_the_build_jobs_uploaded(self, check_apps):
+        result, _ = check_apps()
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_a_file_another_job_uploaded_over_them(self, check_apps, apps):
+        (apps / "Vigie-macos.zip").write_bytes(b"other bytes")
+        result, _ = check_apps()
+        assert result.returncode == 1
+        assert "::error::apps/Vigie-macos.zip is not the file its build job uploaded" in (
+            result.stdout
+        )
+
+    @pytest.mark.parametrize("value", ["", "0" * 63, "G" * 64])
+    def test_no_hash_from_the_build_job(self, check_apps, value):
+        result, _ = check_apps(WINDOWS_SBOM=value)
+        assert result.returncode == 1
+        assert "::error::no SHA-256 of Vigie-windows.cdx.json" in result.stdout
+
+    def test_a_missing_file(self, check_apps, apps):
+        (apps / "Vigie-windows.cdx.json").unlink()
+        assert check_apps()[0].returncode == 1
+
+    def test_the_attestations_and_signatures_the_provenance_job_uploaded(
+        self, workflows, tmp_path, apps
+    ):
+        made = step(workflows["apps.yml"], "provenance", "Hash the attestations and the signatures")
+        env = {"RUNNER_TEMP": str(tmp_path)}
+        code, out = run_step(made["run"], env, tmp_path, tmp_path)
+        assert code == 0 and re.fullmatch(r"[0-9a-f]{64}", out["sha256"])
+        name = "Check the attestations and the signatures against the hashes of the provenance job"
+        script = step(workflows["apps.yml"], "release", name)["run"]
+        assert run_step(script, {**env, "PROVENANCE": out["sha256"]}, tmp_path, tmp_path)[0] == 0
+        assert run_step(script, {**env, "PROVENANCE": ""}, tmp_path, tmp_path)[0] == 1
+        (apps / "Vigie-windows.zip.sigstore.json").write_bytes(b"another bundle")
+        result = run_step(
+            script, {**env, "PROVENANCE": out["sha256"]}, tmp_path, tmp_path, full=True
+        )
+        assert result[0].returncode == 1
+        assert "are not the files the provenance job uploaded" in result[0].stdout
+        (apps / "Vigie-windows.zip.sigstore.json").unlink()
+        assert run_step(script, {**env, "PROVENANCE": out["sha256"]}, tmp_path, tmp_path)[0] == 1
+
+
 def shell_commands(text: str, program: str) -> list[list[str]]:
     """The ``program`` commands of a document or a workflow's comments, continuations joined."""
     lines = [re.sub(r"^\s*#\s?", "", line) for line in text.splitlines()]

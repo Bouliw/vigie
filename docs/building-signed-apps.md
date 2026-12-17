@@ -38,7 +38,13 @@ Release of the calling repository.
 - Writes and checks the SBOM of each app. For a release, a job of its own,
   which runs no build code and is the only one that can mint an OIDC token,
   attests the build provenance and the SBOM of each zip and signs each zip
-  and SBOM with Sigstore, then the release job publishes them together.
+  and SBOM with Sigstore, then the release job publishes them together. Both
+  jobs download the apps by the IDs of the build jobs' uploads, not by their
+  names, and check each zip and SBOM against the SHA-256 its build job
+  computed before attesting or publishing anything: an artifact of the same
+  name that another job of the run uploads over them is neither attested nor
+  released. The release job checks the attestations and signatures against
+  the SHA-256 of the provenance job the same way.
 
 ## Reviewed code only
 
