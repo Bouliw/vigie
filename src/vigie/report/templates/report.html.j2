@@ -55,7 +55,7 @@
           <tbody>
           {% for source in g.sources %}
           {% if source.skipped_before %}<tr class="gap"><td colspan="6">{{ t("report.sources.gap", n=source.skipped_before) }}</td></tr>{% endif %}
-          <tr data-id="{{ s.row_ids[loop.index0] }}"><td>{{ key_text(source.key) }}</td><td class="num">{{ number(source.alert_count) }}</td><td class="num">{{ number(source.event_count) }}</td><td class="time">{{ source.first_seen | ts }}</td><td class="time">{{ source.last_seen | ts }}</td><td>{% if source.card %}<a href="#{{ s.links[source.card] }}">{{ t("report.sources.link") }}</a>{% else %}<span class="muted">{{ t("report.sources.none") }}</span>{% endif %}</td></tr>
+          <tr data-id="{{ s.row_ids[loop.index0] }}" data-alerts="{{ 0 if source.card else source.alert_count }}"><td>{{ key_text(source.key) }}</td><td class="num">{{ number(source.alert_count) }}</td><td class="num">{{ number(source.event_count) }}</td><td class="time">{{ source.first_seen | ts }}</td><td class="time">{{ source.last_seen | ts }}</td><td>{% if source.card %}<a href="#{{ s.links[source.card] }}">{{ t("report.sources.link") }}</a>{% else %}<span class="muted">{{ t("report.sources.none") }}</span>{% endif %}</td></tr>
           {% endfor %}
           </tbody></table></div>
           {% if g.unlisted %}<p class="note">{% if g.unlisted_first == g.unlisted_last %}{{ t("report.sources.unlisted_at", n=g.unlisted, when=g.unlisted_first | ts, max=sources_per_rule) }}{% else %}{{ t("report.sources.unlisted", n=g.unlisted, first=g.unlisted_first | ts, last=g.unlisted_last | ts, max=sources_per_rule) }}{% endif %} {{ every_alert(elsewhere) }}</p>{% endif %}

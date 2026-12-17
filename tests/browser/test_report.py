@@ -1,8 +1,10 @@
-"""The report page with grouped cards in the browser: switched to French, and searched."""
+"""The report page with grouped cards in the browser: switched to French, searched, and
+live as vigie watch rewrites it."""
 
 import re
+from datetime import timedelta
 
-from flood_logs import new_users
+from flood_logs import START, lost_in_the_middle, new_users
 from report.conftest import BRUTE_FORCE_SOURCES, GENERATED_AT
 from report.test_lang import ENGLISH
 from vigie.analysis import analyze
@@ -120,5 +122,48 @@ def test_the_search_finds_an_alert_in_the_lines_of_a_grouped_card(browser, tmp_p
     page.fill("#q", "")
     page.wait_for_function("() => document.querySelector('#empty').hidden")
     assert card.locator("table.alert-rows tbody tr:not([hidden])").count() == 5001
+    assert errors == []
+    context.close()
+
+
+def live_page(report, page_file):
+    report.watch_started, report.refresh = GENERATED_AT, 3600
+    page_file.write_text(render_html(report), encoding="utf-8")
+
+
+def test_a_live_page_marks_new_lines_by_their_id_not_their_place(browser, tmp_path):
+    """vigie watch rewrites the page: the lines that appear are new, not those that moved."""
+    flood = lost_in_the_middle()
+    earlier = START - timedelta(hours=1)
+    burst = "".join(  # a new source, first seen before all the others: every row moves
+        f"{earlier:%b} {earlier.day:2d} {earlier:%H:%M}:{i:02d} web01 sshd[1]: Failed password "
+        f"for root from 192.0.2.99 port {5000 + i} ssh2\n"
+        for i in range(20)
+    )
+    page_file = tmp_path / "report.html"
+    live_page(page_of(tmp_path, "before", flood, elsewhere="watch"), page_file)
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(page_file.as_uri())
+    assert page.locator(".new-badge").count() == 0
+    live_page(page_of(tmp_path, "after", burst + flood, elsewhere="watch"), page_file)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    new_lines = page.locator("table.sources tr.is-new")
+    assert new_lines.count() == 1
+    assert "src_ip = 192.0.2.99" in new_lines.first.text_content()
+    assert new_lines.first.locator(".new-badge").count() == 1
+    assert page.locator(".sources-card .card-title + .new-badge").count() == 1
+    # The alerts of a grouped card: the one added is new, the 30 before it are not.
+    live_page(page_of(tmp_path, "u30", new_users(30), cards_per_rule=2), page_file)
+    page.reload()
+    live_page(page_of(tmp_path, "u31", new_users(31), cards_per_rule=2), page_file)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    new_lines = page.locator("table.alert-rows tr.is-new")
+    assert new_lines.count() == 1 and "name=svc030" in new_lines.first.text_content()
+    assert page.locator("table.alert-rows tbody tr").count() == 31
     assert errors == []
     context.close()

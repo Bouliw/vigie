@@ -116,9 +116,9 @@
   try { saved = JSON.parse(store.get() || "null"); } catch (e) { saved = null; }
   if (!saved || typeof saved !== "object") { saved = null; }
   var returning = !!(refresh && saved && saved.live);
-  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, seen: {}, paused: false };
+  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, seen: {}, lines: {}, paused: false };
   if (saved) {
-    ["levels", "q", "fw", "facet", "open", "seen", "paused"].forEach(function (k) {
+    ["levels", "q", "fw", "facet", "open", "seen", "lines", "paused"].forEach(function (k) {
       if (saved[k] !== undefined && saved[k] !== null) { state[k] = saved[k]; }
     });
   }
@@ -697,26 +697,68 @@
   // Alerts that appeared since an earlier reload get a "New" badge for a minute, and the
   // ones that just appeared a short highlight.
   function markNew(card, fresh) {
+    if (card.classList.contains("is-new")) { return; }
     card.classList.add("is-new");
     if (!fresh) { card.style.animation = "none"; }
     var badge = el("span", "new-badge", T("report.live.new"));
     var title = $(".card-title", card);
     title.parentNode.insertBefore(badge, title.nextSibling);
   }
+  function markNewLine(row) {
+    row.classList.add("is-new");
+    row.firstElementChild.appendChild(el("span", "new-badge", T("report.live.new")));
+  }
+  // The lines of a card's list (a source of a grouped rule, an alert of a grouped card) go
+  // by their data-id, which stays the same when vigie watch rewrites the page: a line is
+  // new because it was not there before, never because the lines around it moved.
+  function markNewLines(card, now, first) {
+    var rows = $$("tr[data-id]", card);
+    if (!rows.length) { return null; }
+    var before = state.lines[card.id];  // none: the card is new, and marked as a whole
+    if (!before || typeof before !== "object") { before = null; }
+    var after = {};
+    var recent = false;
+    var fresh = false;
+    rows.forEach(function (row) {
+      var id = row.getAttribute("data-id");
+      var when = before && typeof before[id] === "number" ? before[id] : (first || !before ? 0 : now);
+      after[id] = when;
+      if (when && now - when < 60000) {
+        markNewLine(row);
+        recent = true;
+        if (when === now) {
+          fresh = true;
+          // An alert per line of a card; a source without a card brings its alerts.
+          newCount += row.hasAttribute("data-alerts") ? Number(row.getAttribute("data-alerts")) : 1;
+        }
+      }
+    });
+    if (recent) { markNew(card, fresh); }
+    return after;
+  }
   if (refresh) {
     var now = Date.now();
     var first = !saved || !saved.live;
+    if (!state.lines || typeof state.lines !== "object") { state.lines = {}; }
+    var lines = {};
     cards.forEach(function (card) {
       if (!(card.id in state.seen)) {
         state.seen[card.id] = first ? 0 : now;
-        if (!first) { newCount++; markNew(card, true); }
+        if (!first) {
+          markNew(card, true);
+          // A new list of sources stands for no alert of its own: its rule's cards count.
+          if (!card.classList.contains("sources-card")) { newCount++; }
+        }
       } else if (state.seen[card.id] && now - state.seen[card.id] < 60000) {
         markNew(card, false);
       }
+      var seen = markNewLines(card, now, first);
+      if (seen) { lines[card.id] = seen; }
     });
     var keep = {};
     cards.forEach(function (card) { keep[card.id] = state.seen[card.id]; });
     state.seen = keep;
+    state.lines = lines;
     if ("scrollRestoration" in history) { history.scrollRestoration = "manual"; }
     var banner = $("#live");
     var pauseBtn = $("#pause");
