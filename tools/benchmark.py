@@ -2,7 +2,8 @@
 
 Each input is written to a temporary folder by a deterministic generator (fixed
 seed: two runs write the same bytes), then Vigie runs on it as a child process,
-once per input. For every run the table gives:
+``--runs`` times per input (default 1). For every input the table gives, as the
+median of its runs:
 
 * CPU time (user + system) and wall time, in seconds;
 * peak resident memory of the child (``ru_maxrss``; not measured on Windows);
@@ -25,9 +26,14 @@ Compare two versions by running the script twice on the same sizes, with
 ``--src`` pointing at each source tree (``src`` folder) or ``--python`` at each
 environment. Usage::
 
-    python tools/benchmark.py                          # the defaults, a few minutes
+    python tools/benchmark.py                          # the defaults, one run each
+    python tools/benchmark.py --runs 3 --json after.json
     python tools/benchmark.py --auth 1000000 --agent 0 --windows 0 --hammer 0
     python tools/benchmark.py --src ../vigie-main/src --label main --json main.json
+
+One run of the defaults takes about a minute of CPU time with Vigie 0.8.1 and half
+of it with the versions after it, plus the time to write the inputs (see
+docs/benchmark.md).
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ import os
 import platform
 import random
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -553,24 +560,52 @@ INPUTS: dict[str, tuple[str, str, Callable[[Path, int], int]]] = {
 }
 
 
+MEASURES = ("cpu_s", "wall_s", "peak_rss_mb")
+
+
+def measure_runs(
+    command: list[str], env: dict[str, str], timeout: float, runs: int
+) -> dict[str, Any]:
+    """Run ``command`` ``runs`` times: the medians, every value, and the last output."""
+    results = [measure(command, env, timeout) for _ in range(runs)]
+    last = results[-1]
+    merged: dict[str, Any] = {
+        "exit": next((r["exit"] for r in results if r["exit"] != 0), 0),
+        "stdout": last["stdout"],
+        "stderr": next((r["stderr"] for r in results if r["exit"] != 0), last["stderr"]),
+    }
+    for key in MEASURES:
+        values = [r[key] for r in results if r[key] is not None]
+        merged[key] = round(statistics.median(values), 2) if values else None
+        if runs > 1:
+            merged[f"{key}_runs"] = [r[key] for r in results]
+    return merged
+
+
 def run_analyze(
-    name: str, size: int, work: Path, python: str, env: dict[str, str], timeout: float
+    name: str,
+    size: int,
+    work: Path,
+    python: str,
+    env: dict[str, str],
+    timeout: float,
+    runs: int = 1,
 ) -> dict[str, Any]:
     file_name, unit, generate = INPUTS[name]
     logs = work / f"{name}-{size}"
-    logs.mkdir()
+    logs.mkdir(exist_ok=True)  # a folder kept by an earlier --keep is written again
     generate(logs / file_name, size)
     out = work / f"{name}-{size}-report"
     command = [python, "-m", "vigie", "analyze", str(logs), "-o", str(out), "--plain"]
     command += ["--year", "2026", "--format", "html,md,json"]
-    result = measure(command, env, timeout)
+    result = measure_runs(command, env, timeout, runs)
     match = re.search(r"Read (\d+) events", result["stdout"])
     events = int(match[1]) if match else None
     row: dict[str, Any] = {
         "input": f"{name} {size:,} {unit}",
         "input_mb": round(sum(p.stat().st_size for p in logs.iterdir()) / 1e6, 1),
         "events": events,
-        **{key: result[key] for key in ("exit", "cpu_s", "wall_s", "peak_rss_mb")},
+        **{key: value for key, value in result.items() if key not in ("stdout", "stderr")},
         "events_per_cpu_s": round(events / result["cpu_s"]) if events and result["cpu_s"] else None,
     }
     for fmt in ("html", "md", "json"):
@@ -582,18 +617,20 @@ def run_analyze(
     return row
 
 
-def run_assess(rows: int, work: Path, python: str, env: dict[str, str], timeout: float) -> dict:
+def run_assess(
+    rows: int, work: Path, python: str, env: dict[str, str], timeout: float, runs: int = 1
+) -> dict:
     answers = work / f"assess-{rows}.csv"
     write_assess(answers, rows)
     out = work / f"assess-{rows}-report"
     command = [python, "-m", "vigie", "assess", str(answers), "-o", str(out), "--plain"]
     command += ["--no-open", "--format", "html,md,json"]
-    result = measure(command, env, timeout)
+    result = measure_runs(command, env, timeout, runs)
     row: dict[str, Any] = {
         "input": f"assess {rows:,} controls",
         "input_mb": round(answers.stat().st_size / 1e6, 1),
         "events": None,
-        **{key: result[key] for key in ("exit", "cpu_s", "wall_s", "peak_rss_mb")},
+        **{key: value for key, value in result.items() if key not in ("stdout", "stderr")},
     }
     for fmt in ("html", "md", "json"):
         found = sorted(out.glob(f"*.{fmt}"))
@@ -607,22 +644,23 @@ def machine(python: str, env: dict[str, str]) -> dict[str, Any]:
     """The machine and the Vigie under test, for the record."""
     cpu = platform.processor() or platform.machine()
     ram = None
-    try:
-        info = Path("/proc/cpuinfo").read_text(encoding="utf-8")
-        cpu = re.search(r"model name\s*:\s*(.+)", info)[1].strip()  # type: ignore[index]
-        meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
-        ram = round(int(re.search(r"MemTotal:\s*(\d+)", meminfo)[1]) / 1024 / 1024, 1)  # type: ignore[index]
-    except (OSError, TypeError):
-        if sys.platform == "darwin":
+    if sys.platform.startswith("linux"):
+        # x86 names its processor in "model name"; ARM often has no such line.
+        name = _proc_field("/proc/cpuinfo", ("model name", "Model", "Hardware"))
+        cpu = name or cpu
+        memory = _proc_field("/proc/meminfo", ("MemTotal",))  # "16303932 kB"
+        if memory and memory.split()[0].isdigit():
+            ram = round(int(memory.split()[0]) / 1024 / 1024, 1)
+    elif sys.platform == "darwin":
 
-            def sysctl(key: str) -> str:
-                return subprocess.run(
-                    ["sysctl", "-n", key], capture_output=True, text=True, check=False
-                ).stdout.strip()
+        def sysctl(key: str) -> str:
+            return subprocess.run(
+                ["sysctl", "-n", key], capture_output=True, text=True, check=False
+            ).stdout.strip()
 
-            cpu = sysctl("machdep.cpu.brand_string") or cpu
-            memory = sysctl("hw.memsize")
-            ram = round(int(memory) / 1024**3, 1) if memory.isdigit() else None
+        cpu = sysctl("machdep.cpu.brand_string") or cpu
+        memory = sysctl("hw.memsize")
+        ram = round(int(memory) / 1024**3, 1) if memory.isdigit() else None
     probe = subprocess.run(
         [python, "-c", PROBE],
         env=env,
@@ -638,6 +676,19 @@ def machine(python: str, env: dict[str, str]) -> dict[str, Any]:
         "python": probe[1],
         "vigie": probe[0],
     }
+
+
+def _proc_field(path: str, names: tuple[str, ...]) -> str | None:
+    """The value of the first of ``names`` found in a ``name : value`` file of /proc."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for name in names:
+        match = re.search(rf"^{re.escape(name)}\s*:\s*(.+)$", text, re.MULTILINE)
+        if match:
+            return match[1].strip()
+    return None
 
 
 PROBE = "import platform, vigie; print(vigie.__version__, platform.python_version())"
@@ -686,7 +737,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", type=Path, help="also write the results to this JSON file")
     parser.add_argument("--keep", type=Path, help="write the inputs and reports here and keep them")
     parser.add_argument("--timeout", type=float, default=1800, help="seconds per run")
+    parser.add_argument(
+        "--runs", type=int, default=1, help="runs per input; the table gives their median"
+    )
     args = parser.parse_args(argv)
+    if args.runs < 1:
+        parser.error("--runs expects at least 1")
 
     env = dict(os.environ, VIGIE_NO_SHORTCUT="1", VIGIE_NO_UPDATE_CHECK="1", NO_COLOR="1")
     if args.src:
@@ -704,16 +760,22 @@ def main(argv: list[str] | None = None) -> int:
         for name in INPUTS:
             if getattr(args, name):
                 size = getattr(args, name)
-                rows.append(run_analyze(name, size, work, args.python, env, args.timeout))
+                rows.append(
+                    run_analyze(name, size, work, args.python, env, args.timeout, args.runs)
+                )
                 print(json.dumps(rows[-1]), flush=True)
         if args.assess:
-            rows.append(run_assess(args.assess, work, args.python, env, args.timeout))
+            rows.append(run_assess(args.assess, work, args.python, env, args.timeout, args.runs))
             print(json.dumps(rows[-1]), flush=True)
     print()
     print(table(rows))
     if args.json:
         args.json.write_text(
-            json.dumps({"label": args.label, "machine": info, "runs": rows}, indent=2) + "\n",
+            json.dumps(
+                {"label": args.label, "machine": info, "runs_per_input": args.runs, "runs": rows},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
     return 1 if any(row["exit"] != 0 for row in rows) else 0
