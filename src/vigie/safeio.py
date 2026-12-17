@@ -489,11 +489,13 @@ def read_csv(
     max_rows: int = MAX_TABLE_ROWS,
     max_columns: int = MAX_TABLE_COLUMNS,
     max_field: int = MAX_CSV_FIELD,
+    restore: bool = True,
 ) -> list[list[str]]:
     """The rows of a CSV text, within limits; blank rows at the end are dropped.
 
     Blank rows between data rows are kept (as empty lists) so row numbers stay right.
-    NUL characters are dropped. Cells written by :func:`csv_text` read back unchanged.
+    NUL characters are dropped. Cells written by :func:`csv_text` read back unchanged,
+    unless ``restore`` is false: then every cell is as the file holds it.
     """
     rows: list[list[str]] = []
     blank = 0
@@ -515,7 +517,7 @@ def read_csv(
                         raise LimitError(f"more than {max_rows:,} rows")
                     rows.extend([empty] * blank)
                     blank = 0
-                    rows.append([restore_csv_cell(cell) for cell in row])
+                    rows.append([restore_csv_cell(cell) for cell in row] if restore else row)
             except csv.Error as exc:
                 if "field larger than field limit" in str(exc):
                     raise LimitError(

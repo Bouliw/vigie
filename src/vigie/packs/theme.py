@@ -36,9 +36,10 @@ points on a 960 x 540 pt slide (16:9). What the page receives has the files inli
 The template's master, layouts and theme go into every client report, so what they
 keep is checked too (``check_template``): no link to a file or address outside the
 deck, no embedded object, ActiveX control or macro, no two parts whose names differ
-only by case (Office reads them as one, and would take the one no check read). Text
-and background pairs that read below 4.5:1 (WCAG 2.1 AA), on the pages and on the
-report's status colors, are reported (``contrast_warnings``).
+only by case (Office reads them as one, and would take the one no check read). The
+Office files a pack hands out are checked the same way, all their parts
+(``check_office``). Text and background pairs that read below 4.5:1 (WCAG 2.1 AA),
+on the pages and on the report's status colors, are reported (``contrast_warnings``).
 """
 
 from __future__ import annotations
@@ -118,6 +119,11 @@ ACTIVE_RELATIONSHIPS = frozenset(
     }
 )
 ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
+# A workbook's links to other workbooks and its DDE links, which Excel offers to update.
+EXTERNAL_PART = re.compile(r"(^|/)externalLinks/", re.IGNORECASE)
+# The only links to outside an Office file of a pack that a reader follows by a click alone:
+# hyperlinks to a web page or an address.
+WEB_LINK = re.compile(r"(?:https?|mailto):", re.IGNORECASE)
 UTF8_NAMES = 0x800  # the flag of a .zip entry whose name is UTF-8
 STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed")
 COLOR_KEYS = (
@@ -332,6 +338,43 @@ def check_template(data: bytes, name: str = "the template") -> None:
                 )
         if _macro_enabled(archive, parts, name):
             raise ThemeError(f"{name}: a presentation with macros, which a template may not be")
+
+
+def check_office(data: bytes, name: str) -> None:
+    """Refuse an Office file (a workbook, a document or a presentation a pack hands out)
+    that would load or run anything when it is opened.
+
+    Every part is checked, as :func:`check_template` checks what a template keeps: no
+    relationship to a file or an address outside it, but a hyperlink to a web page or an
+    address, which a reader follows by a click; no embedded object or package, ActiveX
+    control, attached template or macro; no link to another workbook or DDE link; no
+    macro-enabled type; no two parts whose names differ only by case.
+    """
+    archive, parts = _package(data, name, "an Office file")
+    with archive:
+        for key, info in sorted(parts.items()):
+            if ACTIVE_PART.search(key) or EXTERNAL_PART.search(key):
+                raise ThemeError(
+                    f"{name}: {info.filename} is an embedded object, a control, a macro or a "
+                    "link to another file, which a file of a pack may not hold"
+                )
+            if not key.endswith(".rels"):
+                continue
+            for kind, target, external in _relationships(archive, info, name):
+                short = kind.rsplit("/", 1)[-1]
+                if short.lower() in ACTIVE_RELATIONSHIPS:
+                    raise ThemeError(
+                        f"{name}: {info.filename} uses {short}; a file of a pack may not hold "
+                        "embedded objects, ActiveX controls, attached templates or macros"
+                    )
+                web = short.lower() == "hyperlink" and WEB_LINK.match(target.strip())
+                if external and not web:
+                    raise ThemeError(
+                        f"{name}: {info.filename} links to {_shown(target)!r}, outside the "
+                        "file; a file of a pack may only link to web pages"
+                    )
+        if _macro_enabled(archive, parts, name):
+            raise ThemeError(f"{name}: a file with macros, which a pack may not hand out")
 
 
 def _package(

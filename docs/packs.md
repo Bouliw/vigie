@@ -20,7 +20,8 @@ ships none.
 | A standalone app | built with the pack inside (`VIGIE_BUNDLE_PACK=path` when running the PyInstaller spec) |
 
 Vigie takes the first of these: `--pack`, then `VIGIE_PACK`, then the data
-folder's pack, then the one bundled in the app. A pack named by `--pack` or
+folder's pack, then the one bundled in the app. `--pack` and `VIGIE_PACK` name
+a folder, a .zip, or the `vigie-pack.json` of a folder. A pack named by `--pack` or
 `VIGIE_PACK`, or bundled, that cannot be used stops the command with the reason;
 one in the data folder is left aside with a warning, so that a bad file there
 never stops Vigie. The pages are written in the pack's `default_locale` unless
@@ -56,7 +57,11 @@ my-pack/
   downloads/*              files the page offers to download
 ```
 
-Every path is relative to the root and stays inside it. A pack can be zipped;
+Every path is relative to the root and stays inside it, with `/` between
+folders, and names the same file on every system: no `:` (a drive or a
+stream on Windows), no `< > " | ? *` or control character, no device name
+such as `NUL`, `CON` or `COM1` (with an extension too), no name that ends with
+a dot or a space. A pack can be zipped;
 the root may be the top folder of the .zip, the one that holds `vigie-pack.json`,
 and then what lies beside it is not part of the pack. What the Finder of macOS
 adds to a .zip (`__MACOSX/`, `._` files) is left out.
@@ -74,13 +79,33 @@ adds to a .zip (`__MACOSX/`, `._` files) is left out.
 | `locales` | | `{"fr": "locales/fr.json", "de": "locales/de.json"}`: texts by key, over Vigie's |
 | `theme` | | path of the theme file, or the theme itself as an object |
 | `questionnaires` | | `[{"id", "title", "file", "description"}]` |
-| `mappings` | | a path or a list of paths of mapping libraries |
+| `mappings` | | a path or a list of paths of mapping libraries, each named once |
 | `keywords` | | path of extra words for mapping from wording |
 | `presets` | | `[{"id", "title", "description", "rule", "sector", "groups", "ai_offense", "questionnaire"}]` |
-| `downloads` | | `[{"title", "file", "description"}]`: .xlsx, .docx, .pptx, .pdf, .csv, .md or .txt |
+| `downloads` | | `[{"title", "file", "description"}]`: .xlsx, .docx, .pptx, .pdf, .csv, .md or .txt, checked (see below) |
 
 Unknown entries are reported as warnings and ignored, so a newer pack still
 loads in an older Vigie of the same format.
+
+The page offers the `downloads` as the team's own files, so each one is checked
+when the pack is loaded, and `vigie pack check` reports what it finds:
+
+- its name is letters, digits, spaces, `.`, `-` and `_`, so that it shows as it
+  is (with a character that reverses the text, `x<U+202E>gnp.md` shows as
+  `xdm.png`);
+- a workbook, a document or a presentation holds no link to a file or address
+  outside it, but hyperlinks to web pages (`http`, `https`, `mailto`); no
+  embedded object, ActiveX control, attached template, macro, link to another
+  workbook or DDE link; no macro-enabled type; no two parts whose names differ
+  only by case;
+- a PDF names no `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`,
+  `/EmbeddedFiles`, `/OpenAction`, `/AA`, `/GoToE`, `/RichMedia`, `/XFA`,
+  `/SubmitForm` or `/ImportData`, in its objects or in its object streams, which
+  must inflate whole;
+- a CSV holds no cell a spreadsheet would run as a formula: one that starts with
+  `=`, `+`, `-` or `@` and is not a number, whether the spreadsheet splits lines
+  on commas, semicolons or tabs. Start such a cell with an apostrophe to keep it
+  as text.
 
 A preset's `sector` is a sector key (`financial`) or its name, or the start of
 its name (`Banking`): it is read as its key, and `vigie pack check` reports one
@@ -193,8 +218,8 @@ file gives texts by the keys of those catalogs:
 The library of `vigie assess --links`, as the page exports it (Export,
 *Mapping review*): one row per link, with the columns `control`, `title`,
 `target`, `status`, `source`, `confidence`, `basis`, `ref`, `role`,
-`validated_by`, `validated_on` (YYYY-MM-DD) and `notes` (CSV, JSON or Excel; see
-[the assessment method](assessment-method.md)). A pack's library comes first:
+`validated_by`, `validated_on` (YYYY-MM-DD) and `notes` (CSV, JSON or Excel, by the suffix of
+the file; see [the assessment method](assessment-method.md)). A pack's library comes first:
 its links are applied before the links files given on the command line, then
 the official framework mappings and the wording rules propose for what people
 did not map. A row finds its control by its id, else by its wording (`title`),
@@ -226,8 +251,13 @@ Its words are added to Vigie's own.
 | what a pack uses | 60 MB and 400 files; a file used twice counts twice |
 | one file | 20 MB (downloads 10 MB, template 15 MB, logo 256 KB) |
 | a file of a .zip | may expand at most 200 times |
+| the links of all the mapping libraries | 100,000 |
 | texts per locale | 10,000, of 4,000 characters at most |
 | questionnaires, presets, downloads, mapping files, locales | 100 each |
 
-A .zip may not hold links, encrypted files, absolute paths or `..`; a folder
-may not hold links.
+A .zip may not hold links, encrypted files, absolute paths or `..`, and its
+entries are counted before it is opened; a folder may not hold links or
+junctions, and a file it names must be inside it once every link is resolved.
+JSON files are read within the limits of `vigie.safeio.load_json` (500,000
+objects and arrays, 64 levels deep), each file is parsed once, and a mapping
+library named twice is refused.

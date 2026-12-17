@@ -43,7 +43,9 @@ Every entry but ``pack_format``, ``id`` and ``name`` is optional:
   ``default_locale``; a locale gives them in its language by the keys ``pack.*``
   (:func:`own_texts`);
 - ``mappings`` are mapping libraries, as ``vigie assess --links`` reads them
-  (:mod:`vigie.assess.links`): their links come before any word is read.
+  (:mod:`vigie.assess.links`): their links come before any word is read;
+- ``downloads`` are files the assessment page hands out, each checked to do nothing but
+  show itself (:mod:`vigie.packs.downloads`).
 
 A pack holds no code: Vigie reads JSON, CSV, Excel, PNG, SVG, JPEG and PowerPoint
 files from it, checks each one, and never runs anything. Paths are relative to the
@@ -93,6 +95,7 @@ from vigie.assess.links import (
     records_from_workbook,
 )
 from vigie.assess.questionnaire import ZIP_ERRORS
+from vigie.packs.downloads import DownloadError, check_download
 from vigie.packs.theme import (
     ThemeError,
     check_theme,
@@ -872,11 +875,16 @@ class _Reader:
             suffix = PurePosixPath(name).suffix.lower()
             if suffix not in DOWNLOAD_TYPES:
                 raise PackError(f"{name}: a download is one of {', '.join(sorted(DOWNLOAD_TYPES))}")
+            data = self.files.read(name, MAX_DOWNLOAD_BYTES)
+            try:
+                check_download(name, data)
+            except DownloadError as exc:
+                raise PackError(str(exc)) from exc
             found.append(
                 Download(
                     title=self._text(item.get("title"), f"{where}.title", 120, required=True),
                     name=PurePosixPath(name).name,
-                    data=self.files.read(name, MAX_DOWNLOAD_BYTES),
+                    data=data,
                     description=self._text(item.get("description", ""), where, 600),
                 )
             )
