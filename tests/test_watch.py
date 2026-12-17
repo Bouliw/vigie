@@ -380,6 +380,15 @@ def test_plain_console_prints_plain_lines(tmp_path, auth_log):
     assert "MEDIUM        SSH Brute Force  [T1110.001]" in printed
 
 
+def test_warnings_are_made_like_a_list():
+    assert watch.Warnings() == [] and watch.Warnings(["a", "b"]) == ["a", "b"]
+    kept = watch.Warnings(iter(["a", "b", "c", "d"]), limit=2)
+    assert kept == ["a", "b", "2 more warnings not kept (the first 2 are above)"]
+    assert kept.limit == 2 and kept.dropped == 2
+    copied = type(kept)(kept)  # what copying a list by its type does
+    assert copied[:2] == ["a", "b"] and copied.limit == watch.MAX_WARNINGS
+
+
 def test_a_watch_keeps_a_bounded_number_of_warnings(tmp_path, monkeypatch):
     # A log malformed on every line, followed for days: the warnings stop growing.
     monkeypatch.setattr(watch, "MAX_WARNINGS", 5)

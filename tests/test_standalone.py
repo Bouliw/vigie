@@ -107,6 +107,8 @@ def test_missing_streams_write_to_the_log(monkeypatch, tmp_path):
     finally:
         log.close()
     assert (tmp_path / "data" / "app.log").read_text(encoding="utf-8") == "out\nerr\n"
+    # One line end per line on Windows too: the file is opened in binary mode below the text.
+    assert (tmp_path / "data" / "app.log").read_bytes() in (b"out\nerr\n", b"out\r\nerr\r\n")
 
 
 def test_present_streams_are_left_alone(tmp_path):

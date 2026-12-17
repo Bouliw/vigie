@@ -78,10 +78,11 @@ class Warnings(list[str]):
     would grow without end, in memory and in each rewrite of the live report.
     """
 
-    def __init__(self, limit: int | None = None) -> None:
-        super().__init__()
+    def __init__(self, iterable: Iterable[str] = (), *, limit: int | None = None) -> None:
+        super().__init__()  # as list(iterable), the warnings given are added, within the limit
         self.limit = MAX_WARNINGS if limit is None else limit
         self.dropped = 0
+        self.extend(iterable)
 
     def append(self, text: str) -> None:
         if not self.dropped and len(self) < self.limit:

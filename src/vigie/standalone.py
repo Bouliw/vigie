@@ -72,7 +72,10 @@ def open_log(folder: Path | None = None) -> TextIO:
     """
     try:
         folder = private_dir(folder or data_dir(), tighten=True)
-        handle = os.open(folder / LOG_NAME, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # O_BINARY on Windows: the text layer below writes its own line ends, which the C
+        # runtime would otherwise turn into \r\r\n.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        handle = os.open(folder / LOG_NAME, flags, 0o600)
         if os.name != "nt":
             os.fchmod(handle, 0o600)
         # Kept open for the life of the program: it stands for its output.

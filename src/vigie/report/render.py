@@ -318,7 +318,8 @@ def alert_anchors(alerts: list[AlertView]) -> list[str]:
                 alert.evidence[0].origin if alert.evidence else "",
             ]
         )
-        anchor = "a-" + hashlib.sha1(key.encode("utf-8", "backslashreplace")).hexdigest()[:12]
+        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+        anchor = "a-" + digest.hexdigest()[:12]
         unique, n = anchor, 2
         while unique in seen:
             unique, n = f"{anchor}-{n}", n + 1
