@@ -2,12 +2,16 @@
 
 import http.client
 import json
+import os
 import re
 import shutil
 import socket
+import stat
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import pytest
 
@@ -148,30 +152,57 @@ def test_the_opened_address_carries_a_code_good_once(app):
         assert request(app, "GET", f"/?code={wrong}", token=None)[0].status == 403
 
 
-def test_codes_do_not_pile_up(app):
-    codes = [app.new_code() for _ in range(ui.MAX_CODES + 5)]
-    assert not app.redeem(codes[0])  # the oldest gave way
-    assert app.redeem(codes[-1]) and not app.redeem(codes[-1])
+def page_uri(data, app):
+    return (data / f"open-{app.port}.html").as_uri()
 
 
-def test_serve_prints_and_opens_a_code_never_the_token(monkeypatch, tmp_path):
-    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(ui.time, "sleep", lambda _seconds: None)
-    said, opened, apps, done = [], [], [], threading.Event()
+def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(monkeypatch, tmp_path):
+    """The code never shows in the arguments of a process: on Linux, every user can read
+    those of the browser and of xdg-open in /proc/<pid>/cmdline."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(data))
+    said, opened, apps, pages, read = [], [], [], [], threading.Event()
+    # The app stops at its first idle check, once the browser has read its page.
+    monkeypatch.setattr(ui.time, "sleep", lambda _seconds: read.wait(5))
+
+    def browser(address):
+        opened.append(address)
+        page = Path(url2pathname(urlsplit(address).path))
+        pages.append((page, page.read_text(encoding="utf-8"), page.stat().st_mode))
+        read.set()
 
     class Recorded(ui.App):
         def __init__(self, **kwargs):
-            super().__init__(opener=lambda url: (opened.append(url), done.set()), **kwargs)
+            super().__init__(opener=browser, **kwargs)
             apps.append(self)
 
     monkeypatch.setattr(ui, "App", Recorded)
     ui.serve(port=0, say=said.append, idle_timeout=0)
-    assert done.wait(5)
+    assert read.is_set()
     (app,) = apps
     url = said[0].removeprefix("Vigie is running at ")
     assert url.startswith(f"http://127.0.0.1:{app.port}/?code=")
-    assert opened == [url]
     assert app.token not in " ".join(said) and app.session not in " ".join(said)
+    (address,) = opened
+    assert address == page_uri(data, app) and url.split("code=")[1] not in address
+    (page, html, mode) = pages[0]
+    assert page.parent == data and page.name == f"open-{app.port}.html"
+    assert f'<meta http-equiv="refresh" content="0;url={url}">' in html
+    assert "<script" not in html and app.token not in html
+    if os.name != "nt":
+        assert stat.S_IMODE(mode) == 0o600 and stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert not page.exists()  # removed when the app stopped
+
+
+def test_the_page_the_browser_opens_on_is_removed_once_the_code_is_used(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    code = app.new_code()
+    page = app.launch_page(f"http://127.0.0.1:{app.port}/?code={code}")
+    assert page.is_file()
+    assert request(app, "GET", "/?code=nope", token=None)[0].status == 403
+    assert page.is_file()  # a wrong code changes nothing
+    assert request(app, "GET", f"/?code={code}", token=None)[0].status == 200
+    assert not page.exists() and app.launch is None
 
 
 def test_pages_showing_log_content_are_sandboxed(app):
@@ -561,7 +592,7 @@ def test_serve_does_not_wait_for_the_browser(monkeypatch, tmp_path):
         run.join(5)
         assert not run.is_alive()  # the app served and stopped while the browser was starting
         assert called.wait(5)
-        assert opened[0].startswith("http://127.0.0.1:")
+        assert opened[0].startswith("file:")
     finally:
         release.set()
 

@@ -107,6 +107,24 @@ def test_the_app_opens_from_its_code_then_forgets_it(page, app):
     assert other.evaluate("fetch('/api/state').then(r => r.status)") == 403
 
 
+def test_the_browser_opened_on_its_launch_page_reaches_the_app(browser, app, tmp_path, monkeypatch):
+    # vigie ui opens the browser on a private page that sends it on to the address with the
+    # code: never the code itself in the arguments of the browser.
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    origin = f"http://127.0.0.1:{app.port}"
+    launch = app.launch_page(f"{origin}/?code={app.new_code()}")
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(launch.as_uri())
+        page.wait_for_selector("#home-title")
+        assert page.url == f"{origin}/"
+        assert page.evaluate("localStorage.getItem('vigie-token')") == app.token
+        assert not launch.exists()
+    finally:
+        context.close()
+
+
 def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch):
     questions = []
 

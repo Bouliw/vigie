@@ -4,14 +4,16 @@ The server listens on 127.0.0.1 and hands out the same HTML report as
 ``vigie analyze``. Because it runs on the machine of a security analyst and
 reads logs, it is strict about who talks to it:
 
-* the URL the browser opens carries a bootstrap code, good once and for a minute
+* the address of the app carries a bootstrap code, good once and for a minute
   or two: the first page exchanges it for a session cookie (HttpOnly,
   SameSite=Strict, named after the port) and gives the page the app's token.
-  The address the browser was started with, printed in the log and kept in the
-  history, is useless once opened. The API needs the token, in an
-  ``X-Vigie-Token`` header that a page of another site cannot set; the cookie,
-  which browsers also send to every other server on 127.0.0.1, only opens the
-  pages and their event streams;
+  The browser is opened on a page of Vigie's private data folder that sends it
+  on to that address, so the code never shows in the arguments of a process;
+  the address, printed in the terminal or the log and kept in the history, is
+  useless once opened. The API needs the token, in an ``X-Vigie-Token`` header
+  that a page of another site cannot set; the cookie, which browsers also send
+  to every other server on 127.0.0.1, only opens the pages and their event
+  streams;
 * the pages that show log content (reports, the assessment) are sandboxed: they
   run in an origin of their own, without the token, cookies or storage of the
   app, and ask it for what they need with ``postMessage``;
@@ -53,6 +55,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from jinja2 import ChoiceLoader, Environment, PackageLoader, StrictUndefined
+from markupsafe import escape
 
 from vigie import __version__
 from vigie.analysis import analyze
@@ -87,7 +90,13 @@ MAX_DRAIN = 16 * 1024 * 1024  # a refused body up to this size is read away so t
 IDLE_TIMEOUT = 300.0  # seconds without any request before the server stops
 RECENT_LIMIT = 20
 CODE_LIFETIME = 120.0  # seconds a bootstrap code can wait to be opened
-MAX_CODES = 16
+# The page the browser is opened on (App.launch_page): it sends the browser on to the app's
+# address, with its code, and needs neither the network nor a script.
+LAUNCH_PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta http-equiv="refresh" content="0;url={url}"><title>Vigie</title></head>
+<body><p><a href="{url}">{address}</a></p></body></html>
+"""
 # What the pages showing log content may do, as an iframe of the app and on their own: run
 # their script, open links in new tabs (outside the sandbox), download exports and print.
 # Never allow-same-origin: they get an origin of their own, without the app's token.
@@ -607,6 +616,7 @@ class App:
         self.token = token or secrets.token_urlsafe(32)  # the API's, in X-Vigie-Token
         self.session = session or secrets.token_urlsafe(32)  # the cookie's: pages only
         self._codes: dict[str, float] = {}  # bootstrap code -> when it expires (monotonic)
+        self.launch: Path | None = None  # the page the browser was opened on (launch_page)
         self.pack = pack
         # Reports hold evidence: Vigie's data folder is for the user only (0700), even
         # when an earlier version made it readable by others.
@@ -650,8 +660,6 @@ class App:
         now = time.monotonic()
         with self._lock:
             self._codes = {c: end for c, end in self._codes.items() if end > now}
-            while len(self._codes) >= MAX_CODES:
-                del self._codes[next(iter(self._codes))]
             self._codes[code] = now + lifetime
         return code
 
@@ -661,6 +669,27 @@ class App:
             found = next((c for c in self._codes if hmac.compare_digest(c, code)), None)
             end = self._codes.pop(found, 0.0) if found is not None else 0.0
         return end > time.monotonic()
+
+    def launch_page(self, url: str) -> Path:
+        """A page that sends the browser on to ``url``, to open the browser on.
+
+        Opening the browser on ``url`` itself would put its code in the arguments of the
+        browser and of the programs that start it, which every user of a Linux machine can
+        read in ``/proc/<pid>/cmdline``. The page is readable by the user only, in Vigie's
+        private data folder, and is removed once a code is used and when the app stops.
+        """
+        page = private_dir(data_dir(), tighten=True) / f"open-{self.port}.html"
+        address = f"http://127.0.0.1:{self.port}/"
+        write_text(page, LAUNCH_PAGE.format(url=escape(url), address=escape(address)))
+        self.launch = page
+        return page
+
+    def forget_launch(self) -> None:
+        """Remove the page the browser was opened on: its code is used, or the app stops."""
+        page, self.launch = self.launch, None
+        if page is not None:
+            with contextlib.suppress(OSError):
+                page.unlink()
 
     def idle(self) -> bool:
         return time.monotonic() - self.last_seen > self.idle_timeout
@@ -734,6 +763,7 @@ class App:
         for session in list(self.watches.values()):
             session.thread.join(timeout=5)
         shutil.rmtree(self.temp_root, ignore_errors=True)
+        self.forget_launch()
 
 
 def rule_count(ruleset: RuleSet) -> int:
@@ -980,6 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
                 "or run vigie ui",
             )
         self.app.touch()
+        self.app.forget_launch()  # its code is used, or the printed one was: it is no use now
         accept = self.headers.get("Accept-Language") or ""
         body = self.app.page(accept, with_token=True).encode("utf-8")
         cookie = f"{self.app.cookie}={self.app.session}; HttpOnly; SameSite=Strict; Path=/"
@@ -1412,8 +1443,8 @@ def serve(
     say = say or _say
     app = App(idle_timeout=idle_timeout, pack=pack)
     server = bind(app, port)
-    # A bootstrap code, not the token: this address ends up in the browser's command line,
-    # the app's log and the history, and is useless once opened.
+    # A bootstrap code, not the token: this address is printed (in the terminal, or in
+    # app.log and install.log) and kept in the history, and is useless once opened.
     url = f"http://127.0.0.1:{app.port}/?code={app.new_code()}"
 
     def watchdog() -> None:
@@ -1427,9 +1458,15 @@ def serve(
     say(f"Vigie is running at {url}")
     say("Keep this window open while you use it; stop it with Ctrl-C.")
     if open_browser:
-        # From a thread: a browser slow to start (a cold Safari takes seconds) must
-        # not keep the app from answering the page it is opening.
-        threading.Thread(target=app.opener, args=(url,), daemon=True).start()
+        # On a page that sends the browser on to the address: never the code itself in
+        # the arguments of the browser (App.launch_page). From a thread: a browser slow
+        # to start (a cold Safari takes seconds) must not keep the app from answering.
+        try:
+            launch = app.launch_page(url).as_uri()
+        except OSError as exc:
+            say(f"The browser was not opened ({exc}): open the address above.")
+        else:
+            threading.Thread(target=app.opener, args=(launch,), daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

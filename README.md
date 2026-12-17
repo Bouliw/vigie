@@ -578,8 +578,12 @@ choose the folder, `--no-open` to skip the browser, `--example bank`,
 `health` or `industry` for the logs of a sector example). `vigie ui` opens the app
 (`--port N`, `--no-open`, `--pack PATH`); it listens on 127.0.0.1 only, with a token made at
 each launch, and stops on Ctrl-C or a few minutes after its last page is
-closed. The address it prints and opens works once, within two minutes: with
-`--no-open`, open it soon, or run `vigie ui` again for a new one. `vigie shortcut` adds the app's icon (`--remove` to take it away,
+closed. The address it prints works once, within two minutes: with
+`--no-open`, open it soon, or run `vigie ui` again for a new one. It opens the
+browser on a page of its data folder, readable by you only, that sends the
+browser on to that address, so the address is never in the command line of a
+program; if the browser cannot read that page (a browser installed as a snap
+cannot read hidden folders), open the printed address. `vigie shortcut` adds the app's icon (`--remove` to take it away,
 `--applications` for `~/Applications` on macOS). `vigie rules` lists the
 rules with their level and techniques. `python -m vigie` works
 too.

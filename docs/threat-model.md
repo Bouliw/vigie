@@ -171,13 +171,19 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 - It listens on 127.0.0.1 only.
 - The `Host` header must name 127.0.0.1 or localhost with the app's port
   (`_check_host`), which defeats DNS rebinding.
-- The address the browser is opened with carries a bootstrap code, never the
-  token: random, good once and for two minutes (`App.new_code`, `redeem`).
-  That address ends up in the browser's command line (`/proc/<pid>/cmdline` is
-  world-readable on Linux), in `app.log` and `install.log`, and in the
-  history: once opened, it is worth nothing. The page that answers the code
-  (`_bootstrap`) is the only one that carries the token; the page keeps it in
-  its origin's storage and drops the code from its address.
+- The app's address carries a bootstrap code, never the token: random, good
+  once and for two minutes (`App.new_code`, `redeem`). The browser is not
+  started with that address, which would put the code in the command line of
+  the browser and of `xdg-open` (`/proc/<pid>/cmdline` is readable by every
+  user on Linux) for the first local user to use: it is started with the
+  address of a page written 0600 in Vigie's data folder (0700), which sends it
+  on to the app's address with a meta refresh, without a script or the network
+  (`App.launch_page`). The page is removed once a code is used and when the app
+  stops (`forget_launch`). The address is printed, so it ends up in `app.log`
+  and `install.log` (both 0600) and in the history: once opened, it is worth
+  nothing. The page that answers the code (`_bootstrap`) is the only one that
+  carries the token; the page keeps it in its origin's storage and drops the
+  code from its address.
 - The session cookie (HttpOnly, SameSite=Strict, named after the port, a value
   of its own) opens the pages and the event streams of jobs, nothing else
   (`_check_token`, `DOCUMENT`). Browsers send the cookies of 127.0.0.1 to every
@@ -216,9 +222,10 @@ Tests: `test_ui.py` (section "Who may talk to it",
 `test_the_report_asks_the_app_and_never_reads_its_page`,
 `test_the_tour_asks_the_frames_and_never_reads_them`),
 `test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`, and in
-Chrome, when Playwright is installed, `test_ui_browser.py` (the bootstrap, then
-every feature of the sandboxed pages: theme, questions, copy, links, exports,
-the live reload) and `tests/browser/test_tour.py` (the tour's questions).
+Chrome, when Playwright is installed, `test_ui_browser.py` (the bootstrap, from
+the address and from the page the browser is opened on, then every feature of
+the sandboxed pages: theme, questions, copy, links, exports, the live reload) and
+`tests/browser/test_tour.py` (the tour's questions).
 
 ### 7. The update check
 
@@ -235,10 +242,11 @@ folder someone else can write to: `-o` inside a collected evidence tree,
 
 - `safeio.py:write_text` writes every report and output (`vigie analyze`,
   `demo`, `assess`, including `assess --template`, `watch`, and the app's report
-  folders and `recent.json`) to a new file with a random name in the same
-  folder, opened exclusively, then renamed over the old one with `os.replace`.
-  A symbolic link planted under an output's name is replaced, its target
-  untouched, and a browser reloading the page never reads half a file.
+  folders, `recent.json` and the page it opens the browser on) to a new file
+  with a random name in the same folder, opened exclusively, then renamed over
+  the old one with `os.replace`. A symbolic link planted under an output's
+  name is replaced, its target untouched, and a browser reloading the page
+  never reads half a file.
 - `safeio.py:check_folder` refuses an existing folder someone else could change:
   a symbolic link, a folder of another user, or one others may write to (group
   or other write without the sticky bit; a group named after the user with no
