@@ -289,20 +289,39 @@ folder someone else can write to: `-o` inside a collected evidence tree,
   the old one with `os.replace`. A symbolic link planted under an output's
   name is replaced, its target untouched, and a browser reloading the page
   never reads half a file.
-- `safeio.py:check_folder` refuses an existing folder someone else could change:
-  a symbolic link, a folder of another user, or one others may write to (group
-  or other write without the sticky bit; a group named after the user with no
-  one else in it, as Linux distributions make for each user with a umask of 002,
-  is the user's own). `cli.py:_check_output` runs it on `-o` before an
-  analysis starts, and `vigie` stops with an error that asks for another folder.
+- `safeio.py:check_folder` refuses a folder someone else could change or
+  replace. It walks the path from `/` down, one name at a time, as the system
+  follows it, and as OpenSSH checks the folders of its keys (`_walk`): every
+  folder on the way must belong to root or to the user, and the folder itself
+  to the user (`_check_above`, `_check_own`). None may be writable by others
+  (`_others_may_write`): group or other write without the sticky bit, which
+  keeps others from renaming what they did not make. Whoever may write to a
+  folder on the way could rename the user's folder and put one of their own in
+  its place, between the check and the write. A group named after the user,
+  with no one else in it (`_own_group`), is the user's own, as Linux
+  distributions make for each user with a umask of 002. A symbolic link on the way, the folder itself included, is followed
+  when it belongs to the user or to root (`/tmp` and `/var` on macOS), and the
+  folders it leads to pass the same checks; a link of another user is refused,
+  and so are more than 40 links. `cli.py:_check_output` runs it on `-o`, made
+  or not yet, before an analysis starts, and `vigie` stops with an error that
+  names the folder and says what to do: another folder of the user's, or under
+  `sudo`, a folder of root's (`cli.py:_folder_hint`). `vigie ui` refuses to run
+  under `sudo` on macOS, where `sudo` keeps the user's `HOME`: the app would
+  run as root in the user's folders.
 - `safeio.py:private_dir` makes every folder Vigie writes to with mode 0700,
   and the new files are 0600: on a shared Linux machine with 0755 home
   folders, other users cannot read reports, `agent.json`, `recent.json`,
   `app.log` (`standalone.py:open_log`) or `config.json`. It makes them one at
-  a time with `os.mkdir`, which fails on anything already there: a folder or a
-  link that appears in between is checked like one that was there, and the
-  mode of a new folder is set through a descriptor opened without following a
-  link. Vigie's data and settings folders made 0755 by earlier versions are
+  a time with `os.mkdir`, which fails on anything already there, after a fresh
+  walk from `/` each time: a folder or a link that appears in between is
+  checked like one that was there, and the mode of a new folder is set through
+  a descriptor opened without following a link. Once every folder on the way
+  is the user's or root's and closed to others, no one else can swap one
+  between the check and the write, so files are written by path, not through
+  a descriptor of their folder (which every writer would have to carry). The
+  new file of `write_text` is named from the folder as given (`_new_file`),
+  where `tempfile.mkstemp` would take `..` out of the path by name, while the
+  system takes it from where a link points. Vigie's data and settings folders made 0755 by earlier versions are
   tightened to 0700 when the app or the standalone program starts. An existing
   output folder of the user keeps its rights. The macOS and Linux installer
   runs under `umask 077` and tightens its data folder and `install.log`.
@@ -313,9 +332,11 @@ folder someone else can write to: `-o` inside a collected evidence tree,
 - Tests: `test_output_files.py` (links planted under every output name of
   `analyze`, `assess`, `watch` and the app, pointing at the analyst's
   `authorized_keys`; the modes of reports, of the app's data folder, reports
-  and log, and of the settings, under a 022 umask; folders of another user,
-  writable by others, or links, refused; a link planted while Vigie makes its
-  folders).
+  and log, and of the settings, under a 022 umask; folders of another user or
+  writable by others refused, and new folders inside one or inside a folder
+  writable by a group with other members; links of the user followed and checked where they point, links of another
+  user refused, and one planted while Vigie makes its folders; the hints under
+  `sudo`, and `vigie ui` refused under `sudo` on macOS).
 
 ### 9. Programs Vigie starts on Windows
 

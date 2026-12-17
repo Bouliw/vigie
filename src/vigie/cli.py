@@ -135,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _error(str(exc), None)
         return 1
     except safeio.UnsafeFolder as exc:
-        _error(str(exc), "write to a folder of your own instead (for reports: -o)")
+        _error(str(exc), _folder_hint(args.command))
         return EXIT_USAGE
     except BrokenPipeError:
         # Output piped into a command that stopped reading, such as head: stop quietly.
@@ -147,6 +147,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         # any other exception is a bug and keeps its traceback.
         _error(_os_error(exc), None)
         return 1
+
+
+def _under_sudo() -> bool:
+    """Whether Vigie runs as root through sudo, for a user who is not root."""
+    return hasattr(os, "geteuid") and os.geteuid() == 0 and bool(os.environ.get("SUDO_UID"))
+
+
+def _folder_hint(command: str) -> str:
+    """What to do about a folder Vigie refused (:class:`safeio.UnsafeFolder`)."""
+    if command == "ui":
+        if _under_sudo():
+            return "run vigie ui as yourself, without sudo"
+        return (
+            "Vigie keeps the app's reports and settings in that folder: make it yours and "
+            "private (chmod 700), or set VIGIE_DATA_DIR and VIGIE_CONFIG_DIR to folders of yours"
+        )
+    if _under_sudo():
+        return (
+            "under sudo Vigie runs as root: write to a folder that root owns and only root can "
+            "change, such as -o /root/vigie-report, or run vigie without sudo"
+        )
+    return (
+        "write to another folder, one that is yours and that only you can change, such as "
+        "-o ~/vigie-report (or run vigie from such a folder)"
+    )
 
 
 def _os_error(exc: OSError) -> str:
@@ -806,10 +831,9 @@ def _check_output(output: Path) -> None:
             f"--output must be a folder, {output} is a file",
             "give a folder, new or existing, for example: -o ./vigie-report",
         )
-    if os.path.lexists(output):
-        # Before the analysis: a folder of another user, or one others may write to, is
-        # refused (a report written there could be changed or replaced).
-        safeio.check_folder(output)
+    # Before the analysis: a folder of another user, one others may write to, or one inside
+    # such a folder, is refused (a report written there could be changed or replaced).
+    safeio.check_folder(output)
 
 
 def _header(console: Console, text: str) -> None:
@@ -1510,9 +1534,18 @@ def _ui(args: argparse.Namespace) -> int:
 
     if args.port is not None and not 0 < args.port < 65536:
         raise UsageError(f"--port expects a port number from 1 to 65535, got {args.port}")
+    if sys.platform == "darwin" and _under_sudo():
+        # sudo keeps HOME on macOS: the app would run as root in the user's own folders.
+        raise UsageError(
+            "vigie ui does not run under sudo: the app would run as root, in your own "
+            "folders, and open the browser as root",
+            "run it as yourself, without sudo: vigie ui",
+        )
     pack = _pack(args.pack)
     try:
         return serve(port=args.port, open_browser=not args.no_open, pack=pack)
+    except safeio.UnsafeFolder:
+        raise  # its data folder, not the port
     except OSError as exc:
         raise UsageError(
             f"cannot listen on port {args.port}: {exc.strerror or exc}",

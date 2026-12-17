@@ -223,15 +223,32 @@ def analyze_into(out, capsys):
     return code, capsys.readouterr().err
 
 
+def of_another_user(monkeypatch, *paths):
+    """Make ``paths`` belong to another user, as Vigie sees them (only root could chown)."""
+    others = {os.fspath(path) for path in paths}
+    lstat = os.lstat
+
+    def seen(path, *args, **kwargs):
+        info = lstat(path, *args, **kwargs)
+        if os.fspath(path) in others:
+            fields = list(info)
+            fields[stat.ST_UID] = info.st_uid + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(os, "lstat", seen)
+
+
 @posix
 def test_a_folder_of_another_user_is_refused(tmp_path, monkeypatch, capsys):
     """./vigie-report under /tmp, made there first by someone else: whoever owns it could
     change or replace the report once written."""
     out = tmp_path / "vigie-report"
     out.mkdir(mode=0o755)
-    monkeypatch.setattr(os, "geteuid", lambda: out.stat().st_uid + 1)
+    of_another_user(monkeypatch, out)
     code, err = analyze_into(out, capsys)
-    assert code == EXIT_USAGE and "belongs to another user" in err and "-o" in err
+    assert code == EXIT_USAGE and f"{out} belongs to another user" in err
+    assert "hint: write to another folder, one that is yours" in err and "-o ~/" in err
     assert list(out.iterdir()) == []
     with pytest.raises(safeio.UnsafeFolder, match="belongs to another user"):
         safeio.private_dir(out, tighten=True)  # Vigie's own folders too
@@ -250,6 +267,58 @@ def test_a_folder_others_may_write_to_is_refused_but_with_the_sticky_bit(tmp_pat
     out.chmod(rights | stat.S_ISVTX)  # as /tmp: others cannot rename or delete Vigie's files
     assert analyze_into(out, capsys)[0] == 0
     assert {mode(p) for p in out.iterdir()} == {0o600}
+
+
+@posix
+def test_a_new_folder_inside_a_folder_others_may_write_to_is_refused(tmp_path, capsys):
+    """Whoever may write to a folder on the way can rename what Vigie made there and put a
+    folder of their own in its place: every folder from / down is checked, as OpenSSH does."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)  # no sticky bit
+    if os.geteuid() == 0:
+        os.chown(shared, 12345, 12345)  # as it would be: another user's
+    for out in (shared / "run1", shared / "deeper" / "run1"):
+        code, err = analyze_into(out, capsys)
+        assert code == EXIT_USAGE and f"{out} is inside {shared}, which" in err
+        with pytest.raises(safeio.UnsafeFolder, match="put a folder of their own in its place"):
+            safeio.private_dir(out)
+    assert list(shared.iterdir()) == []
+    # A folder made there before, of the user's own and private: its parent is still open.
+    (shared / "made").mkdir(mode=0o700)
+    if os.geteuid() == 0:
+        os.chown(shared / "made", 0, 0)
+    code, err = analyze_into(shared / "made", capsys)
+    assert code == EXIT_USAGE and f"{shared / 'made'} is inside {shared}, which" in err
+    # With the sticky bit, as /tmp: others can no longer rename what they did not make.
+    shared.chmod(0o777 | stat.S_ISVTX)
+    if os.geteuid() == 0:
+        os.chown(shared, 0, 0)  # and root's: the owner of a folder may rename anything in it
+    assert analyze_into(shared / "run1", capsys)[0] == 0
+    assert mode(shared / "run1") == 0o700
+
+
+@posix
+def test_a_new_folder_inside_a_team_folder_is_refused(tmp_path, monkeypatch, capsys):
+    team = tmp_path / "team"
+    team.mkdir()
+    team.chmod(0o770)  # writable by a group that has other members
+    monkeypatch.setattr(safeio, "_own_group", lambda info: False)
+    code, err = analyze_into(team / "case-42", capsys)
+    assert code == EXIT_USAGE and f"is inside {team}, which other users can write to" in err
+    assert list(team.iterdir()) == []
+    monkeypatch.setattr(safeio, "_own_group", lambda info: True)  # the user's own group
+    assert analyze_into(team / "case-42", capsys)[0] == 0
+
+
+@posix
+def test_a_folder_on_the_way_of_another_user_is_refused(tmp_path, monkeypatch, capsys):
+    above = tmp_path / "theirs"
+    above.mkdir(mode=0o755)
+    of_another_user(monkeypatch, above)
+    code, err = analyze_into(above / "mine" / "out", capsys)
+    assert code == EXIT_USAGE and f"is inside {above}, which belongs to another user" in err
+    assert list(above.iterdir()) == []
 
 
 @posix
@@ -287,19 +356,55 @@ def test_a_group_of_the_users_own_has_the_users_name_and_no_one_else(monkeypatch
 
 
 @posix
-def test_an_output_folder_that_is_a_link_is_refused(tmp_path, capsys):
+def test_a_link_to_another_folder_of_the_user_is_followed(tmp_path, capsys):
+    """-o ~/reports, a link the user made to another disk: Vigie writes where it points,
+    once that folder and the folders on its way pass the same checks."""
+    disk = tmp_path / "disk"
+    disk.mkdir(mode=0o700)
+    (disk / "reports").mkdir(mode=0o755)
+    out = tmp_path / "reports"
+    out.symlink_to(disk / "reports")
+    assert analyze_into(out, capsys)[0] == 0
+    assert out.is_symlink() and (disk / "reports" / "report.html").is_file()
+    # A link to a folder still to make: Vigie makes it where the link points, private.
+    later = tmp_path / "later"
+    later.symlink_to(disk / "cases" / "42")
+    assert analyze_into(later, capsys)[0] == 0
+    assert mode(disk / "cases") == mode(disk / "cases" / "42") == 0o700
+    # Through a link on the way, and with .. taken from where the link points.
+    assert analyze_into(out / ".." / "cases" / "43", capsys)[0] == 0
+    assert (disk / "cases" / "43" / "report.html").is_file()
+    # Where it points must pass the checks: not a folder others may write to, or inside one.
+    disk.chmod(0o777)
+    for link in (out, later, tmp_path / "missing"):
+        if not link.exists():
+            link.symlink_to(disk / "missing")
+        code, err = analyze_into(link, capsys)
+        assert code == EXIT_USAGE and f"is inside {disk}, which other users can write to" in err
+    assert not (disk / "missing").exists()
+
+
+@posix
+def test_a_link_of_another_user_is_refused(tmp_path, monkeypatch, capsys):
     target = tmp_path / "elsewhere"
     target.mkdir()
     out = tmp_path / "vigie-report"
     out.symlink_to(target)
-    code, err = analyze_into(out, capsys)
-    assert code == EXIT_USAGE and "symbolic link" in err
+    above = tmp_path / "above"
+    above.symlink_to(target)
+    of_another_user(monkeypatch, out, above)
+    for path in (out, above / "out"):
+        code, err = analyze_into(path, capsys)
+        assert code == EXIT_USAGE and "is a symbolic link of another user" in err
     assert list(target.iterdir()) == []
-    dangling = tmp_path / "dangling"
-    dangling.symlink_to(tmp_path / "nowhere")
-    code, err = analyze_into(dangling, capsys)
-    assert code == EXIT_USAGE and "symbolic link" in err
-    assert not (tmp_path / "nowhere").exists()
+
+
+@posix
+def test_a_link_that_loops_is_refused(tmp_path, capsys):
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    code, err = analyze_into(tmp_path / "a", capsys)
+    assert code == EXIT_USAGE and "too many symbolic links" in err
 
 
 @posix
@@ -307,14 +412,15 @@ def test_a_link_planted_while_vigie_makes_its_folders_is_refused(tmp_path, monke
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o755)
     make = os.mkdir
+    of_another_user(monkeypatch, tmp_path / "out")
 
     def planted_first(path, mode=0o777, **kwargs):
         if Path(path) == tmp_path / "out":
-            os.symlink(elsewhere, path)  # between Vigie's look and its mkdir
+            os.symlink(elsewhere, path)  # by someone else, between Vigie's look and its mkdir
         return make(path, mode, **kwargs)
 
     monkeypatch.setattr(os, "mkdir", planted_first)
-    with pytest.raises(safeio.UnsafeFolder, match="symbolic link"):
+    with pytest.raises(safeio.UnsafeFolder, match="symbolic link of another user"):
         safeio.private_dir(tmp_path / "out" / "reports")
     assert not (elsewhere / "reports").exists() and mode(elsewhere) == 0o755
 
@@ -334,6 +440,34 @@ def test_the_mode_of_a_new_folder_is_never_set_through_a_link(tmp_path, monkeypa
     with pytest.raises(OSError):
         safeio.private_dir(tmp_path / "out")
     assert mode(elsewhere) == 0o755
+
+
+@posix
+def test_the_hints_say_what_to_do(monkeypatch):
+    from vigie import cli
+
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    assert "-o ~/vigie-report" in cli._folder_hint("analyze")
+    assert "VIGIE_DATA_DIR" in cli._folder_hint("ui")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_UID", "501")
+    assert "a folder that root owns" in cli._folder_hint("analyze")
+    assert "-o /root/vigie-report" in cli._folder_hint("watch")
+    assert cli._folder_hint("ui") == "run vigie ui as yourself, without sudo"
+
+
+@posix
+def test_the_app_does_not_run_under_sudo_on_macos(monkeypatch, capsys):
+    """sudo keeps HOME on macOS: the app would run as root in the user's folders."""
+    from vigie import cli
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_UID", "501")
+    monkeypatch.setattr("vigie.ui.server.serve", lambda **kwargs: pytest.fail("served"))
+    assert main(["ui", "--no-open"]) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "vigie ui does not run under sudo" in err and "without sudo: vigie ui" in err
 
 
 def test_the_installer_makes_private_files():

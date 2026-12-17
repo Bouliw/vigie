@@ -26,8 +26,8 @@ invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
 through a new private file renamed over the old one, so that a symbolic link planted
 in an output folder is replaced, never followed; :func:`private_dir` makes the folders
-outputs go to, readable by the user only, and refuses an existing one that someone else
-could change.
+outputs go to, readable by the user only, and refuses one that someone else could change
+or replace, as a folder on its way that others may write to.
 """
 
 from __future__ import annotations
@@ -35,12 +35,13 @@ from __future__ import annotations
 import codecs
 import contextlib
 import csv
+import errno
 import io
 import json
 import os
 import re
+import secrets
 import stat
-import tempfile
 import threading
 import zipfile
 import zlib
@@ -185,61 +186,144 @@ def private_dir(path: Path, *, tighten: bool = False) -> Path:
 
     Each folder Vigie makes gets mode 0700, whatever the umask: on a shared machine
     with 0755 home folders, other users cannot list or read reports, evidence or logs.
-    A folder that exists must be the user's own (:func:`check_folder`), and a folder
-    the user chose (``-o .``) keeps its rights. ``tighten`` takes group and other rights
-    away from an existing folder instead of refusing it for them: for Vigie's own data
-    and settings folders, which earlier versions made 0755 or 0775.
+    The folders that exist, from ``/`` down, must be safe (:func:`check_folder`), and a
+    folder the user chose (``-o .``) keeps its rights. ``tighten`` takes group and other
+    rights away from an existing folder instead of refusing it for them: for Vigie's own
+    data and settings folders, which earlier versions made 0755 or 0775.
 
     Folders are made one at a time with :func:`os.mkdir`, which fails on anything already
-    there: a folder or a link that appears in between is checked like one that was there,
-    and the mode of a new folder is set through a descriptor opened without following a
-    link. On Windows, none of this: folders inherit the rights of the folder they are in.
+    there, and the way is checked again from ``/`` before each one: a folder or a link
+    that appears in between is checked like one that was there, and the mode of a new
+    folder is set through a descriptor opened without following a link. A link of the
+    user's own is followed: a missing folder it points to is made where it points.
+    On Windows, none of this: folders inherit the rights of the folder they are in.
     """
-    missing = []
-    folder = path
-    while not os.path.lexists(folder) and folder != folder.parent:
-        missing.append(folder)
-        folder = folder.parent
-    if not missing:
-        check_folder(path, others_may_write=tighten)
-        if tighten:
-            _make_private(path)
-    for folder in reversed(missing):
+    if os.name == "nt":
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    for _ in range(_MAX_TRIES):
+        real, missing = _walk(path, others_may_write=tighten)
+        if not missing:
+            if tighten:
+                _make_private(real)
+            return path
+        new = real / missing[0]
         try:
-            os.mkdir(folder, 0o700)
+            os.mkdir(new, 0o700)
         except FileExistsError:  # made in between: by someone else, or by another thread
-            check_folder(folder)
             continue
-        _make_private(folder)  # mkdir's mode goes through the umask; 0700 is meant
-    return path
+        _make_private(new)  # mkdir's mode goes through the umask; 0700 is meant
+    raise UnsafeFolder(f"the folders on the way to {path} kept changing while Vigie made them")
 
 
 def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
-    """Refuse, with :class:`UnsafeFolder`, a folder someone else could change.
+    """Refuse, with :class:`UnsafeFolder`, a folder someone else could change or replace.
 
-    That is a symbolic link (planted in a shared folder, it would send Vigie's files
-    elsewhere), what is not a folder, a folder of another user, and, unless
-    ``others_may_write``, a folder others may write to: group or other write without the
-    sticky bit, which keeps them from renaming or deleting what they did not write. Linux
-    distributions give each user a group of their own, with a umask of 002: a folder
-    writable by that group only is the user's alone. Nothing is checked on Windows, where
-    a folder inherits the rights of the one it is in.
+    Every folder on the way to ``folder`` that exists is looked at, from ``/`` down, as
+    OpenSSH does for its keys: each must belong to root or to the user, and others must
+    not be allowed to write to it (they could rename what is in it and put a folder of
+    their own in its place), unless it has the sticky bit, as ``/tmp`` has, which keeps
+    them from renaming or deleting what they did not write. ``folder`` itself, when it
+    exists, must be a folder of the user's own and, unless ``others_may_write``, not
+    writable by others either. A symbolic link on the way, ``folder`` included, is
+    followed when it belongs to the user or to root, and where it points is checked the
+    same way; a link of anyone else is refused (made in a shared folder, it would send
+    Vigie's files elsewhere). Linux distributions give each user a group of their own,
+    with a umask of 002: a folder writable by that group only is the user's alone
+    (:func:`_own_group`). Nothing is checked on Windows, where a folder inherits the
+    rights of the one it is in.
     """
-    if os.name == "nt":
-        return
-    info = os.lstat(folder)
-    if stat.S_ISLNK(info.st_mode):
-        raise UnsafeFolder(f"{folder} is a symbolic link: Vigie writes into a folder, not a link")
+    if os.name != "nt":
+        _walk(folder, others_may_write=others_may_write)
+
+
+_MAX_LINKS = 40  # links followed on the way to a folder, as many as Linux follows
+_MAX_TRIES = 100  # folders private_dir makes, each after a fresh walk
+
+
+def _walk(path: Path, *, others_may_write: bool) -> tuple[Path, list[str]]:
+    """Check the way to ``path`` one name at a time, as the system follows it.
+
+    Returns the real path of the last folder that exists and the names still to make in
+    it, or raises :class:`UnsafeFolder` at the first folder or link someone else could
+    change. ``..`` is taken where the system takes it: after a link, from its target.
+    """
+    names = list(reversed(Path(os.path.join(os.getcwd(), path)).parts[1:]))
+    real = Path("/")
+    _check_above(real, os.lstat(real), path)
+    links = 0
+    while names:
+        name = names.pop()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            real = real.parent
+            continue
+        here = real / name
+        try:
+            info = os.lstat(here)
+        except FileNotFoundError:
+            return real, [name, *reversed(names)]
+        if stat.S_ISLNK(info.st_mode):
+            if info.st_uid not in (0, os.geteuid()):
+                raise UnsafeFolder(
+                    f"{here} is a symbolic link of another user, who could make it point "
+                    "elsewhere: Vigie follows only links of its own user or of root"
+                )
+            links += 1
+            if links > _MAX_LINKS:
+                raise UnsafeFolder(f"too many symbolic links on the way to {path}")
+            target = Path(os.readlink(here))
+            if target.is_absolute():
+                real = Path("/")
+                names.extend(reversed(target.parts[1:]))
+            else:
+                names.extend(reversed(target.parts))
+            continue
+        if not stat.S_ISDIR(info.st_mode):  # what the system would say, writing there
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(here))
+        if any(rest not in ("", ".") for rest in names):
+            _check_above(here, info, path)
+        real = here
+    _check_own(real, os.lstat(real), others_may_write=others_may_write)
+    return real, []
+
+
+def _check_above(folder: Path, info: os.stat_result, path: Path) -> None:
+    """Refuse a folder on the way to ``path`` that someone else could change."""
+    if info.st_uid not in (0, os.geteuid()):
+        raise UnsafeFolder(
+            f"{path} is inside {folder}, which belongs to another user: they could put a "
+            "folder of their own in its place and change what Vigie writes there"
+        )
+    if _others_may_write(folder, info):
+        raise UnsafeFolder(
+            f"{path} is inside {folder}, which other users can write to: they could put a "
+            "folder of their own in its place and change what Vigie writes there"
+        )
+
+
+def _check_own(folder: Path, info: os.stat_result, *, others_may_write: bool) -> None:
+    """Refuse a folder Vigie writes to that is not the user's alone."""
     if not stat.S_ISDIR(info.st_mode):
         raise UnsafeFolder(f"{folder} is not a folder")
     if info.st_uid != os.geteuid():
         raise UnsafeFolder(
             f"{folder} belongs to another user, who could change what Vigie writes there"
         )
-    if others_may_write or info.st_mode & stat.S_ISVTX:
-        return
-    if info.st_mode & stat.S_IWOTH or (info.st_mode & stat.S_IWGRP and not _own_group(info)):
+    if not others_may_write and _others_may_write(folder, info):
         raise UnsafeFolder(f"other users can write to {folder} and change what Vigie writes there")
+
+
+def _others_may_write(folder: Path, info: os.stat_result) -> bool:
+    """Whether users other than the owner of a folder may rename what is in it: never with
+    the sticky bit; group write counts unless the group is the user's own."""
+    mode = info.st_mode
+    if mode & stat.S_ISVTX:
+        return False
+    if mode & stat.S_IWOTH:
+        return True
+    return bool(mode & stat.S_IWGRP) and not _own_group(info)
 
 
 def _own_group(info: os.stat_result) -> bool:
@@ -270,6 +354,35 @@ def _make_private(folder: Path) -> None:
         os.close(handle)
 
 
+# Flags of a new file only Vigie holds, as tempfile.mkstemp opens it: never through a link,
+# not inherited by the programs Vigie starts, and with no line-end translation on Windows.
+_NEW_FILE = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_NOINHERIT", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _new_file(path: Path) -> tuple[int, str]:
+    """A new file of a random name next to ``path``, opened exclusively, mode 0600.
+
+    Named from the folder as given, where tempfile.mkstemp would take ``..`` out of it by
+    name: after a link the system takes ``..`` from where the link points, as the checks
+    of :func:`check_folder` do.
+    """
+    for _ in range(100):
+        name = os.path.join(path.parent, f".{path.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            return os.open(name, _NEW_FILE, 0o600), name
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no free name for a new file", str(path.parent))
+
+
 def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Write ``text`` to ``path`` in UTF-8, through a new private file renamed over it.
 
@@ -279,7 +392,7 @@ def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     output folder, pointing at ``~/.ssh/authorized_keys``) is replaced, its target
     untouched; and a browser reloading the page never reads half a file.
     """
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    handle, name = _new_file(path)
     try:
         with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
             stream.write(text)
