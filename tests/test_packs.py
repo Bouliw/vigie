@@ -1278,6 +1278,8 @@ def test_only_the_scripts_of_the_page_may_run():
         '<script id="vigie-page">alert(1)</script>',  # a page script twice
         '<script id="vigie-boot" src="https://attacker.example/x.js"></script>',
         "<script>alert(1)",  # left open
+        "<script>alert(1)</script\t\n bar>",  # ended as a browser ends it
+        '<script id="vigie-page">alert(1)</SCRIPT foo="1">',
     ],
 )
 def test_a_script_that_is_not_the_page_s_own_is_never_allowed(intruder):

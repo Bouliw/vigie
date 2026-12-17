@@ -632,7 +632,8 @@ PAGE_SCRIPTS = ("vigie-boot", "vigie-shared", "vigie-restitution", "vigie-page")
 DATA_BLOCKS = frozenset(
     f'type="application/json" id="{name}"' for name in ("vigie-data", "vigie-i18n", "vigie-sources")
 )
-_SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.S | re.I)
+# An end tag ends a script whatever follows its name, as in a browser ("</script foo>").
+_SCRIPT = re.compile(r"<script\b([^>]*)>(.*?)</script\b[^>]*>", re.S | re.I)
 
 
 def script_hashes(html: str) -> list[str]:
