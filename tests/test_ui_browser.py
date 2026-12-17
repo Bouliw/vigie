@@ -240,6 +240,26 @@ def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch)
     popup.value.wait_for_load_state()
     assert popup.value.url.startswith("https://")
     assert popup.value.evaluate("self.origin") == re.match(r"https://[^/]+", popup.value.url)[0]
+    # The area of an image map leaves for a new tab like a link; a download stays where it is.
+    clicked = report.evaluate(
+        """() => {
+          const map = document.createElement("map");
+          map.name = "test-map";
+          map.innerHTML = '<area shape="rect" coords="0,0,9,9" href="https://atlas.mitre.org/">';
+          const save = document.createElement("a");
+          save.href = "data:text/plain,evidence";
+          save.download = "evidence.txt";
+          document.body.append(map, save);
+          const seen = [];
+          for (const el of [map.querySelector("area"), save]) {
+            el.addEventListener("click", event => event.preventDefault());
+            el.click();
+            seen.push([el.getAttribute("target"), el.getAttribute("rel")]);
+          }
+          return seen;
+        }"""
+    )
+    assert clicked == [["_blank", "noopener noreferrer"], [None, None]]
 
 
 def test_the_assessment_runs_sandboxed_and_exports(page, app):

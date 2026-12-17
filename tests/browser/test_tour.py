@@ -391,6 +391,60 @@ def test_a_large_report_answers_without_looking_at_every_element(session):
     assert report.evaluate("window.styled") <= 4
 
 
+# Replies the app's page gets while the tour waits for the report frame: in the same task
+# as the question, before the frame can answer. ``source`` names who seems to send them.
+FORGE = """source => new Promise(resolve => {
+  const report = document.getElementById('report-frame');
+  const senders = {
+    report: () => report.contentWindow,
+    assessment: () => document.getElementById('assess-frame').contentWindow,
+    popup: () => window.open('about:blank', 'forger'),
+  };
+  const rect = {left: 1, top: 1, right: 3, bottom: 3, width: 2, height: 2};
+  const timer = window.setTimeout;
+  window.setTimeout = function (callback, delay, ...rest) {
+    const handle = timer.call(window, callback, delay, ...rest);
+    if (delay === 1000) {  // the tour's wait for an answer: its question is out
+      window.setTimeout = timer;
+      queueMicrotask(() => {
+        const from = senders[source]();
+        for (let id = 1; id < 5000; id++) {
+          const data = {type: 'vigie-tour-reply', id, found: true, visible: true, rect,
+                        extra: [], sticky: 0};
+          window.dispatchEvent(new MessageEvent('message', {data, origin: 'null', source: from}));
+        }
+        resolve(true);
+      });
+    }
+    return handle;
+  };
+  // As when the report scrolls: the tour measures its part again.
+  window.dispatchEvent(new MessageEvent('message',
+    {data: {type: 'vigie-tour-scroll'}, origin: 'null', source: report.contentWindow}));
+})"""
+
+
+@pytest.mark.parametrize("sender", ["assessment", "popup", "report"])
+def test_a_reply_from_another_window_is_ignored(session, sender):
+    """The tour counts a reply only from the frame it asked: the other frame, or a window
+    opened by either, cannot move its light. From the report itself, the same reply is
+    taken, which shows that the forged replies arrive while the tour waits."""
+    page = session.open(wait_welcome=False)
+    to_report(page)
+    before = spot(page)
+    assert before["w"] > 20
+    assert page.evaluate(FORGE, sender) is True
+    page.wait_for_timeout(400)
+    settle(page)
+    after = spot(page)
+    if sender == "report":
+        assert after["w"] < 20 and after["h"] < 20  # the forged rect, from the right window
+    else:
+        assert abs(after["w"] - before["w"]) < 2 and abs(after["x"] - before["x"]) < 2
+    for other in page.context.pages[1:]:
+        other.close()
+
+
 def run_axe(script, page, frame_selector: str | None = None) -> list[dict]:
     if script is None:
         pytest.skip("VIGIE_AXE is not set: no axe-core to audit with")
