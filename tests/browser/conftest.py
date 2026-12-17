@@ -24,6 +24,9 @@ from vigie.ui.server import App, make_server  # noqa: E402
 
 TOKEN = "browser-token-" + "x" * 32
 CHANNEL = os.environ.get("VIGIE_BROWSER_CHANNEL", "chrome")
+# Not even a connection Chrome opens ahead of a link it expects to be followed, which no
+# route sees, leaves the machine: Chrome goes through no proxy and resolves no name.
+OFFLINE = ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
 
 
 def pytest_collection_modifyitems(items):
@@ -37,7 +40,7 @@ def browser():
         launched = None
         for options in ({"channel": CHANNEL}, {}):
             try:
-                launched = playwright.chromium.launch(**options)
+                launched = playwright.chromium.launch(args=OFFLINE, **options)
                 break
             except Exception:  # no such browser on this machine
                 continue

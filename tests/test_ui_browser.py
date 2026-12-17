@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -26,12 +27,17 @@ from vigie.updates import UpdateCheck  # noqa: E402
 CHROME = os.environ.get("VIGIE_TEST_CHROME") or shutil.which("google-chrome")
 pytestmark = pytest.mark.skipif(not CHROME, reason="needs Chrome (or VIGIE_TEST_CHROME)")
 FIXTURES = Path(__file__).parent / "fixtures"
+# Nothing leaves this machine, not even a connection Chrome opens ahead of a link it expects
+# to be followed, which no route sees: Chrome goes through no proxy and resolves no name.
+OFFLINE = ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
 
 
 @pytest.fixture(scope="module")
 def browser():
     with sync_api.sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+        browser = playwright.chromium.launch(
+            executable_path=CHROME, args=["--no-sandbox", *OFFLINE]
+        )
         yield browser
         browser.close()
 
@@ -61,13 +67,29 @@ def page(browser, app):
     context = browser.new_context()
     origin = f"http://127.0.0.1:{app.port}"
     context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
-    # Nothing leaves this machine: links to MITRE get a stand-in page.
-    context.route(re.compile(r"^https://"), lambda route: route.fulfill(body="elsewhere"))
+    outside = []
+
+    def route(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if url.scheme in ("data", "blob", "about") or url.netloc == f"127.0.0.1:{app.port}":
+            route.continue_()
+            return
+        outside.append((request.resource_type, request.url))
+        # A link to MITRE that a test follows opens a stand-in page; anything else fails.
+        if url.scheme == "https" and request.is_navigation_request():
+            route.fulfill(body="elsewhere")
+        else:
+            route.abort()
+
+    context.route("**/*", route)
     page = context.new_page()
     page.goto(f"{origin}/?code={app.new_code()}")
     page.wait_for_selector("#home-title")
     yield page
     context.close()
+    # The only requests for elsewhere were the links the tests followed.
+    assert all(kind == "document" and url.startswith("https://") for kind, url in outside), outside
 
 
 def until(target, expression, timeout=30.0):
