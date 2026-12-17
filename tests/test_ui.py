@@ -1175,6 +1175,16 @@ def test_recent_keeps_the_latest(tmp_path, monkeypatch):
     assert recent.load() == []
 
 
+def test_names_kept_by_earlier_versions_reach_the_page_with_every_character_visible(app):
+    """Earlier versions wrote the name of the logs to recent.json as it came."""
+    entry = {"id": "20261029-100000-abcdef", "label": "auth\u202egol.log\x1b[2J\nnext"}
+    app.reports_dir.mkdir(parents=True, exist_ok=True)
+    (app.reports_dir / "recent.json").write_text(json.dumps([entry]), encoding="utf-8")
+    _, body = request(app, "GET", "/api/state")
+    (shown,) = json.loads(body)["recent"]
+    assert shown["label"] == "auth<U+202E>gol.log\\x1b[2J\\x0anext"
+
+
 def test_a_question_about_an_alert_is_answered_from_what_the_app_kept(app, monkeypatch):
     _, body = request(app, "POST", "/api/analyses", {"source": "sample"})
     entry = events(app, f"/api/analyses/{json.loads(body)['id']}/events", until={"done"})[-1][1]

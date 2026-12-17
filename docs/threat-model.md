@@ -172,7 +172,9 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 - The app shows the file names it reads (the progress of an analysis, the
   names of analyses and watches, error messages) through `visible`
   (`ui/server.py:Analysis.run`, `friendly_error`, `_start_watch`), and its
-  Watch tab shows `watch.py:describe`.
+  Watch tab shows `watch.py:describe`. The names of the analyses that earlier
+  versions kept in `recent.json` as they came are marked when it is read
+  (`Recent.load`).
 - Not yet: the assessment page (`assessment.html`, on its own or in the app)
   and the Markdown it exports from the browser (`_assess.js.j2`) show
   questionnaire, links and convictions text as it came, without marking its
@@ -181,7 +183,8 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
   `assess`, error messages, and the HTML, Markdown and JSON reports; each kind
   of hidden character, selectors alone and in runs, joined emoji),
-  `test_ui.py:test_file_names_reach_the_page_with_every_character_visible`.
+  `test_ui.py:test_file_names_reach_the_page_with_every_character_visible`,
+  `test_names_kept_by_earlier_versions_reach_the_page_with_every_character_visible`.
 
 ### 6. The local app: its session, CSRF and DNS rebinding
 

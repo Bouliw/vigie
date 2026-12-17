@@ -541,11 +541,14 @@ class Recent:
             return []
         if not isinstance(data, list):
             return []
-        return [
-            entry
-            for entry in data
-            if isinstance(entry, dict) and REPORT_ID.match(str(entry.get("id", "")))
-        ]
+        entries = []
+        for entry in data:
+            if isinstance(entry, dict) and REPORT_ID.match(str(entry.get("id", ""))):
+                if isinstance(entry.get("label"), str):
+                    # Earlier versions kept the name of the logs as it came (Analysis.run).
+                    entry["label"] = visible(entry["label"], one_line=True)
+                entries.append(entry)
+        return entries
 
     def add(self, entry: dict[str, Any]) -> None:
         with self._lock:
