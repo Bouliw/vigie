@@ -10,7 +10,7 @@ reads logs, it is strict about who talks to it:
   The address, printed in the terminal or the log and kept in the history, is
   useless once opened. On Linux, where every user can read the arguments of
   every process, the server answers only the programs of the user who started
-  it (the owner of the client's socket, in ``/proc/net/tcp``), so the code in
+  it (the owner of the client's socket, in ``/proc/self/net/tcp``), so the code in
   the arguments of the browser is no use to anyone else; on macOS and Windows
   the browser is opened on a page of Vigie's private data folder that sends it
   on to that address, so the code never shows in the arguments of a process.
@@ -861,11 +861,13 @@ def followable(path: Path) -> list[Path]:
 
 # --- Who is at the other end of a connection (Linux) ----------------------------------
 
-PROC_NET = Path("/proc/net")
+# The sockets of the app's network namespace. /proc/net is a link to it that a /proc
+# mounted with subset=pid (as some sandboxes and containers mount it) does not show.
+PROC_NET = Path("/proc/self/net")
 
 
 def proc_address(host: str, port: int, *, six: bool = False, byteorder: str = sys.byteorder) -> str:
-    """``host:port`` (IPv4) as ``/proc/net/tcp`` writes it, or ``/proc/net/tcp6`` with ``six``.
+    """``host:port`` (IPv4) as the ``tcp`` table of /proc writes it, or ``tcp6`` with ``six``.
 
     The kernel keeps an address in network order and prints each of its 32-bit words as a
     number of the machine's byte order: 127.0.0.1 is ``0100007F`` on x86 and ARM, and
@@ -880,7 +882,7 @@ def proc_address(host: str, port: int, *, six: bool = False, byteorder: str = sy
 
 
 def owner_in(lines: Iterable[str], local: str, remote: str) -> int | None:
-    """The uid of the socket of a ``/proc/net/tcp`` table bound to ``local`` and connected
+    """The uid of the socket of a ``tcp`` table of /proc bound to ``local`` and connected
     to ``remote`` (both as :func:`proc_address` writes them), or None.
 
     The columns are ``sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout
@@ -901,11 +903,11 @@ def owner_in(lines: Iterable[str], local: str, remote: str) -> int | None:
 
 def socket_owner(local: tuple[str, int], remote: tuple[str, int]) -> int | None:
     """The uid of the user whose program holds the TCP socket of this machine bound to
-    ``local`` and connected to ``remote``, or None when ``/proc/net/tcp`` and ``tcp6`` list
-    no such socket. Read afresh at each call, and only as far as that socket.
+    ``local`` and connected to ``remote``, or None when ``/proc/self/net/tcp`` and ``tcp6``
+    list no such socket. Read afresh at each call, and only as far as that socket.
 
-    Raises OSError when ``/proc/net/tcp`` cannot be read (``tcp6`` is missing on a kernel
-    without IPv6), and ValueError on an address that is not IPv4.
+    Raises OSError when ``/proc/self/net/tcp`` cannot be read (``tcp6`` is missing on a
+    kernel without IPv6), and ValueError on an address that is not IPv4.
     """
     for name, six in (("tcp", False), ("tcp6", True)):
         want = (proc_address(*local, six=six), proc_address(*remote, six=six))
@@ -1084,7 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
         Every user of the machine can connect to 127.0.0.1, and read the arguments of every
         process (``/proc/<pid>/cmdline``), those of the browser opened on the address with
         its code included. The owner of the client's socket, which the kernel lists in
-        ``/proc/net/tcp``, must be the user the app runs as: the code, the cookie and the
+        ``/proc/self/net/tcp``, must be the user the app runs as: the code, the cookie and the
         token are then no use to another user. When that cannot be checked, the connection
         is refused. Elsewhere, None: the browser is opened on a private page instead
         (:meth:`App.launch_page`).

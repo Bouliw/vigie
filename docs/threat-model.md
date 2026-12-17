@@ -186,9 +186,11 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   request of each connection, before any routing and whatever the method
   (`Handler.parse_request`, `_peer_refusal`), it finds the client's end of the
   connection, the socket bound to the client's address and connected to the
-  app's, in `/proc/net/tcp`, or in `/proc/net/tcp6` for an IPv6 socket that
-  reaches it over IPv4 (`socket_owner`, `owner_in`, `proc_address`), and reads
-  its owner. A socket of another user gets a 403, and the connection is closed.
+  app's, in `/proc/self/net/tcp`, or in `/proc/self/net/tcp6` for an IPv6
+  socket that reaches it over IPv4 (`socket_owner`, `owner_in`,
+  `proc_address`), and reads its owner: the table of the app's network
+  namespace, which a `/proc` mounted with `subset=pid` shows, where it hides
+  `/proc/net`. A socket of another user gets a 403, and the connection is closed.
   So does a connection whose owner cannot be checked: the file cannot be read,
   or does not list the socket (a client that already closed it). Each kind of
   refusal is printed once, where Vigie prints (the terminal, `app.log`,
@@ -256,7 +258,7 @@ a cookie of the same name from another server, the code and the page the
 browser is opened on, or the address itself on Linux, a program of another
 user refused with the code still good, a connection whose owner cannot be
 checked refused, one lookup per connection with the client's address, the
-owner of a real connection and of a closed one, `/proc/net/tcp` and `tcp6`
+owner of a real connection and of a closed one, `/proc/self/net/tcp` and `tcp6`
 tables as the kernel writes them, DNS rebinding `Host` values, no CORS header,
 changes that need the header, the pages' frame and cache rules;
 `test_pages_showing_log_content_are_sandboxed`,

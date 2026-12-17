@@ -436,8 +436,8 @@ def test_a_program_of_another_user_gets_nothing_not_even_the_code(app, monkeypat
     ("owner", "logged"),
     [
         (None, "does not list its socket"),
-        (PermissionError(13, "Permission denied"), "could not read /proc/net/tcp"),
-        (FileNotFoundError(2, "No such file or directory"), "could not read /proc/net/tcp"),
+        (PermissionError(13, "Permission denied"), "could not read /proc/self/net/tcp"),
+        (FileNotFoundError(2, "No such file or directory"), "could not read /proc/self/net/tcp"),
     ],
 )
 def test_a_connection_whose_owner_cannot_be_checked_is_refused(app, monkeypatch, owner, logged):
@@ -472,7 +472,7 @@ def test_a_connection_is_checked_once_with_the_address_of_its_socket(app, monkey
     assert looked_up == [(client, ("127.0.0.1", app.port))]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/net/tcp")
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
 def test_socket_owner_finds_the_user_of_a_connection_and_no_one_for_a_closed_one():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -488,7 +488,7 @@ def test_socket_owner_finds_the_user_of_a_connection_and_no_one_for_a_closed_one
 
 
 @pytest.mark.skipif(
-    sys.platform != "linux" or not Path("/proc/net/tcp6").exists(), reason="needs IPv6"
+    sys.platform != "linux" or not Path("/proc/self/net/tcp6").exists(), reason="needs IPv6"
 )
 def test_socket_owner_finds_an_ipv6_socket_that_reaches_the_app_over_ipv4():
     with socket.socket() as listener:
@@ -560,6 +560,11 @@ def test_socket_owner_reads_tcp_then_tcp6(monkeypatch, tmp_path):
     (tmp_path / "tcp").unlink()
     with pytest.raises(OSError):
         ui.socket_owner(("127.0.0.1", 51234), app)
+
+
+def test_the_tables_are_those_of_the_apps_own_namespace():
+    # /proc/net is a link to /proc/self/net, which a /proc mounted with subset=pid hides.
+    assert ui.PROC_NET.as_posix() == "/proc/self/net"
 
 
 def test_pages_showing_log_content_are_sandboxed(app):
