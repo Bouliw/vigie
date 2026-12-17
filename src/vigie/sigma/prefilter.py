@@ -47,7 +47,11 @@ _Info = tuple[frozenset[str] | None, frozenset[str] | None]
 _NOTHING: _Info = (None, None)
 _EMPTY: _Info = (frozenset({""}), None)  # zero-width: \b, ^, lookarounds
 
-_last: tuple[str, str] = ("", "")  # the last text lowercased, and its lowercase form
+# The last text lowercased, and its lowercase form: several rules test the same field
+# in a row. Only texts up to CACHED_LENGTH characters are kept, so that a long-lived
+# process (vigie ui, vigie watch) never holds on to a large one.
+CACHED_LENGTH = 1 << 16
+_last: tuple[str, str] = ("", "")
 
 
 # Known expressions and what the analysis must find in them: one of each construct it
@@ -101,7 +105,8 @@ def literal_test(pattern: re.Pattern[str], literals: frozenset[str]) -> Callable
                 lowered = last[1]
             else:
                 lowered = text.lower()
-                _last = (text, lowered)  # several rules test the same field in a row
+                if len(text) <= CACHED_LENGTH:
+                    _last = (text, lowered)
             for literal in ordered:
                 if literal in lowered:
                     break

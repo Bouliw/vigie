@@ -81,6 +81,17 @@ def test_the_last_lowercased_text_is_reused(monkeypatch):
     assert not test(text)  # the cached form was used, not a new lowercase copy
 
 
+def test_a_long_text_is_not_kept(monkeypatch):
+    """vigie ui and vigie watch live long: the cache never holds on to a large text."""
+    pattern = re.compile(r"(?i)\bignore\b")
+    test = literal_test(pattern, required_literals(pattern))
+    short = "ignore " * 10
+    assert test(short) and prefilter._last[0] is short
+    long = "x" * prefilter.CACHED_LENGTH + " ignore"
+    assert test(long) and test(long)
+    assert prefilter._last[0] is short  # the long text was lowercased each time, not kept
+
+
 def shipped_patterns():
     """Every |re value of the shipped rules, compiled as the matcher compiles it."""
     patterns = []
