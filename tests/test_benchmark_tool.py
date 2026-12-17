@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -48,4 +49,8 @@ def test_runs_into_a_kept_folder_again_with_medians(tmp_path, capsys):
     (row,) = data["runs"]
     assert row["exit"] == 0 and row["events"] >= 300
     assert len(row["cpu_s_runs"]) == 2
-    assert min(row["cpu_s_runs"]) <= row["cpu_s"] <= max(row["cpu_s_runs"])
+    if hasattr(os, "wait4"):
+        assert min(row["cpu_s_runs"]) <= row["cpu_s"] <= max(row["cpu_s_runs"])
+    else:  # Windows: no CPU time nor peak memory, only the wall time
+        assert row["cpu_s"] is None and row["cpu_s_runs"] == [None, None]
+    assert min(row["wall_s_runs"]) <= row["wall_s"] <= max(row["wall_s_runs"])

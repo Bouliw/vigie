@@ -164,8 +164,9 @@ Sizes are arguments (`--auth`, `--hammer`, `--agent`, `--windows`, `--hostile`,
 CPU time with 0.8.1 and 28 s with `e3ae39e`, plus the time to write the inputs:
 with `--runs 3`, about 4.5 and 1.5 minutes on the machine above. `--keep DIR` keeps
 the inputs and the reports, to compare them; `--json FILE` saves the results,
-every run included, with a description of the machine. Peak memory is not
-measured on Windows.
+every run included, with a description of the machine. CPU time and peak
+memory are not measured on Windows, which has no `os.wait4`: only the wall time
+and the reports are.
 
 ## Known limits
 

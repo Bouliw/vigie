@@ -6,9 +6,12 @@ seed: two runs write the same bytes), then Vigie runs on it as a child process,
 median of its runs:
 
 * CPU time (user + system) and wall time, in seconds;
-* peak resident memory of the child (``ru_maxrss``; not measured on Windows);
+* peak resident memory of the child (``ru_maxrss``);
 * events per CPU second;
 * the size of the HTML, Markdown and JSON reports, the alerts and the alert cards.
+
+CPU time and peak memory come from ``os.wait4``, which Windows does not have: there,
+only the wall time and the reports are measured.
 
 Everything generated is fictitious: IPv4 documentation ranges (RFC 5737), example
 host and account names, made-up keys and hashes that only look like secrets.
