@@ -115,8 +115,9 @@ under the same name is exactly what the baseline must not take in silently.
 The run only reports the score when the model has no entry, or when the entry
 was made with another case set.
 
-The file starts with no entry. To set the entry of the CI model from a run of
-the workflow, download the `agent-eval-results` artifact of that run, then:
+It holds the entry of the model the workflow pins, `gemma3:1b`, made from a CI run
+of that build (73.3). To set an entry from a run of the workflow, download the
+`agent-eval-results` artifact of that run, then:
 
 ```bash
 python -m evals.agent --replay results.json --baseline evals/agent/baseline.json --update-baseline

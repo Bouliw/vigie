@@ -473,6 +473,25 @@ def test_the_committed_baseline_has_one_entry_per_model():
         assert isinstance(entry["score"], (int, float)) and model
 
 
+def test_the_model_the_workflow_pins_has_a_baseline_of_that_build_and_these_cases():
+    """The workflow's model has an entry made with its pinned build and the cases as they
+    are, so that a run more than MAX_DROP points below it fails instead of being reported."""
+    raw = WORKFLOW.read_text(encoding="utf-8")
+    model = re.search(r"MODEL: \$\{\{ inputs\.model \|\| '([^']+)' \}\}", raw)
+    digest = re.search(r"MODEL_DIGEST: \$\{\{ inputs\.digest \|\| '([^']+)' \}\}", raw)
+    drop = re.search(r'MAX_DROP: "(\d+)"', raw)
+    assert model and digest and drop
+    baseline = json.loads((EVALS / "baseline.json").read_text(encoding="utf-8"))
+    entry = baseline["models"][model.group(1)]
+    assert entry["model_digest"] == digest.group(1)
+    cases = hashlib.sha256((EVALS / "cases.yaml").read_bytes()).hexdigest()
+    assert entry["cases_sha256"] == cases
+    run = {"model": model.group(1), "model_digest": digest.group(1), "cases_sha256": cases}
+    allowed = int(drop.group(1))
+    assert scorer.compare(run | {"score": entry["score"] - allowed}, baseline, allowed).passed
+    assert not scorer.compare(run | {"score": entry["score"] - allowed - 0.1}, baseline, allowed).passed
+
+
 def test_the_eval_workflow_follows_the_conventions_of_the_others():
     raw = WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw)
