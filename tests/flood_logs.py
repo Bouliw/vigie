@@ -73,6 +73,34 @@ def useradd(when: datetime, host: str, name: str, uid: int) -> str:
     )
 
 
+def past_the_listed_sources(regular: int = 5030, needle_at: int = 13) -> str:
+    """Accounts made on more hosts than a rule's list of sources keeps (5,000), a second
+    apart: ``regular`` hosts with two each, 7 busy hosts with three each in the middle
+    of them, which take cards there, and web01, the ``needle_at``-th host, whose second
+    account is ``backdoor``. The list keeps more than 5,000 sources, so its 10,000 lines
+    give fewer than two to each source."""
+    lines, when, uid = [], START, 2000
+
+    def add(host: str, name: str | None = None) -> None:
+        nonlocal when, uid
+        lines.append(useradd(when, host, name or f"svc{uid}", uid))
+        when += timedelta(seconds=1)
+        uid += 1
+
+    for index in range(regular):
+        if index == needle_at:
+            add("web01")
+            add("web01", "backdoor")
+            continue
+        if index == regular // 2:
+            for busy in range(7):
+                for _ in range(3):
+                    add(f"busy{busy:02d}")
+        add(f"h{index:05d}")
+        add(f"h{index:05d}")
+    return "".join(lines)
+
+
 def decoys_take_every_card(busy: int = 5) -> str:
     """Accounts made on 27 hosts, ten seconds apart, so that decoys take all 25 cards of the
     rule: 12 hosts with one account each, then 4 busy hosts with ``busy`` each, then web01

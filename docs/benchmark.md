@@ -117,8 +117,8 @@ The performance changes, the commits of this branch after `79ece43`:
   a rule on single events every alert gets a line, in the card of its source or,
   for a source without a card, after that list, so that none drops out of the
   page; past 5,000 sources for a rule, the list keeps the first and the last
-  ones, and past 10,000 lines each source keeps its first and its last alerts;
-  a page counts those between them.
+  ones, and past 10,000 lines each listed source keeps its first and its last
+  alerts (at most 10,050 lines); a page counts those between them.
   Each page says where every alert is: `report.json` lists them all, and
   `--all-alerts` gives each one its own card. Reports where no rule has more
   than 25 alerts are unchanged.

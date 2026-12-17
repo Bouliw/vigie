@@ -560,7 +560,7 @@ Report: report/report.html, report/report.md
 | `--min-level LEVEL` | Lowest severity shown: `informational`, `low` (default), `medium`, `high`, `critical`. Hidden alerts are still counted. |
 | `--full-timeline` | Put every event in the timeline, not only those behind the alerts |
 | `--timeline-limit N` | Most events listed in the timeline (default 5000): the first and the last ones, so the end of an attack is not cut; the report and the summary say how many were left out in between. In `report.json`, `timeline` holds the first `timeline_head` events then the last ones, and `timeline_omitted` counts those left out between them |
-| `--all-alerts` | One card per alert in the HTML and Markdown reports. By default, a rule with more than 25 alerts has its alerts grouped by source (the correlation's group-by values, or the host) and at most 25 cards, given in turn to the busiest source, the one active last, the one active first and the quietest; a list before its cards names its sources with their alerts and times, and for a rule on single events every alert gets a line, in the card of its source or, for a source without a card, after that list, so none drops out of the page and the search box finds it. Past 5,000 sources for a rule, the list keeps the first and the last ones (and every one with a card); past 10,000 lines, each source keeps its first and its last alerts; those between them are counted. The report says what it grouped, and where every alert is: `report.json` when it is written, which always lists them all |
+| `--all-alerts` | One card per alert in the HTML and Markdown reports. By default, a rule with more than 25 alerts has its alerts grouped by source (the correlation's group-by values, or the host) and at most 25 cards, given in turn to the busiest source, the one active last, the one active first and the quietest; a list before its cards names its sources with their alerts and times, and for a rule on single events every alert gets a line, in the card of its source or, for a source without a card, after that list, so none drops out of the page and the search box finds it. Past 5,000 sources for a rule, the list keeps the first and the last ones (and every one with a card); past 10,000 lines, each listed source keeps its first and its last alerts (at most 10,050 lines); those between them are counted. The report says what it grouped, and where every alert is: `report.json` when it is written, which always lists them all |
 | `--rules PATH` | Use these Sigma rules (file or folder, repeatable) instead of the shipped ones |
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |
 | `--tz ZONE` | Time zone of classic syslog lines, for example `Europe/Berlin` (default `UTC`) |
@@ -1264,11 +1264,12 @@ tagged commit.
   without a card, after the list of sources; a correlation's card shows the
   evidence of a few of its alerts, and its sources without a card show none.
   Past 5,000 sources for a rule, the list keeps the first and the last ones;
-  past 10,000 lines, each source keeps its first and its last alerts; those
-  between them are counted, so a large enough flood can still keep an alert off
-  the page (it says how many, and where they are). The app writes no `report.json` and has no
-  `--all-alerts`: to see every alert of such a rule, run `vigie analyze` on the
-  same logs with `--all-alerts`, or with `--format html,json`.
+  past 10,000 lines, each listed source keeps its first and its last alerts,
+  which can take a few lines more (at most 10,050); those between them are
+  counted, so a large enough flood can still keep an alert off the page (it
+  says how many, and where they are). The app writes no `report.json` and has
+  no `--all-alerts`: to see every alert of such a rule, run `vigie analyze` on
+  the same logs with `--all-alerts`, or with `--format html,json`.
 
 ## Development
 

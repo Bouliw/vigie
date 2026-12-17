@@ -472,14 +472,15 @@ the last 2,500 in time order, and every source with a card wherever it falls; a
 source left out of the list has no line either. Past 10,000 lines for a rule
 (`ROWS_PER_RULE`), the lines are shared out between its listed sources, with a
 card or not: the sources with the fewest alerts get all of theirs, the others an
-even share of what is left, which keeps their first and their last alerts (a
-card keeps two at least, its first and its last, and a source without a card
-may keep none once its rule lists more sources than it has lines). What lies
-between is counted, not shown: the page gives the number left out and when they
-were first seen, and the table of grouped rules counts, rule by rule, the
-alerts whose evidence is not shown. When the search box finds no card, the page
-says how many alerts and sources it leaves out, so that "no card matches" is
-never read as "no alert matches".
+even share of what is left, which keeps their first and their last alerts. Each
+listed source keeps those two whatever the budget (its one alert, for a source
+of one): when a rule lists more than 5,000 sources, that takes a few lines more,
+at most twice its listed sources, so 10,050 for a rule with 25 cards
+(`_line_shares`). What lies between is counted, not shown: the page gives the
+number left out and when they were first seen, and the table of grouped rules
+counts, rule by rule, the alerts whose evidence is not shown. When the search box
+finds no card, the page says how many alerts and sources it leaves out, so that
+"no card matches" is never read as "no alert matches".
 
 - The live page of `vigie watch` marks an alert as new by the id of its line
   or card (`render.py:line_ids`, `source_row_ids`: 80 bits, too many to make a

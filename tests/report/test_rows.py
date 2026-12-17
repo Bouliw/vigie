@@ -3,6 +3,7 @@ an alert drowned among thousands of others on the same host stays on the HTML an
 Markdown pages; past the limits of a page, what it leaves out is counted and the page
 says where it is. Every log here is SYNTHETIC (tests/flood_logs.py)."""
 
+import dataclasses
 import json
 import random
 import re
@@ -11,7 +12,15 @@ from datetime import timedelta
 
 import pytest
 
-from flood_logs import ATTACKER, START, decoys_take_every_card, lost_in_the_middle, new_users
+from flood_logs import (
+    ATTACKER,
+    START,
+    decoys_take_every_card,
+    lost_in_the_middle,
+    new_users,
+    past_the_listed_sources,
+    useradd,
+)
 from vigie.analysis import analyze
 from vigie.attack import AttackMapping
 from vigie.cli import main
@@ -132,15 +141,16 @@ def test_sources_with_and_without_a_card_share_the_lines(monkeypatch):
     assert summaries(c.rows) == ["c10"] and (c.rows_head, c.rows_omitted) == (1, 0)
     assert rule.lined_sources == (b, c) and (rule.lined_alerts, rule.lines_omitted) == (4, 1)
     assert rule.shown_evidence == 3 + 3 + 2 + 1 and rule.unshown_alerts == 6
-    # Fewer lines than sources: a card still lists its first and its last alert, and a
-    # source without a card may have none, its alerts counted.
+    # Fewer lines than sources: every source still lists its first and its last alert, with
+    # a card or not (its one, for a source of one), a little past the budget.
     monkeypatch.setattr(builder, "ROWS_PER_RULE", 1)
     cards, rule = lined_rule(sizes)
     assert summaries(cards["a"].rows) == ["a0", "a6"] and cards["a"].rows_omitted == 5
     assert summaries(cards["d"].rows) == ["d11", "d14"] and cards["d"].rows_omitted == 2
     b, c = (source for source in rule.sources if source.card is None)
-    assert (b.rows, b.rows_omitted, c.rows, c.rows_omitted) == ((), 3, (), 1)
-    assert rule.lined_sources == (b, c) and rule.unshown_alerts == 15 - 4
+    assert summaries(b.rows) == ["b7", "b9"] and (b.rows_head, b.rows_omitted) == (1, 1)
+    assert summaries(c.rows) == ["c10"] and c.rows_omitted == 0
+    assert rule.lined_sources == (b, c) and rule.unshown_alerts == 15 - 7
     # Every alert has a line when they fit; a card of one alert needs none.
     monkeypatch.setattr(builder, "ROWS_PER_RULE", 10_000)
     cards, rule = lined_rule({"a": 7, "b": 3, "c": 1, "d": 1}, per_rule=2)
@@ -310,36 +320,106 @@ def test_the_alert_of_a_source_without_a_card_is_on_both_pages(tmp_path, capsys)
 def test_past_the_lines_of_a_page_a_source_without_a_card_counts_what_it_leaves_out(
     tmp_path, monkeypatch
 ):
-    folder = logs(tmp_path, decoys_take_every_card())
-    # 9 lines for 9 sources: web01 lists its first alert, the backdoor's is counted.
+    """web01, without a card, makes a third account after the backdoor. Past the lines of
+    the page, it lists its first and its last alert, and counts the backdoor's between."""
+    third = useradd(START + timedelta(seconds=335), "web01", "third", 2100)
+    folder = logs(tmp_path, decoys_take_every_card() + third)
+    # 9 lines for 9 sources: each lists its first and its last alert (17 lines).
     monkeypatch.setattr(builder, "ROWS_PER_RULE", 9)
     report = report_of(folder)
     (rule,) = report.grouped_rules
+    web01 = next(source for source in rule.sources if source.key == (("host", "web01"),))
+    assert web01.card is None and [x.evidence[0].origin for x in web01.rows] == [
+        "auth.log:33",
+        "auth.log:57",
+    ]
+    assert (web01.rows_head, web01.rows_omitted) == (1, 1)
     assert (rule.lines_omitted, rule.unshown_alerts) == (1, 1 + 7 * 3)
+    lines = sum(len(card.rows) for card in report.cards) + sum(len(s.rows) for s in rule.sources)
+    assert lines == 1 + 2 * 8
     html, markdown = render_html(report), render_markdown(report)
     # The timeline, not capped here, has it: the alerts do not.
     assert NEEDLE not in html.split('id="alert-list"')[1].split('id="rules"')[0]
     assert NEEDLE not in markdown.split("## Alerts")[1].split("## Timeline")[0]
-    gap = "1 alert of this source, from 2024-03-10 01:05:20Z to 2024-03-10 01:05:30Z, is not"
+    gap = "1 alert of this source, from 2024-03-10 01:05:20Z to 2024-03-10 01:05:35Z, is not"
     assert f"{gap} listed." in visible_text(html)
     assert f"| … | | | {gap} listed |" in markdown
     assert "otherwise; the alert left out between them is not listed." in visible_text(html)
     assert "The alert left out is not on this page: the note above the cards" in html
     assert "The alert left out is not in this file: the note at the top" in markdown
-    # 5 lines: neither web01 nor late00 has one, and their alerts are counted.
-    monkeypatch.setattr(builder, "ROWS_PER_RULE", 5)
+    # Written with report.json, the pages send the reader there.
     report = report_of(folder, elsewhere="json")
-    (rule,) = report.grouped_rules
-    assert [source.rows for source in rule.lined_sources] == [(), ()]
     html, markdown = render_html(report), render_markdown(report)
-    shown = visible_text(html)
-    assert "2 alerts of this source, from 2024-03-10 01:05:20Z to 2024-03-10 01:05:30Z" in shown
-    assert "1 alert of this source, from 2024-03-10 01:08:10Z to 2024-03-10 01:08:10Z" in shown
-    assert "the 3 alerts left out between them are not listed." in shown
-    assert "lists the 3 alerts left out, with their evidence." in shown
-    assert "report.json, next to this file, lists the 3 alerts left out" in markdown
+    assert "lists the alert left out, with its evidence." in visible_text(html)
+    assert "report.json, next to this file, lists the alert left out" in markdown
     french = visible_text(render_html(report, lang="fr"))
-    assert "2 alertes de cette source, du 2024-03-10 01:05:20Z au 2024-03-10 01:05:30Z" in french
+    assert "1 alerte de cette source, du 2024-03-10 01:05:20Z au 2024-03-10 01:05:35Z" in french
+
+
+def test_every_listed_source_keeps_its_first_and_its_last_alert_within_a_known_bound(
+    monkeypatch,
+):
+    """Random rules, budgets and limits: whatever the budget, each listed source of a rule
+    on single events lists its first and its last alert (its one, for a source of one),
+    and the lines of a rule never pass max(budget, twice its listed sources)."""
+    rng = random.Random(11)
+    for _ in range(400):
+        monkeypatch.setattr(builder, "ROWS_PER_RULE", rng.choice([1, 2, 3, 5, 8, 13, 40]))
+        monkeypatch.setattr(builder, "SOURCES_PER_RULE", rng.choice([1, 2, 3, 4, 6, 10, 50]))
+        sizes = [rng.choice([1, 1, 2, 3, 5, 9]) for _ in range(rng.randint(2, 30))]
+        stream = [host for host, size in enumerate(sizes) for _ in range(size)]
+        rng.shuffle(stream)
+        alerts = [view(minute, f"h{host}-{minute}") for minute, host in enumerate(stream)]
+        alerts = [
+            dataclasses.replace(alert, hosts=(f"h{host}",))
+            for alert, host in zip(alerts, stream, strict=True)
+        ]
+        keys = [(("host", f"h{host}"),) for host in stream]
+        cards, grouped = builder.alert_cards(alerts, keys, rng.choice([1, 2, 3, 5]))
+        if not grouped:
+            continue
+        (rule,) = grouped
+        mine = {}
+        for alert, key in zip(alerts, keys, strict=True):
+            mine.setdefault(key, []).append(alert)
+        lists = [(card.key, card.rows) for card in cards if card.grouped]
+        lists += [(source.key, source.rows) for source in rule.sources if source.card is None]
+        for key, rows in lists:
+            first, last = mine[key][0], mine[key][-1]
+            assert rows[0] is first and rows[-1] is last
+        lined = len(lists)
+        total = sum(len(rows) for _, rows in lists)
+        assert total <= max(builder.ROWS_PER_RULE, 2 * lined)
+        assert lined <= builder.SOURCES_PER_RULE + len(cards)
+
+
+def test_past_5000_listed_sources_each_keeps_its_first_and_its_last_alert(tmp_path):
+    """The real limits: more than 5,000 listed sources share the 10,000 lines of their
+    rule. When a source got one line, web01 listed its first account and only counted the
+    backdoor, its last; each listed source now lists both, a few lines past the budget."""
+    report = report_of(logs(tmp_path, past_the_listed_sources()))
+    (rule,) = report.grouped_rules
+    assert rule.group_count == 5037 and len(rule.sources) > builder.SOURCES_PER_RULE
+    assert rule.unlisted
+    lists = [card.rows for card in report.cards if card.grouped]
+    lists += [source.rows for source in rule.sources if source.card is None]
+    assert len(lists) > builder.ROWS_PER_RULE // 2
+    alerts = {}
+    for alert in report.alerts:
+        alerts.setdefault(alert.hosts, []).append(alert)
+    for rows in lists:
+        own = alerts[rows[0].hosts]
+        assert rows[0] is own[0] and rows[-1] is own[-1]
+    total = sum(len(rows) for rows in lists)
+    assert builder.ROWS_PER_RULE < total <= 2 * len(lists)
+    assert total <= 2 * (builder.SOURCES_PER_RULE + builder.CARDS_PER_RULE)
+    web01 = next(source for source in rule.sources if source.key == (("host", "web01"),))
+    assert web01.card is None and len(web01.rows) == 2 and not web01.rows_omitted
+    assert NEEDLE in web01.rows[-1].evidence[0].summary
+    html, markdown = render_html(report), render_markdown(report)
+    alerts = html.split('id="alert-list"')[1].split('id="rules"')[0]
+    assert alerts.count(NEEDLE) == 1
+    assert markdown.split("## Alerts")[1].split("## Timeline")[0].count(NEEDLE) == 1
 
 
 # --- What the page counts ----------------------------------------------------------------

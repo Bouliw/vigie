@@ -71,10 +71,13 @@ CARDS_PER_RULE = 25
 # ones, and every one with a card, and counts the others.
 SOURCES_PER_RULE = 5000
 EXAMPLES = 3  # alerts whose evidence a grouped card shows: the first ones and the last one
-# Most alerts a grouped rule that matches single events lists, one line each (its time,
-# where it is in the logs, its event), in the cards of its sources and, for the sources
-# without a card, in the list of its sources: every alert in all but a flood, where each
-# source keeps its first and last ones and the others are counted.
+# Alerts a grouped rule that matches single events lists, one line each (its time, where
+# it is in the logs, its event), in the cards of its sources and, for the sources without
+# a card, in the list of its sources: every alert in all but a flood, where each source
+# keeps its first and last ones and the others are counted. Each listed source keeps
+# them whatever the budget, so a rule may list a little more: at most twice its listed
+# sources, which are at most SOURCES_PER_RULE and one per card (10,050 lines for 25
+# cards; see :func:`_line_shares`).
 ROWS_PER_RULE = 10_000
 CardKey = tuple[tuple[str, str], ...]
 # Where the reader of a page finds the alerts its cards leave out, by what wrote it.
@@ -198,8 +201,8 @@ class SourceView:
 
     A source without a card, of a rule that matches single events, lists its alerts in
     ``rows``, one line each, as a grouped card does: all of them, or the first
-    ``rows_head`` and the last ones, with ``rows_omitted`` alerts between them (after
-    them, when only its first alert has a line; all of them, when none has).
+    ``rows_head`` and the last ones, with ``rows_omitted`` alerts between them; its
+    first and its last one at least (see :func:`_line_shares`).
     """
 
     key: CardKey
@@ -509,9 +512,8 @@ def alert_cards(
         in_time = sorted(made, key=lambda card: (card.first_seen, card.number))
         listed = _listed(in_time, with_card, SOURCES_PER_RULE)
         shares = {} if rule.kind == "correlation" else _line_shares(in_time, listed, with_card)
-        # A grouped card lists its first and its last alert at least, whatever the budget.
         kept = [
-            _with_rows(card, groups[card.key], max(2, shares[card.number]))
+            _with_rows(card, groups[card.key], shares[card.number])
             if card.grouped and card.number in shares
             else card
             for card in kept
@@ -579,15 +581,27 @@ def _line_shares(
 ) -> dict[int, int]:
     """How many lines each listed source of a grouped rule that matches single events
     gets, by the number of its first alert: ROWS_PER_RULE lines between them, carded or
-    not (see :func:`_shares`). A source with a card of one alert needs none: its card
-    shows the alert's evidence. Sources left out of the list get none: they are counted."""
+    not (see :func:`_shares`), and its first and its last alert at least, whatever the
+    budget (its one alert, for a source of one). A source with a card of one alert needs
+    none: its card shows the alert's evidence. Sources left out of the list get none:
+    they are counted.
+
+    When a source of two alerts or more gets fewer than two lines from :func:`_shares`,
+    which serves the smallest sources first, every source gets just that: two lines, one
+    for a source of one alert. The lines of a rule are therefore at most
+    ``max(ROWS_PER_RULE, 2 * len(lined))``: with at most SOURCES_PER_RULE sources listed,
+    and one more per card outside them, 10,050 for 25 cards."""
     lined = [
         card
         for card, keep in zip(in_time, listed, strict=True)
         if keep and (card.grouped or card.number not in with_card)
     ]
     sizes = [card.alert_count for card in lined]
-    return dict(zip((card.number for card in lined), _shares(sizes, ROWS_PER_RULE), strict=True))
+    shares = (
+        max(share, min(2, size))
+        for share, size in zip(_shares(sizes, ROWS_PER_RULE), sizes, strict=True)
+    )
+    return dict(zip((card.number for card in lined), shares, strict=True))
 
 
 def _lines(alerts: list[AlertView], share: int) -> tuple[tuple[AlertView, ...], int, int]:
