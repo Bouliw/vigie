@@ -426,6 +426,50 @@ would run with the user's rights.
   `test_installers.py:test_installers_take_dependencies_only_from_the_hashed_lock`.
   The full install runs with `VIGIE_TEST_INSTALLER=1`, and in CI on Windows.
 
+### 11. Flooding the report to hide an alert
+
+The investigated party writes the logs, so it decides how many alerts each
+address, host or user raises. To keep large reports readable, a rule with more
+than 25 alerts gets at most 25 cards in the HTML and Markdown reports
+(`report/builder.py:CARDS_PER_RULE`). Had the cards gone to the busiest sources
+alone, 25 decoy addresses with 30 brute force alerts each would have taken them
+all, and the one burst of the real attacker would have been on no page: neither
+in a card nor in the timeline, which keeps the first and the last events. This
+attacks the integrity of the verdict: the alert is raised, and no reader sees it.
+
+- `report/builder.py:alert_cards`: a rule's alerts are grouped by source
+  (`card_key`: the correlation's group-by values, or the host and user of a
+  single event), and each grouped rule lists every source with its alerts,
+  events, first and last time, before its cards. The list is a card of the page,
+  so the severity, rule and technique filters keep it and the search box finds
+  a source in it (`_report.js.j2:narrowSources` then shows its row only). It
+  stops past 5,000 sources (`SOURCES_PER_RULE`) and says how many it leaves out.
+- `report/builder.py:pick_cards`: the 25 cards go in turn to the source with the
+  most alerts, the one active last, the one active first and the one with the
+  fewest alerts. Decoys cannot be the busiest, the quietest, the earliest and the
+  latest at once.
+- Every page says where the alerts its cards leave out are, and only where they
+  are (`Report.elsewhere`): `report.json` when `vigie analyze` writes it with the
+  page, `--all-alerts` or `--format ...,json` when it does not, the terminal of
+  `vigie watch`, which prints every alert, and for the app, which writes no
+  `report.json` and has no `--all-alerts`, that it cannot show them and how to
+  see them with `vigie analyze`. The summary of `vigie analyze` says the same.
+  `report.json` always lists every alert, and `--all-alerts` (`vigie analyze`,
+  `vigie watch`) gives each one a card.
+- Tests: `report/test_cards.py:test_the_attacker_buried_under_busier_sources_keeps_a_card`,
+  `test_a_source_without_a_card_is_listed_and_found_by_the_search`,
+  `test_cards_go_in_turn_to_the_busiest_latest_earliest_and_quietest_sources`,
+  `test_grouped_pages_send_their_reader_where_every_alert_is`,
+  `test_a_long_list_of_sources_says_how_many_it_leaves_out`;
+  `test_cli.py:test_no_source_drops_out_of_the_default_reports`,
+  `test_reports_name_report_json_only_when_it_is_written`;
+  `test_ui.py:test_the_app_says_what_its_cards_leave_out`;
+  `test_watch.py:test_live_report_lists_every_source_and_says_where_every_alert_is`,
+  `test_watch_all_alerts`;
+  `test_ui_browser.py:test_the_search_of_a_report_finds_a_source_without_a_card`
+  (in Chrome, in the app's sandboxed report). The floods are written by
+  `tests/flood_logs.py`.
+
 ## Accepted risks
 
 - **The session cookie reaches other servers on 127.0.0.1.** Browsers do not
@@ -471,6 +515,11 @@ would run with the user's rights.
   Python) is built from its hashed source archive, and pip fetches the tools
   that build it without pins. The platforms and Python versions people use get
   wheels.
+- **A flood of more than 5,000 sources for one rule** pushes the later ones out
+  of that rule's list in the HTML and Markdown reports (section 11). The list
+  says how many it leaves out and where every alert is; `report.json` and
+  `--all-alerts` list them all. Likewise, the timeline of a large report keeps
+  its first and last events and says how many it leaves out between them.
 - **Limits refuse some large legitimate files**, such as a workbook sheet over
   200,000 rows or a JSON line over 8 MiB. Each refusal or skipped line is named
   in an error or a warning, never silent.
