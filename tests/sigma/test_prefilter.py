@@ -154,7 +154,7 @@ def fresh_prefilter(name):
 def test_without_the_parser_of_re_there_is_no_prefilter(monkeypatch):
     """A Python without re._parser nor sre_parse: no prefilter, and rules still load."""
     for name in ("_parser", "_constants"):
-        monkeypatch.delattr(re, name)
+        monkeypatch.delattr(re, name, raising=False)  # Python 3.10 has neither
     for name in ("re._parser", "re._constants", "sre_parse", "sre_constants"):
         monkeypatch.setitem(sys.modules, name, None)  # any import of it fails
     module = fresh_prefilter("prefilter_without_parser")
@@ -218,7 +218,10 @@ def lying_parser(kind):
 
 @pytest.mark.parametrize("kind", ["other strings", "failure"])
 def test_a_parser_that_changed_at_import_never_drops_a_match(monkeypatch, kind):
-    monkeypatch.setattr(re, "_parser", lying_parser(kind))
+    lying = lying_parser(kind)
+    if hasattr(re, "_parser"):  # Python 3.11+
+        monkeypatch.setattr(re, "_parser", lying)
+    monkeypatch.setitem(sys.modules, "sre_parse", lying)  # Python 3.10
     module = fresh_prefilter(f"prefilter_{kind.replace(' ', '_')}")
     assert module.ENABLED is False and module.required_literals(re.compile(INJECTION)) is None
     monkeypatch.setattr(matcher, "required_literals", module.required_literals)
