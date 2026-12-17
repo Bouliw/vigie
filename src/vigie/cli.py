@@ -589,10 +589,11 @@ def _parser() -> argparse.ArgumentParser:
 
     packs = commands.add_parser(
         "pack",
-        help="check a pack, or list the text of the page for its translations",
-        description="A pack is a team's own settings for Vigie, as data only: theme and "
-        "PowerPoint template of the client report, translations of the page, questionnaires, "
-        "a library of validated mappings to MITRE, presets and files to download.",
+        help="check a pack, or list the texts it can give in a language",
+        description="A pack is a team's own settings for Vigie, as data only: the theme of "
+        "the pages and of the client report, its PowerPoint template, languages and wording, "
+        "questionnaires, a library of validated mappings to MITRE, presets and files to "
+        "download.",
     )
     pack_commands = packs.add_subparsers(
         dest="pack_command", metavar="check|messages", required=True
