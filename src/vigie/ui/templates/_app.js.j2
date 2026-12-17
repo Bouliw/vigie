@@ -117,6 +117,7 @@ var VigieApp = (function () {
   // frame's own questions go this way.
   function showIn(frame, path) {
     if (frame.getAttribute("data-path") === path) { return; }
+    frame.removeAttribute("data-loaded");
     frame.setAttribute("data-path", path);
     frame.setAttribute("src", path + "?theme=" + theme());
   }
@@ -191,8 +192,9 @@ var VigieApp = (function () {
     return new Promise(function (resolve) {
       var tries = 0;
       (function poll() {
-        var ready = false;
-        try { ready = frame.contentDocument && frame.contentDocument.readyState === "complete" && frame.contentWindow.location.href !== "about:blank"; } catch (e) { ready = false; }
+        var ready;
+        // The frames are sandboxed: their document cannot be read, their load event can.
+        ready = frame.hasAttribute("data-loaded");
         if (ready || ++tries > 100) { resolve(); return; }
         setTimeout(poll, 60);
       })();
@@ -580,7 +582,10 @@ var VigieApp = (function () {
     if (update) { showUpdate(update); }
   }
   FRAMES.forEach(function (sel) {
-    $(sel).addEventListener("load", function () { syncFrame($(sel)); });
+    $(sel).addEventListener("load", function () {
+      if ($(sel).getAttribute("data-path")) { $(sel).setAttribute("data-loaded", ""); }
+      syncFrame($(sel));
+    });
   });
   $("#report-frame").addEventListener("load", function () {
     var frame = $("#report-frame");

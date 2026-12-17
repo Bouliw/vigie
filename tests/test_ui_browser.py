@@ -146,8 +146,12 @@ def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch)
     # A copy button writes the clipboard.
     copy = card.locator(".tech-head .copy").first
     copy.click()
-    page.wait_for_timeout(200)
-    copied = page.evaluate("navigator.clipboard.readText()")
+    copied = ""
+    for _ in range(30):  # the write is asynchronous
+        copied = page.evaluate("navigator.clipboard.readText()")
+        if copied:
+            break
+        page.wait_for_timeout(100)
     assert re.fullmatch(r"(T|AML\.T)\d{4}(\.\d{3})?", copied)
     # "Read more" in a technique's popover opens MITRE in a tab of its own, out of the sandbox.
     card.locator("[data-technique]").first.click()

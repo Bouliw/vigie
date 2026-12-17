@@ -191,8 +191,9 @@ def test_the_apps_data_folder_reports_and_log_are_private(tmp_path, shared_umask
     try:
         assert app.reports_dir == data / "reports"
         assert mode(data) == 0o700
-        analysis = server.Analysis(app, {"kind": "sample", "path": server.DEMO_LOGS})
-        analysis.source.update(label="Sample logs", year=server.DEMO_YEAR)
+        demo = server.demo_for("")
+        analysis = server.Analysis(app, {"kind": "sample", "path": demo.logs})
+        analysis.source.update(label="Sample logs", year=demo.year)
         analysis.run()
         folder = app.reports_dir / analysis.id
         assert mode(app.reports_dir) == mode(folder) == 0o700

@@ -80,7 +80,7 @@ def test_first_launch_offers_the_tour_then_never_again(session):
     page.reload()
     page.wait_for_timeout(600)
     assert not page.locator("#welcome").evaluate("d => d.open")
-    settings = json.loads(page.evaluate("fetch('/api/settings').then(r => r.text())"))
+    settings = json.loads(page.evaluate("fetch('/api/settings', {headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}}).then(r => r.text())"))
     assert settings["tour_seen"] is True
 
 
@@ -189,7 +189,7 @@ def test_the_welcome_dialog_switches_language(session):
     page.check('#welcome input[value="fr"]')
     assert page.locator("#welcome-title").inner_text().startswith("Vigie montre")
     assert page.evaluate("document.documentElement.lang") == "fr"
-    settings = json.loads(page.evaluate("fetch('/api/settings').then(r => r.text())"))
+    settings = json.loads(page.evaluate("fetch('/api/settings', {headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}}).then(r => r.text())"))
     assert settings["lang"] == "fr"
 
 

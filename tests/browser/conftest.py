@@ -70,7 +70,8 @@ class Session:
         self.outside: list[str] = []
 
     def open(self, wait_welcome: bool = True):
-        self.page.goto(f"http://127.0.0.1:{self.app.port}/?token={TOKEN}")
+        # As the app opens itself: once, from a one-time code (see ui/server.py).
+        self.page.goto(f"http://127.0.0.1:{self.app.port}/?code={self.app.new_code()}")
         self.page.wait_for_function("() => window.VigieApp && window.VigieTour")
         if wait_welcome:
             self.page.wait_for_timeout(450)  # the welcome dialog opens after a short pause
