@@ -383,7 +383,7 @@ def _megabytes(limit: int) -> int:
 # ends with a dot or a space, which it drops, names another file.
 _RESERVED_CHARACTERS = re.compile(r'[\x00-\x1f<>"|?*]')
 _DEVICE = re.compile(
-    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])\s*(?:\..*)?", re.I
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])[ ]*(?:\..*)?", re.I
 )
 
 

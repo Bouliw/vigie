@@ -722,7 +722,17 @@ BAD_DOWNLOADS = {
         _pdf(CATALOG, _object_stream(b"\x002 0 << /S /Java\x00Script >>", offsets=b"")),
         "an object stream Vigie cannot read",
     ),
-    "torn.pdf": (_pdf(CATALOG, _object_stream(JAVASCRIPT)[:-30] + b"\nendstream"), "ends before"),
+    "torn.pdf": (
+        _pdf(CATALOG, _object_stream(JAVASCRIPT)[:-30] + b"\nendstream"),
+        "shorter than its /Length",
+    ),
+    "unmeasured.pdf": (
+        _pdf(
+            CATALOG,
+            re.sub(rb" /Length \d+", b"", _object_stream(JAVASCRIPT)[:-30]) + b"\nendstream",
+        ),
+        "ends before",
+    ),
 }
 
 
@@ -832,6 +842,279 @@ BAD_DOWNLOADS |= {
     # Vigie does not read past a comment after /JS or /AA.
     "commented.pdf": (_pdf(CATALOG, b"<< /S /Foo /JS %c\n(app.alert(1)) >>"), "/JS"),
 }
+
+
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+BEGIN = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+SEPARATE = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+END = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+
+
+def _instruction(text: str) -> str:
+    return f'<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>'
+
+
+def _ignorable(body: str) -> bytes:
+    """A document whose root lets Word leave out the namespace x (mc:Ignorable)."""
+    xml = (
+        f'<w:document xmlns:w="{WORD}" xmlns:mc="{MC}" xmlns:x="urn:x" mc:Ignorable="x">'
+        f"<w:body><w:p>{body}</w:p></w:body></w:document>"
+    )
+    return _document({}, {"word/document.xml": xml})
+
+
+def _alternate(choice: str, fallback: str) -> str:
+    return (
+        f'<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="x">{choice}</mc:Choice>'
+        f"<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+
+
+DDEAUTO = r'DDEAUTO c:\\windows\\system32\\cmd.exe "/k calc"'
+TEXT_BOX = (
+    f"<w:txbxContent><w:p>{BEGIN}{_instruction(' PAGE ')}{SEPARATE}{END}</w:p></w:txbxContent>"
+)
+HIDDEN_FIELDS = {
+    # Markup Word leaves out (mc:Ignorable) or a branch it does not take ends the field
+    # before Vigie reads its type.
+    "ignorable mark": (
+        _ignorable(
+            BEGIN
+            + '<w:r><x:fldChar x:fldCharType="separate"/></w:r>'
+            + _instruction(DDEAUTO)
+            + SEPARATE
+            + END
+        ),
+        "outside Word's namespace",
+    ),
+    "two types": (
+        _ignorable(
+            '<w:r><w:fldChar x:fldCharType="end" w:fldCharType="begin"/></w:r>'
+            + _instruction(DDEAUTO)
+            + SEPARATE
+            + END
+        ),
+        "holds the field DDEAUTO",
+    ),
+    "two instructions": (
+        _ignorable(f'<w:fldSimple x:instr="PAGE" w:instr="{DDEAUTO.replace(chr(34), "&quot;")}"/>'),
+        "holds the field DDEAUTO",
+    ),
+    "two values": (
+        _document(
+            {},
+            {
+                "word/settings.xml": f'<w:settings xmlns:w="{WORD}" xmlns:x="urn:x">'
+                '<w:updateFields x:val="false" w:val="true"/></w:settings>'
+            },
+        ),
+        "updateFields",
+    ),
+    "a branch ends it": (
+        _ignorable(
+            BEGIN
+            + _instruction(" PAGE ")
+            + _alternate(SEPARATE, "")
+            + _instruction(DDEAUTO)
+            + SEPARATE
+            + END
+        ),
+        "ends a field in content Word may leave out",
+    ),
+    "a branch begins it": (
+        _ignorable(_alternate(BEGIN, "") + _instruction(DDEAUTO) + SEPARATE + END),
+        "begins in content Word may leave out",
+    ),
+    # Word puts the result of a field inside an instruction before reading it.
+    "type written by a field": (
+        _word(
+            BEGIN
+            + _instruction(" DD")
+            + BEGIN
+            + _instruction(" QUOTE 69 ")
+            + SEPARATE
+            + END
+            + _instruction(r"AUTO c:\\x ")
+            + SEPARATE
+            + END
+        ),
+        "whose type another field writes",
+    ),
+    "target written by a field": (
+        _word(
+            BEGIN
+            + _instruction(" HYPERLINK ")
+            + BEGIN
+            + _instruction(r' QUOTE "\\\\evil\\share\\x" ')
+            + SEPARATE
+            + END
+            + SEPARATE
+            + END
+        ),
+        "whose target another field writes",
+    ),
+    "a place, then a field": (
+        _word(
+            BEGIN
+            + _instruction(r' HYPERLINK \l "bm" ')
+            + BEGIN
+            + _instruction(" QUOTE 1 ")
+            + SEPARATE
+            + END
+            + SEPARATE
+            + END
+        ),
+        "whose target another field writes",
+    ),
+    # The type ends at any character that is not a letter, and may be quoted.
+    "glued quote": (_word(_simple(r"INCLUDEPICTURE&quot;\\evil\s\x.png&quot;")), "INCLUDEPICTURE"),
+    "glued backslash": (_word(_simple(r"DDEAUTO\c:\x")), "DDEAUTO"),
+    "quoted type": (_word(_simple("&quot;DDEAUTO&quot; c:")), "DDEAUTO"),
+    "RD": (_word(_simple(r" RD &quot;\\\\evil\\share\\toc.docx&quot; ")), "holds the field RD"),
+    "unquoted share": (_word(_field(r" HYPERLINK \\evil\share\x ")), "a hyperlink field to"),
+    # The main part where [Content_Types].xml and the relationships put it, named .bin.
+    "named otherwise": (
+        _zip_of(
+            {
+                "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/'
+                'package/2006/content-types"><Override PartName="/word/main.bin" ContentType='
+                '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.'
+                'main+xml"/></Types>',
+                "_rels/.rels": _rels((REL + "officeDocument", "word/main.bin", "")),
+                "word/main.bin": f'<w:document xmlns:w="{WORD}"><w:body><w:p>'
+                + _field(DDEAUTO)
+                + "</w:p></w:body></w:document>",
+            }
+        ),
+        "holds the field DDEAUTO",
+    ),
+    # An encoding where the names of elements do not show in the bytes.
+    "UTF-7": (
+        _document(
+            {},
+            {
+                "word/document.xml": '<?xml version="1.0" encoding="UTF-7"?>'
+                f'<w:document xmlns:w="{WORD}"/>'
+            },
+        ),
+        "not in UTF-8 or UTF-16",
+    ),
+    "unknown mark": (
+        _word('<w:r><w:fldChar w:fldCharType="beginning"/></w:r>' + _instruction(DDEAUTO)),
+        "a field mark of no known type",
+    ),
+}
+KEPT_FIELDS = {
+    # A page number in a text box, in both branches of an mc:AlternateContent.
+    "text box": _ignorable(_alternate(TEXT_BOX, TEXT_BOX)),
+    "conditional": _word(
+        BEGIN
+        + _instruction(" IF ")
+        + BEGIN
+        + _instruction(" MERGEFIELD a ")
+        + SEPARATE
+        + END
+        + _instruction(' = 1 "x" "y" ')
+        + SEPARATE
+        + END
+    ),
+    "marks in capitals": _word(
+        '<w:r><w:fldChar w:fldCharType=" BEGIN"/></w:r>' + _instruction(" PAGE ") + END
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HIDDEN_FIELDS))
+def test_a_field_hidden_from_a_reading_of_its_text_is_refused(case):
+    data, message = HIDDEN_FIELDS[case]
+    with pytest.raises(downloads.DownloadError, match=re.escape(message)):
+        downloads.check_fields(data, "x.docx")
+
+
+@pytest.mark.parametrize("case", sorted(KEPT_FIELDS))
+def test_fields_in_alternate_content_and_nested_fields_are_kept(case):
+    downloads.check_fields(KEPT_FIELDS[case], "x.docx")
+
+
+def test_reading_the_fields_of_a_document_takes_time_in_proportion_to_its_size():
+    """Fields nested in an instruction written in many pieces are read in one pass."""
+    import time
+
+    body = (
+        BEGIN
+        + _instruction(" IF ")
+        + "<w:r><w:instrText>"
+        + "&#88;" * 12_000
+        + "</w:instrText></w:r>"
+        + (BEGIN + _instruction(" PAGE ") + SEPARATE + END) * 30_000
+        + SEPARATE
+        + END
+    )
+    xml = f'<w:document xmlns:w="{WORD}"><w:body><w:p>{body}</w:p></w:body></w:document>'
+    stored = _zip_of(
+        {"[Content_Types].xml": "<Types/>", "word/document.xml": xml}, zipfile.ZIP_STORED
+    )
+    started = time.perf_counter()
+    downloads.check_fields(stored, "x.docx")
+    assert time.perf_counter() - started < 5
+
+
+def _escaped(data: bytes) -> bytes:
+    """``data`` written in a PDF literal string."""
+    return re.sub(rb"([()\\])", rb"\\\1", data)
+
+
+HIDDEN_PDF = {
+    # A string holds the word stream and data: the object stream is the one after >>.
+    "decoy": _pdf(
+        CATALOG,
+        b"<< /Type /ObjStm /D (stream\n" + _escaped(zlib.compress(b"1 0 ")) + b") /N 1 /First 4"
+        b" /Filter /FlateDecode >>stream\n"
+        + zlib.compress(b"1 0 << /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>")
+        + b"\nendstream",
+    ),
+    # No /Type /ObjStm: /N and /First make it an object stream all the same.
+    "untyped": _pdf(
+        CATALOG,
+        _object_stream(b"<< /S /Launch /F (calc.exe) >>").replace(b"/Type /ObjStm ", b""),
+    ),
+    "nul": _pdf(b"<< /Type /Catalog /Names << /JavaScript#00 2 0 R >> >>"),
+    "signed": _pdf(b"<< /Type /Catalog /AA +5 0 R >>"),
+    "remote": _pdf(CATALOG, b"<< /S /GoToR /F (\\\\\\\\evil\\\\share\\\\x.pdf) >>"),
+    "file link": _pdf(CATALOG, b"<< /S /URI /URI (file://evil/share/x) >>"),
+    "hex link": _pdf(CATALOG, b"<< /S /URI /URI <66696C653A2F2F6576696C2F78> >>"),
+    "linked link": _pdf(CATALOG, b"<< /S /URI /URI 4 0 R >>"),
+    "swallowing string": _pdf(CATALOG, b"<< /T (a\nendobj\n3 0 obj) >>"),
+    "swallowing comment": _pdf(CATALOG, b"%endstream endobj\n<< /T (x) >>"),
+}
+HIDDEN_PDF_MESSAGES = {
+    "decoy": "/OpenAction",
+    "untyped": "/Launch",
+    "nul": "/JavaScript",
+    "signed": "/AA",
+    "remote": "/GoToR",
+    "file link": "links to 'file://evil/share/x'",
+    "hex link": "links to 'file://evil/x'",
+    "linked link": "a value Vigie cannot read",
+    "swallowing string": "a string holds endobj or endstream",
+    "swallowing comment": "a comment holds endobj or endstream",
+}
+
+
+@pytest.mark.parametrize("case", sorted(HIDDEN_PDF))
+def test_a_pdf_that_hides_what_it_does_is_refused(case):
+    with pytest.raises(downloads.DownloadError, match=re.escape(HIDDEN_PDF_MESSAGES[case])):
+        downloads.check_pdf(HIDDEN_PDF[case], "x.pdf")
+
+
+def test_a_pdf_that_links_to_web_pages_is_kept():
+    data = _pdf(
+        b"<< /Type /Catalog /URI << /Base (https://example.com/) >> >>",
+        b"<< /S /URI /URI (https://example.com/a\\(b\\)) >>",
+        b"<< /S /URI /URI <6D61696C746F3A6140622E6578616D706C65> >>",  # mailto:a@b.example
+        b"<< /Title (Mainstream and upstream) >>",
+    )
+    downloads.check_pdf(data, "x.pdf")
 
 
 def _pack_with(pack_dir: Path, files: dict[str, bytes], listed: list[str]) -> None:

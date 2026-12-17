@@ -89,22 +89,41 @@ Unknown entries are reported as warnings and ignored, so a newer pack still
 loads in an older Vigie of the same format.
 
 The page offers the `downloads` as the team's own files, so each one is checked
-when the pack is loaded, and `vigie pack check` reports what it finds:
+when the pack is loaded, and `vigie pack check` reports what it finds. A file
+listed several times is checked once, and the checks of a pack share their
+budgets: the object streams of all its PDFs expand to 64 MB at most, and the XML
+of all its documents is read up to 32 MB.
 
-- its name is letters, digits, spaces, `.`, `-` and `_`, so that it shows as it
+- Its name is letters, digits, spaces, `.`, `-` and `_`, so that it shows as it
   is (with a character that reverses the text, `x<U+202E>gnp.md` shows as
-  `xdm.png`);
-- a workbook, a document or a presentation holds no link to a file or address
-  outside it, but hyperlinks to web pages (`http`, `https`, `mailto`); no
-  embedded object (a chart's data included: make it a picture), ActiveX
-  control, attached template, macro, link to another workbook, DDE link or data
-  connection; no macro-enabled type; no two parts whose names differ only by
-  case;
-- a PDF names no `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`,
-  `/EmbeddedFiles`, `/OpenAction`, `/AA`, `/GoToE`, `/RichMedia`, `/XFA`,
-  `/SubmitForm` or `/ImportData`, in its objects or in its object streams, which
-  must inflate whole;
-- a CSV holds no cell a spreadsheet would run as a formula: one that starts with
+  `xdm.png`).
+- A workbook, a document or a presentation holds no link to a file or address
+  outside it, but hyperlinks to web pages and e-mail addresses (`http`,
+  `https`, `mailto`); no embedded object (a chart's data included: make it a
+  picture), ActiveX control, attached template, imported document (`altChunk`),
+  macro, link to another workbook, DDE link or data connection; no macro-enabled
+  type; no two parts whose names differ only by case.
+- A document also holds no field that brings in a file, a picture or data from
+  elsewhere, or that runs something: `DDE`, `DDEAUTO`, `INCLUDEPICTURE`,
+  `INCLUDETEXT`, `INCLUDE`, `IMPORT`, `LINK`, `DATABASE`, `RD`, `MACROBUTTON`;
+  no field whose type, or whose `HYPERLINK` target, another field writes; no
+  `HYPERLINK` field to anything but a web page or an e-mail address; and no
+  `updateFields` in its settings, which has Word update every field when it
+  opens. Page numbers, tables of contents, references and formulas are kept. To
+  keep what a refused field shows, unlink it in Word (select it, Ctrl+Shift+F9).
+  Fields are read in every XML part, in Word's namespaces only, and may not begin
+  or end across content Word may leave out (`mc:AlternateContent`, ignorable
+  markup). Its parts are UTF-8 or UTF-16.
+- A PDF names no `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`,
+  `/EmbeddedFiles`, `/OpenAction`, `/AA`, `/GoToE`, `/GoToR`, `/RichMedia`,
+  `/XFA`, `/SubmitForm` or `/ImportData`, written with `#xx` escapes or not
+  (`/JS` and `/AA` where a value follows them), in its objects or in its object
+  streams; its links (`/URI`) go to web pages or e-mail addresses. Its object
+  streams are found by their dictionary (`/Type /ObjStm`, or `/N` and `/First`)
+  and must inflate whole with Flate. A string or a comment that holds `endobj`
+  or `endstream`, and a stream shorter than its `/Length` or inside a
+  dictionary, are refused: Vigie would not read the file as a reader does.
+- A CSV holds no cell a spreadsheet would run as a formula: one that starts with
   `=`, `+`, `-` or `@` and is not a number, whether the spreadsheet splits lines
   on commas, semicolons or tabs. Start such a cell with an apostrophe to keep it
   as text.

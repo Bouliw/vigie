@@ -223,7 +223,7 @@ def private_dir(path: Path, *, tighten: bool = False) -> Path:
     raise UnsafeFolder(f"the folders on the way to {path} kept changing while Vigie made them")
 
 
-def check_folder(folder: Path, *, others_may_write: bool = False, shared: bool = False) -> None:
+def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
     """Refuse, with :class:`UnsafeFolder`, a folder someone else could change or replace.
 
     Every folder on the way to ``folder`` that exists is looked at, from ``/`` down, as
@@ -237,15 +237,11 @@ def check_folder(folder: Path, *, others_may_write: bool = False, shared: bool =
     same way; a link of anyone else is refused (made in a shared folder, it would send
     Vigie's files elsewhere). Linux distributions give each user a group of their own,
     with a umask of 002: a folder writable by that group only is the user's alone
-    (:func:`_own_group`). With ``shared``, ``folder`` itself may belong to another user and
-    others may write to it, as the document root of a web server does (``www-data``,
-    2775): for files that hold nothing private, each written as a new file renamed into
-    place, so that a link planted there is replaced and never followed; the folders on the
-    way to it are checked all the same. Nothing is checked on Windows, where a folder
-    inherits the rights of the one it is in.
+    (:func:`_own_group`). Nothing is checked on Windows, where a folder inherits the
+    rights of the one it is in.
     """
     if os.name != "nt":
-        _walk(folder, others_may_write=others_may_write, shared=shared)
+        _walk(folder, others_may_write=others_may_write)
 
 
 def public_dir(path: Path) -> Path:
@@ -253,8 +249,11 @@ def public_dir(path: Path) -> Path:
 
     The folders Vigie makes get mode 0755, whatever the umask, so that a web server that
     reads as a user of its own can open them; each is made in a folder checked as by
-    :func:`check_folder` (never in one others can write to), and ``path`` itself, when it
-    exists, may be shared (``shared``). On Windows, folders inherit their rights.
+    :func:`check_folder` (never in one others can write to). ``path`` itself, when it
+    exists, may belong to another user and others may write to it, as the document root of
+    a web server does (``www-data``, 2775): for files that hold nothing private, each
+    written as a new file renamed into place, so that a link planted there is replaced and
+    never followed. On Windows, folders inherit their rights.
     """
     if os.name == "nt":
         path.mkdir(parents=True, exist_ok=True)

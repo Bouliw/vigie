@@ -484,7 +484,8 @@ def test_the_model_the_workflow_pins_has_a_baseline_of_that_build_and_these_case
     baseline = json.loads((EVALS / "baseline.json").read_text(encoding="utf-8"))
     entry = baseline["models"][model.group(1)]
     assert entry["model_digest"] == digest.group(1)
-    cases = hashlib.sha256((EVALS / "cases.yaml").read_bytes()).hexdigest()
+    # As the workflow reads it on Linux, whatever line ends a checkout on Windows gives.
+    cases = hashlib.sha256((EVALS / "cases.yaml").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     assert entry["cases_sha256"] == cases
     run = {"model": model.group(1), "model_digest": digest.group(1), "cases_sha256": cases}
     allowed = int(drop.group(1))
