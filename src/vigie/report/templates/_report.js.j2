@@ -290,8 +290,9 @@
   // alerts of a grouped card or of the sources without a card), the lines the search words
   // are in, when some are (a search for the rule's title keeps every line). A line is
   // searched with what its card's alerts share (data-key: the source), which it does not
-  // repeat, and a source is found when one of its lines is. The line that says how many
-  // are left out (tr.gap) is never a match, and stays.
+  // repeat, and a source is found when one of its lines is. A line that says how many are
+  // left out (tr.gap) is never a match: it stays, unless it counts the alerts of a source
+  // (data-source) none of whose lines the search shows.
   var lineCards = cards.filter(function (card) { return !!$("table.sources, table.alert-rows", card); });
   var lineText = new Map();
   var narrowed = [];  // the tables whose lines a search hid
@@ -307,14 +308,24 @@
   // Hides the lines of ``table`` the search words are not in, when some are; ``found``
   // holds the ids of rows found by their lines. Gives the rows found.
   function narrowTable(table, terms, found, done) {
-    var rows = $$("tbody tr", table).filter(function (row) { return !row.classList.contains("gap"); });
+    var all = $$("tbody tr", table);
+    var gaps = all.filter(function (row) { return row.classList.contains("gap"); });
+    var rows = all.filter(function (row) { return !row.classList.contains("gap"); });
     var hits = rows.map(function (row) {
       var text = lineOf(row, table);
       return terms.every(function (term) { return text.indexOf(term) >= 0; }) ||
         !!(found && found[row.getAttribute("data-id")]);
     });
     var any = hits.indexOf(true) >= 0;
-    rows.forEach(function (row, i) { row.hidden = any && !hits[i]; });
+    var shown = {};  // the sources some line of which the search shows
+    rows.forEach(function (row, i) {
+      row.hidden = any && !hits[i];
+      if (hits[i]) { shown[row.getAttribute("data-source")] = true; }
+    });
+    gaps.forEach(function (gap) {
+      var source = gap.getAttribute("data-source");
+      gap.hidden = any && source !== null && !shown[source];
+    });
     done.add(table);
     if (any) { narrowed.push(table); }
     return rows.filter(function (row, i) { return hits[i]; });

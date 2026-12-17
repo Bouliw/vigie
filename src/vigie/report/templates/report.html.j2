@@ -68,11 +68,12 @@
           <tbody>
           {% for item in s.lines %}
           {% set source = item.source %}
+          {# The line that counts the alerts of a source left out names the source, and a search hides it with the lines of its source. #}
           {% for x in source.rows %}
-          {% if source.rows_omitted and loop.index0 == source.rows_head %}<tr class="gap"><td colspan="4">{{ t("report.sources.rows_gap", n=source.rows_omitted, first=source.rows[loop.index0 - 1].first_seen | ts, last=x.first_seen | ts) }}</td></tr>{% endif %}
+          {% if source.rows_omitted and loop.index0 == source.rows_head %}<tr class="gap" data-source="{{ item.id }}"><td>{{ key_text(source.key) }}</td><td colspan="3">{{ t("report.sources.rows_gap", n=source.rows_omitted, first=source.rows[loop.index0 - 1].first_seen | ts, last=x.first_seen | ts) }}</td></tr>{% endif %}
           <tr data-id="{{ item.line_ids[loop.index0] }}" data-source="{{ item.id }}"><td>{{ key_text(source.key) }}</td><td class="time">{{ x.first_seen | ts }}</td>{% if x.evidence %}<td class="nowrap">{{ x.evidence[0].origin }}</td><td class="event">{{ x.evidence[0].summary }}</td>{% else %}<td>-</td><td>-</td>{% endif %}</tr>
           {% endfor %}
-          {% if source.rows_omitted and source.rows_head == source.rows | length %}<tr class="gap"><td colspan="4">{{ t("report.sources.rows_gap", n=source.rows_omitted, first=(source.rows[-1].first_seen if source.rows else source.first_seen) | ts, last=source.last_seen | ts) }}</td></tr>{% endif %}
+          {% if source.rows_omitted and source.rows_head == source.rows | length %}<tr class="gap" data-source="{{ item.id }}"><td>{{ key_text(source.key) }}</td><td colspan="3">{{ t("report.sources.rows_gap", n=source.rows_omitted, first=(source.rows[-1].first_seen if source.rows else source.first_seen) | ts, last=source.last_seen | ts) }}</td></tr>{% endif %}
           {% endfor %}
           </tbody></table></div>
           {% if g.lines_omitted %}<p class="note">{% if elsewhere == "json" %}{{ t("report.card.rows_left_json_html", n=g.lines_omitted) }}{% else %}{{ t("report.card.rows_left_elsewhere", n=g.lines_omitted) }}{% endif %}</p>{% endif %}

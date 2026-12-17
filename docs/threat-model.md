@@ -462,9 +462,10 @@ every alert on the page:
   second table after it, source by source. Each line gives the alert's time,
   where it is in the logs and its event. The search box looks into these lines,
   with the source of the card they are in, and shows the ones it finds; a
-  source whose line it finds is found in the list too. A correlation's card
-  shows the evidence of its first alerts and its last one; its sources are in
-  the list, without lines.
+  source whose line it finds is found in the list too, and the line that counts
+  the alerts of a source left out between its lines stays only when a line of
+  that source shows. A correlation's card shows the evidence of its first alerts
+  and its last one; its sources are in the list, without lines.
 
 Both lists are bounded, so that a flood cannot make a page of gigabytes. Past
 5,000 sources for a rule (`SOURCES_PER_RULE`), the list keeps the first 2,500 and

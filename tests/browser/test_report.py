@@ -399,3 +399,59 @@ def test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new(brow
     assert page.locator(".is-new").count() == 0
     assert errors == []
     context.close()
+
+
+def test_a_search_hides_the_gap_lines_of_the_sources_it_does_not_show(
+    browser, tmp_path, monkeypatch
+):
+    """Ten hosts without a card have three accounts each, and the page lists two of them
+    each: the line that counts the one left out names its host. A search shows the gap
+    lines of the sources it shows a line of, and only those (it showed every one)."""
+    monkeypatch.setattr(builder, "ROWS_PER_RULE", 1)
+    monkeypatch.setattr(render, "ROWS_PER_RULE", 1)
+    hosts = (
+        [f"h{index:02d}" for index in range(5)]
+        + ["web01"]
+        + [f"h{index:02d}" for index in range(5, 11)]
+    )
+    log, minute = "", 0
+    for host in hosts:
+        for name in ("backdoor", "svc", "svc") if host == "web01" else ("svc", "svc", "svc"):
+            when = START + timedelta(minutes=minute)
+            log += useradd(when, host, f"{name}{minute}", 2000 + minute)
+            minute += 1
+    page_file = tmp_path / "report.html"
+    page_file.write_text(render_html(page_of(tmp_path, "logs", log, cards_per_rule=2)), "utf-8")
+    context, page, errors = opened(browser, page_file)
+    listing = page.locator(".sources-card")
+    listing.locator(".why").click()
+    page.wait_for_function("() => document.querySelector('.sources-card.is-open')")
+    lines = listing.locator("table.alert-rows tbody tr:not(.gap):not([hidden])")
+    gaps = listing.locator("table.alert-rows tr.gap:not([hidden])")
+    assert lines.count() == 2 * 10 and gaps.count() == 10
+    assert gaps.first.text_content().startswith("host = h011 alert of this source, from")
+    found = "Showing 0 of 2 cards, and 1 source found in the lists of sources"
+
+    def narrowed(words, count, shown):
+        page.fill("#q", words)
+        page.wait_for_function(
+            """([count, shown]) => document.querySelector('#count').textContent === count &&
+              [...document.querySelectorAll('.sources-card table.alert-rows tbody tr:not(.gap)')]
+                .filter(row => !row.hidden).length === shown""",
+            arg=[count, shown],
+        )
+
+    narrowed("backdoor", found, 1)
+    assert "name=backdoor" in lines.first.text_content()
+    assert gaps.count() == 1 and gaps.first.text_content().startswith("host = web01")
+    narrowed("web01", found, 2)
+    assert gaps.count() == 1 and gaps.first.text_content().startswith("host = web01")
+    # A word in no line keeps every line, and every gap line.
+    narrowed("listed", "Showing 2 of 2 cards", 20)
+    assert gaps.count() == 10
+    narrowed("h03", found, 2)
+    assert gaps.count() == 1 and gaps.first.text_content().startswith("host = h03")
+    narrowed("", "Showing 2 of 2 cards", 20)
+    assert gaps.count() == 10
+    assert errors == []
+    context.close()

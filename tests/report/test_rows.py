@@ -344,6 +344,12 @@ def test_past_the_lines_of_a_page_a_source_without_a_card_counts_what_it_leaves_
     gap = "1 alert of this source, from 2024-03-10 01:05:20Z to 2024-03-10 01:05:35Z, is not"
     assert f"{gap} listed." in visible_text(html)
     assert f"| … | | | {gap} listed |" in markdown
+    # The line that counts them names the source, as the lines around it do.
+    assert re.search(
+        r'<tr class="gap" data-source="[0-9a-f]{20}"><td><code>host = web01</code></td>'
+        r'<td colspan="3"><span data-i18n="report.sources.rows_gap"[^>]*>1 alert of this source',
+        html,
+    )
     assert "otherwise; the alert left out between them is not listed." in visible_text(html)
     assert "The alert left out is not on this page: the note above the cards" in html
     assert "The alert left out is not in this file: the note at the top" in markdown
