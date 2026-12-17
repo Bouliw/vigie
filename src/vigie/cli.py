@@ -1685,27 +1685,29 @@ def _pack_check(args: argparse.Namespace) -> int:
     from vigie.packs import load_pack
     from vigie.packs.messages import missing
 
+    # What the pack holds is the pack author's text, its errors quote it: printable() only.
     try:
         pack = load_pack(args.path)
     except (PackError, OSError) as exc:
-        print(f"vigie: {exc}", file=sys.stderr)
+        print(f"vigie: {printable(exc)}", file=sys.stderr)
         return 1
-    print(f"{pack.name} ({pack.id}{' ' + pack.version if pack.version else ''})")
+    version = f" {pack.version}" if pack.version else ""
+    print(printable(f"{pack.name} ({pack.id}{version})"))
     if pack.description:
-        print(f"  {pack.description}")
+        print(f"  {printable(pack.description)}")
     locales = ", ".join(sorted(pack.locales)) or "none"
-    print(f"  locales: {locales} (default: {pack.default_locale or 'en'})")
+    print(printable(f"  locales: {locales} (default: {pack.default_locale or 'en'})"))
     page = pack.theme["page"]
     styled = [part for part in ("light", "dark", "font", "logo") if page[part]]
     template = "yes" if pack.theme["pptx"]["template"] else "no"
     print(
-        f"  theme: {pack.theme['name']}; pages: {', '.join(styled) or 'Vigie colors'}; "
+        f"  theme: {printable(pack.theme['name'])}; pages: {', '.join(styled) or 'Vigie colors'}; "
         f"PowerPoint template: {template}"
     )
-    print(f"  questionnaires: {', '.join(q.id for q in pack.questionnaires) or 'none'}")
+    print(printable(f"  questionnaires: {', '.join(q.id for q in pack.questionnaires) or 'none'}"))
     print(f"  mapping library: {len(pack.library)} link(s)")
-    print(f"  presets: {', '.join(p.id for p in pack.presets) or 'none'}")
-    print(f"  downloads: {', '.join(d.name for d in pack.downloads) or 'none'}")
+    print(printable(f"  presets: {', '.join(p.id for p in pack.presets) or 'none'}"))
+    print(printable(f"  downloads: {', '.join(d.name for d in pack.downloads) or 'none'}"))
     problems = list(pack.warnings)
     knowledge = default_knowledge()
     for preset in pack.presets:
@@ -1725,7 +1727,7 @@ def _pack_check(args: argparse.Namespace) -> int:
         print(f"  warning: {printable(problem)}")
     for lang, left in gaps.items():
         if left:
-            print(f"  {lang}: {len(left)} text(s) left untranslated, e.g. {left[0]}")
+            print(printable(f"  {lang}: {len(left)} text(s) left untranslated, e.g. {left[0]}"))
     if args.strict and (problems or any(gaps.values())):
         return 1
     return 0
@@ -2035,7 +2037,8 @@ def _pack(path: str | None) -> Pack | None:
     except (PackError, OSError) as exc:
         raise UsageError(f"pack: {exc}", "vigie pack check PATH explains what is wrong") from exc
     for warning in pack.warnings if pack else []:
-        print(f"warning: pack: {warning}", file=sys.stderr)
+        # They name the pack's files and quote its texts: printable() only.
+        print(f"warning: pack: {printable(warning)}", file=sys.stderr)
     return pack
 
 

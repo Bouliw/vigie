@@ -752,6 +752,48 @@ def test_a_download_name_shows_as_it_is(pack_dir, name):
         load_pack(pack_dir)
 
 
+def test_the_texts_of_a_pack_reach_the_terminal_as_text(pack_dir, tmp_path, capsys, monkeypatch):
+    """A pack's name, description, theme name, file names and the errors and warnings that
+    quote them are printed with printable(): an escape sequence or a character that
+    reorders the text shows as what it is, and does nothing."""
+    data = manifest(pack_dir)
+    data.update(name="Acme\x1b]0;pwned\x07", description="Text\u202eslaer")
+    theme = json.loads((pack_dir / "theme" / "theme.json").read_text(encoding="utf-8"))
+    theme["name"] = "t\x1b]0;pwned\x07"
+    (pack_dir / "theme" / "theme.json").write_text(json.dumps(theme), encoding="utf-8")
+    # A locale whose file name reorders the text, with a text left out: a warning names it.
+    (pack_dir / "locales" / "x\u202ey.json").write_text(
+        json.dumps({"assess.pack.preset_applied": "[applied]"}), encoding="utf-8"
+    )
+    data["locales"] = {"fr": "locales/fr.json", "xx": "locales/x\u202ey.json"}
+    write_manifest(pack_dir, data)
+
+    def shown(text: str) -> None:
+        assert not re.search("[\x00-\x08\x0b-\x1f\x7f\u202e]", text), repr(text)
+        assert "<U+202E>" in text
+
+    assert run("pack", "check", str(pack_dir)) == 0
+    out = capsys.readouterr().out
+    shown(out)
+    assert "\\x1b]0;pwned\\x07" in out
+    output = tmp_path / "out"
+    code = run(
+        "assess", "--pack", str(pack_dir), "-o", str(output), "--no-open", "--format", "json"
+    )
+    assert code == 0
+    shown(capsys.readouterr().err)
+    # A pack that cannot be used: its error quotes the name of a file.
+    data["theme"] = "theme/\u202emissing.json"
+    write_manifest(pack_dir, data)
+    assert run("pack", "check", str(pack_dir)) == 1
+    shown(capsys.readouterr().err)
+    monkeypatch.delenv("VIGIE_PACK", raising=False)
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    shutil.copytree(pack_dir, tmp_path / "data" / "pack")
+    assert find_pack() is None
+    shown(capsys.readouterr().err)
+
+
 def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
     """A pack's texts, by the keys of Vigie's catalogs: a text keeps the placeholders of its
     English, a count its two forms, markup only where the English has it, without

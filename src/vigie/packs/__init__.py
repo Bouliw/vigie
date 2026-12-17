@@ -934,7 +934,11 @@ def find_pack(explicit: str | Path | None = None) -> Pack | None:
         try:
             return load_pack(installed)
         except (PackError, OSError) as exc:
-            print(f"warning: the pack in {installed} is not applied: {exc}", file=sys.stderr)
+            # The error quotes the pack: shown as text, never as escape sequences.
+            warning = safeio.visible(
+                f"the pack in {installed} is not applied: {exc}", one_line=True
+            )
+            print(f"warning: {warning}", file=sys.stderr)
             return None
     bundled = bundled_pack_path()
     return load_pack(bundled) if bundled is not None else None
