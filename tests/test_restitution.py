@@ -561,6 +561,47 @@ def test_a_template_loses_its_links_objects_and_macros(tmp_path, demo):
     assert "macroEnabled" not in types and "presentationml.presentation.main+xml" in types
 
 
+def _case_variant_template(deck: bytes) -> bytes:
+    """One of our decks with a second relationships part of the master, its name differing
+    only by case and placed first, that links to a share; and a comment in the master's own."""
+    hostile = (
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.'
+        'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="'
+        f'{REL}image" Target="file://attacker.example/share/x.png" TargetMode="External"/>'
+        "</Relationships>"
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(deck)) as src, zipfile.ZipFile(out, "w") as dst:
+        dst.writestr("ppt/SlideMasters/_rels/SLIDEMASTER1.xml.rels", hostile)
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "ppt/slideMasters/_rels/slideMaster1.xml.rels":
+                data = data.replace(b"<Relationship ", b"<!--vigie-marker--><Relationship ", 1)
+            dst.writestr(item.filename, data, zipfile.ZIP_DEFLATED)
+    return out.getvalue()
+
+
+def test_a_template_part_is_read_once_whatever_the_case_of_its_name(tmp_path, demo):
+    """Office reads part names without case: the deck holds one part of each name, the one the
+    page read, and every relationships part is written again from what the page read of it."""
+    from vigie.packs.theme import ThemeError, check_template
+
+    html = demo[0]
+    plain = _build(tmp_path, html, {}, name="seed")
+    template = _case_variant_template(plain.pptx)
+    with pytest.raises(ThemeError, match="differ only by case"):
+        check_template(template)  # a pack with it does not load
+    report = _build(tmp_path, html, {}, theme=_template_theme(template, layout="Title Only"))
+    assert report.model["template"] is True
+    deck = _pptx(report.pptx)
+    lower = [name.lower() for name in deck["names"]]
+    assert len(lower) == len(set(lower))
+    for name, data in deck["parts"].items():
+        if name.endswith(".rels"):
+            assert b"External" not in data and b"attacker.example" not in data, name
+            assert b"vigie-marker" not in data, name
+
+
 def _python_pptx_templates(folder: Path):
     pptx = pytest.importorskip("pptx")
     from pptx.util import Emu, Pt

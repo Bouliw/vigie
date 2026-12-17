@@ -35,16 +35,16 @@ points on a 960 x 540 pt slide (16:9). What the page receives has the files inli
 
 The template's master, layouts and theme go into every client report, so what they
 keep is checked too (``check_template``): no link to a file or address outside the
-deck, no embedded object, ActiveX control or macro. Text and background pairs that
-read below 4.5:1 (WCAG 2.1 AA), on the pages and on the report's status colors, are
-reported (``contrast_warnings``).
+deck, no embedded object, ActiveX control or macro, no two parts whose names differ
+only by case (Office reads them as one, and would take the one no check read). Text
+and background pairs that read below 4.5:1 (WCAG 2.1 AA), on the pages and on the
+report's status colors, are reported (``contrast_warnings``).
 """
 
 from __future__ import annotations
 
 import base64
 import copy
-import io
 import re
 import struct
 import zipfile
@@ -52,8 +52,8 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote
-from xml.etree import ElementTree
 
+from vigie import safeio
 from vigie.assess.questionnaire import ZIP_ERRORS
 
 COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -118,6 +118,7 @@ ACTIVE_RELATIONSHIPS = frozenset(
     }
 )
 ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
+UTF8_NAMES = 0x800  # the flag of a .zip entry whose name is UTF-8
 STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed")
 COLOR_KEYS = (
     "primary",
@@ -282,39 +283,18 @@ def check_template(data: bytes, name: str = "the template") -> None:
     may not link to anything outside the file, nor be or use an embedded object or
     package, an ActiveX control or a macro. A link there (an image or a hyperlink to
     ``file://server/share``) would be followed by PowerPoint on the client's computer.
+    Two parts whose names differ only by case, or a name the page would read otherwise
+    (not ASCII, and not marked as UTF-8), are refused: the check and the page would not
+    read the same part.
     """
-    try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-    except ZIP_ERRORS as exc:
-        raise ThemeError(f"{name}: not a PowerPoint file") from exc
+    archive, parts = _package(data, name, "a PowerPoint file")
     with archive:
-        infos = [info for info in archive.infolist() if not info.is_dir()]
-        if len(infos) > MAX_TEMPLATE_PARTS:
-            raise ThemeError(f"{name}: more than {MAX_TEMPLATE_PARTS} parts")
-        if sum(info.file_size for info in infos) > MAX_TEMPLATE_EXPANDED:
-            raise ThemeError(f"{name}: expands to more than {MAX_TEMPLATE_EXPANDED >> 20} MB")
-        parts = {info.filename.lower(): info for info in infos}
 
         def relationships(part: str) -> list[tuple[str, str, bool]]:
             """(type, target, external) of each relationship of ``part`` ("" for the root)."""
             folder, _, base = part.rpartition("/")
             info = parts.get(f"{folder}/_rels/{base}.rels".lstrip("/").lower())
-            if info is None:
-                return []
-            if info.file_size > MAX_RELS_BYTES:
-                raise ThemeError(f"{name}: {info.filename} is too large")
-            try:
-                root = ElementTree.fromstring(archive.read(info))
-            except (*ZIP_ERRORS, ElementTree.ParseError) as exc:
-                raise ThemeError(f"{name}: {info.filename} is damaged") from exc
-            return [
-                (
-                    rel.get("Type", ""),
-                    rel.get("Target", ""),
-                    rel.get("TargetMode", "").lower() == "external",
-                )
-                for rel in root.iter(RELATIONSHIPS)
-            ]
+            return [] if info is None else _relationships(archive, info, name)
 
         kept: set[str] = set()
         queue = [""]
@@ -325,10 +305,9 @@ def check_template(data: bytes, name: str = "the template") -> None:
                 short = kind.rsplit("/", 1)[-1]
                 where = part or "the package"
                 if external:
-                    shown = target if len(target) <= 80 else target[:79] + "…"
                     raise ThemeError(
-                        f"{name}: {where} links to {shown!r}, outside the file; a template "
-                        "may not link to other files or addresses"
+                        f"{name}: {where} links to {_shown(target)!r}, outside the file; a "
+                        "template may not link to other files or addresses"
                     )
                 if short.lower() in ACTIVE_RELATIONSHIPS:
                     raise ThemeError(
@@ -351,14 +330,87 @@ def check_template(data: bytes, name: str = "the template") -> None:
                     f"{name}: {parts[part].filename} is an embedded object, an ActiveX "
                     "control or a macro, which a template may not hold"
                 )
-        types = parts.get("[content_types].xml")
-        if types is not None and types.file_size <= MAX_RELS_BYTES:
-            try:
-                text = archive.read(types).decode("utf-8", "replace")
-            except ZIP_ERRORS as exc:
-                raise ThemeError(f"{name}: [Content_Types].xml is damaged") from exc
-            if "macroenabled" in text.lower():
-                raise ThemeError(f"{name}: a presentation with macros, which a template may not be")
+        if _macro_enabled(archive, parts, name):
+            raise ThemeError(f"{name}: a presentation with macros, which a template may not be")
+
+
+def _package(
+    data: bytes, name: str, what: str
+) -> tuple[zipfile.ZipFile, dict[str, zipfile.ZipInfo]]:
+    """The package of an Office file, opened once its entries are counted, and its parts by
+    their name in lower case, as Office finds them."""
+    try:
+        archive = safeio.open_zip(data, max_entries=MAX_TEMPLATE_PARTS)
+    except safeio.LimitError as exc:
+        raise ThemeError(f"{name}: {exc}") from exc
+    except ZIP_ERRORS as exc:
+        raise ThemeError(f"{name}: not {what}") from exc
+    infos = [info for info in archive.infolist() if not info.is_dir()]
+    if sum(info.file_size for info in infos) > MAX_TEMPLATE_EXPANDED:
+        archive.close()
+        raise ThemeError(f"{name}: expands to more than {MAX_TEMPLATE_EXPANDED >> 20} MB")
+    parts: dict[str, zipfile.ZipInfo] = {}
+    for info in infos:
+        problem = ""
+        if not info.filename.isascii() and not info.flag_bits & UTF8_NAMES:
+            problem = (
+                f"the name of {info.filename!r} is neither ASCII nor marked as UTF-8, so "
+                "programs read it differently"
+            )
+        elif info.filename.lower() in parts:
+            other = parts[info.filename.lower()].filename
+            problem = (
+                f"{other} and {info.filename} differ only by case, and Office reads them as "
+                "one part"
+            )
+        if problem:
+            archive.close()
+            raise ThemeError(f"{name}: {problem}")
+        parts[info.filename.lower()] = info
+    return archive, parts
+
+
+def _relationships(
+    archive: zipfile.ZipFile, info: zipfile.ZipInfo, name: str
+) -> list[tuple[str, str, bool]]:
+    """(type, target, external) of each relationship of a .rels part, read as the parts of a
+    workbook are (vigie.safeio.xml_records): bounded, and refused with a DOCTYPE."""
+    try:
+        return [
+            (
+                rel.get("Type", ""),
+                rel.get("Target", ""),
+                rel.get("TargetMode", "").lower() == "external",
+            )
+            for rel in safeio.xml_records(
+                safeio.member_chunks(archive, info.filename, MAX_RELS_BYTES), RELATIONSHIPS
+            )
+        ]
+    except safeio.DamagedError as exc:
+        raise ThemeError(f"{name}: {info.filename} is damaged") from exc
+    except safeio.LimitError as exc:
+        if "DOCTYPE" in str(exc):
+            raise ThemeError(
+                f"{name}: {info.filename} declares a DOCTYPE or an entity, which no Office "
+                "file does"
+            ) from exc
+        raise ThemeError(f"{name}: {info.filename}: {exc}") from exc
+
+
+def _macro_enabled(archive: zipfile.ZipFile, parts: dict[str, zipfile.ZipInfo], name: str) -> bool:
+    """Whether the content types of a package name a macro-enabled one."""
+    types = parts.get("[content_types].xml")
+    if types is None or types.file_size > MAX_RELS_BYTES:
+        return False
+    try:
+        text = archive.read(types).decode("utf-8", "replace")
+    except ZIP_ERRORS as exc:
+        raise ThemeError(f"{name}: [Content_Types].xml is damaged") from exc
+    return "macroenabled" in text.lower()
+
+
+def _shown(target: str) -> str:
+    return target if len(target) <= 80 else target[:79] + "…"
 
 
 def _part(base: str, target: str) -> str:

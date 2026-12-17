@@ -45,7 +45,7 @@ from vigie.packs import (
     load_pack,
 )
 from vigie.packs.messages import catalog, missing
-from vigie.packs.theme import ThemeError, check_theme, default_theme
+from vigie.packs.theme import ThemeError, check_template, check_theme, default_theme
 from vigie.web import build, content_security_policy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -830,6 +830,71 @@ def test_a_template_may_not_carry_links_objects_or_macros(template, message):
     files = {"t.pptx": template}
     with pytest.raises(ThemeError, match=re.escape(message)):
         check_theme({"pptx": {"template": "t.pptx"}}, lambda path, limit: files[path])
+
+
+def _without_utf8_names(data: bytes) -> bytes:
+    """A .zip of stored entries with the flag that marks their names as UTF-8 taken off."""
+    out = bytearray(data)
+    for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        at = out.find(signature)
+        while at >= 0:
+            flags = struct.unpack_from("<H", out, at + offset)[0]
+            struct.pack_into("<H", out, at + offset, flags & ~0x800)
+            at = out.find(signature, at + 4)
+    return bytes(out)
+
+
+def test_a_template_s_part_names_read_the_same_everywhere():
+    """Two parts whose names differ only by case are one part for Office, which could take the
+    one the check did not read; a name neither ASCII nor marked UTF-8 reads differently in
+    Python and in the page."""
+    master = "ppt/slideMasters/_rels/slideMaster1.xml.rels"
+    hostile = _rels((REL + "image", "file://attacker.example/share/x.png", "External"))
+    good = zipfile.ZipFile(io.BytesIO(_package())).read(master)
+    entries = {master.upper(): hostile.encode()}
+    with zipfile.ZipFile(io.BytesIO(_package())) as archive:
+        entries.update((name, archive.read(name)) for name in archive.namelist())
+    assert entries[master] == good
+    with pytest.raises(ThemeError, match="differ only by case"):
+        check_template(_zip_of(entries))
+    named = _zip_of(
+        {**entries_of(_package()), "ppt/media/caf\u00e9.png": b"png"}, zipfile.ZIP_STORED
+    )
+    check_template(named)  # marked as UTF-8 by zipfile
+    with pytest.raises(ThemeError, match="neither ASCII nor marked as UTF-8"):
+        check_template(_without_utf8_names(named))
+
+
+def entries_of(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def test_a_relationships_part_may_not_declare_a_doctype():
+    """As in the parts of a workbook (vigie.safeio.xml_records): an entity is never expanded."""
+    rels = _rels((REL + "theme", "../theme/theme1.xml", ""))
+    declared = rels.replace("<Relationships", '<!DOCTYPE r [<!ENTITY t "x">]><Relationships', 1)
+    template = _package(parts={"ppt/slideMasters/_rels/slideMaster1.xml.rels": declared})
+    with pytest.raises(ThemeError, match="declares a DOCTYPE"):
+        check_template(template)
+
+
+def test_the_parts_of_a_template_are_counted_before_it_is_opened(monkeypatch):
+    from vigie.packs import theme
+
+    template = _package()
+    opened = []
+
+    class Spy(zipfile.ZipFile):
+        def __init__(self, *args, **kwargs):
+            opened.append(args)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(theme, "MAX_TEMPLATE_PARTS", 3)
+    monkeypatch.setattr(zipfile, "ZipFile", Spy)
+    with pytest.raises(ThemeError, match="more than 3 files"):
+        check_template(template)
+    assert opened == []
 
 
 def test_what_a_template_drops_is_not_checked():

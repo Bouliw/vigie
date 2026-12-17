@@ -1405,14 +1405,16 @@
       align: { ctr: "c", r: "r" }[align] || "l", insets: insets.map(function (v, i) { return v === null || !isFinite(v) ? defaults[i] : v; })
     };
   }
+  // Relationships written from what was read of them, never copied: a template's part keeps
+  // only the four attributes a relationship has, each escaped.
   function relsXml(rels) {
     return XML_HEAD + "<Relationships xmlns=\"" + NS_REL + "\">" + rels.map(function (r) {
-      return r.raw || "<Relationship Id=\"" + r.id + "\" Type=\"" + r.type + "\" Target=\"" + esc(r.target) + "\"" + (r.external ? " TargetMode=\"External\"" : "") + "/>";
+      return "<Relationship Id=\"" + esc(r.id || "") + "\" Type=\"" + esc(r.type) + "\" Target=\"" + esc(r.target) + "\"" + (r.external ? " TargetMode=\"External\"" : "") + "/>";
     }).join("") + "</Relationships>";
   }
   function parseRels(xml) {
     return (String(xml || "").match(/<Relationship\b[^>]*>/g) || []).map(function (tag) {
-      return { id: attr(tag, "Id"), type: attr(tag, "Type") || "", target: attr(tag, "Target") || "", external: /^external$/i.test(attr(tag, "TargetMode") || ""), raw: tag.replace(/\s*\/?>$/, "/>") };
+      return { id: attr(tag, "Id"), type: attr(tag, "Type") || "", target: attr(tag, "Target") || "", external: /^external$/i.test(attr(tag, "TargetMode") || "") };
     });
   }
 
@@ -1684,7 +1686,7 @@
       var lost = {};
       Object.keys(keep).forEach(function (part) {
         var rels = parseRels(read(relsPath(part))), ids = rels.filter(function (r) { return !inert(r); }).map(function (r) { return r.id; });
-        if (ids.length) { lost[part] = { rels: rels.filter(inert), ids: ids }; }
+        if (ids.length) { lost[part] = { ids: ids }; }
       });
       if (lost[presPath]) { changed[presPath] = scrub(changed[presPath], lost[presPath].ids); }
       var out = [], names = {};
@@ -1692,12 +1694,16 @@
       var slides = slideFiles(model, o, "../" + layout.path.replace(/^ppt\//, ""), 1);
       var dropped = {};
       order.forEach(function (name) {
-        if (name === "[Content_Types].xml" || name === "_rels/.rels") { return; }
+        if (name.toLowerCase() === "[content_types].xml" || name.toLowerCase() === "_rels/.rels") { return; }
+        // One part of each name, the one read here: Office takes names that differ only by case
+        // for one part, and could take another than the one this page read.
+        if (real(name) !== name) { dropped[name] = true; return; }
         var owner = /^(.*\/)?_rels\/([^/]+)\.rels$/.exec(name), ownerPart = owner ? (owner[1] || "") + owner[2] : null;
         if (owner ? !(real(ownerPart) && keep[real(ownerPart)]) : !keep[name]) { dropped[name] = true; return; }
         if (name === real(corePath) || name === real(appPath)) { return; }
         if (name === presRelsPath) { return; }
-        if (owner && lost[real(ownerPart)]) { add(name, relsXml(lost[real(ownerPart)].rels)); return; }
+        // Every relationships part kept is written again from its inert relationships.
+        if (owner) { add(name, relsXml(parseRels(read(name)).filter(inert))); return; }
         if (lost[name] && name !== presPath) { add(name, scrub(read(name), lost[name].ids)); return; }
         add(name, name in changed ? changed[name] : files[name]);
       });
