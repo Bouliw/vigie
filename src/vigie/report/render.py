@@ -51,7 +51,8 @@ from vigie.report.builder import (
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
 
-_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#])")
+# "&" too: a Markdown viewer reads "&ZeroWidthSpace;" as the invisible character it names.
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#&])")
 
 
 def md(value: Any) -> str:
@@ -367,7 +368,8 @@ def card_anchors(cards: list[AlertCard]) -> list[str]:
 
 def source_anchor(group: GroupedRule) -> str:
     """The anchor of the card that lists the sources of a grouped rule: one per rule."""
-    return "s-" + hashlib.sha1(group.rule.id.encode("utf-8", "backslashreplace")).hexdigest()[:12]
+    digest = hashlib.sha1(group.rule.id.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+    return "s-" + digest.hexdigest()[:12]
 
 
 def alert_anchors(alerts: list[AlertView]) -> list[str]:

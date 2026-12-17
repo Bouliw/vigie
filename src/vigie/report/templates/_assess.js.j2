@@ -2763,7 +2763,7 @@
     };
   }
   // A value for one Markdown line or table cell (vigie/report/render.py: md).
-  function md(value) { return String(value === null || value === undefined ? "" : value).split(/\s+/).filter(Boolean).join(" ").replace(/([\\`*_{}\[\]<>|#])/g, "\\$1"); }
+  function md(value) { return String(value === null || value === undefined ? "" : value).split(/\s+/).filter(Boolean).join(" ").replace(/([\\`*_{}\[\]<>|#&])/g, "\\$1"); }
   // The same summary as vigie assess --format md (vigie/assess/render.py), from the page.
   function exportMarkdown() {
     var r = state.result, lines = ["# " + md(titleText()), ""];
