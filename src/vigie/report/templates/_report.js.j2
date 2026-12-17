@@ -266,14 +266,18 @@
     }
     return true;
   }
-  // In the list of every source of a grouped rule, the rows the search words are in,
-  // when some are (a search for the rule's title keeps every row).
-  function narrowSources() {
+  // In a list of one line per source or per alert (the sources of a grouped rule, the
+  // alerts of a grouped card), the lines the search words are in, when some are (a search
+  // for the rule's title keeps every line).
+  var lineTables = $$("table.sources, table.alert-rows");
+  var lineText = new Map();
+  function narrowLines() {
     var terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
-    $$(".sources-card").forEach(function (card) {
-      var rows = $$("table.sources tbody tr", card);
+    lineTables.forEach(function (table) {
+      var rows = $$("tbody tr", table);
       var hits = rows.map(function (row) {
-        var text = row.textContent.toLowerCase();
+        var text = lineText.get(row);
+        if (text === undefined) { text = row.textContent.toLowerCase(); lineText.set(row, text); }
         return terms.length > 0 && terms.every(function (term) { return text.indexOf(term) >= 0; });
       });
       var any = hits.indexOf(true) >= 0;
@@ -331,8 +335,8 @@
       card.hidden = !ok;
       if (ok) { shown++; }
     });
-    narrowSources();
-    syncCount(shown);
+    narrowLines();
+    syncCount();
     emptyEl.hidden = shown > 0;
     clearBtn.hidden = !filtering();
     $$(".chip-sev").forEach(function (chip) {
@@ -348,14 +352,17 @@
     syncExpandAll();
     save();
   }
-  function syncCount(shown) {
+  // The cards of alerts, which the count gives: not the lists of a grouped rule's sources.
+  var alertCards = cards.filter(function (card) { return !card.classList.contains("sources-card"); });
+  function syncCount() {
     if (!countEl) { return; }
-    if (shown === undefined) { shown = visible().length; }
+    var shown = alertCards.filter(function (card) { return !card.hidden; }).length;
+    var total = alertCards.length;
     // A report that grouped the alerts of busy rules counts cards, not alerts.
     var key = countEl.getAttribute("data-noun") === "cards"
-      ? (cards.length === 1 ? "report.toolbar.showing_cards_one" : "report.toolbar.showing_cards")
-      : (cards.length === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing");
-    countEl.textContent = T(key, { n: shown, total: cards.length });
+      ? (total === 1 ? "report.toolbar.showing_cards_one" : "report.toolbar.showing_cards")
+      : (total === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing");
+    countEl.textContent = T(key, { n: shown, total: total });
   }
   // The label of the filter set from a chip, a tactic or a rule, in the page's language.
   function facetLabel(facet) {
@@ -498,13 +505,8 @@
         frag.appendChild(el("p", "p-sub", T("report.pop.tactics", { n: names.length, list: VigieI18n.list(names) })));
       }
       if (item.summary) { frag.appendChild(sourced(el("p", "", source(technique, "summary", item.summary)), technique, "summary")); }
-      var n = 0;  // alerts, not cards: a grouped card stands for several, a list of sources for none
-      cards.forEach(function (c) {
-        if (has(c.getAttribute("data-techniques"), technique) && !c.classList.contains("sources-card")) {
-          n += Number(c.getAttribute("data-alerts") || 1);
-        }
-      });
-      var filter = el("button", "btn", T("report.pop.show_alerts", { n: n }));
+      // Alerts, not cards, counted with the page: those of sources without a card too.
+      var filter = el("button", "btn", T("report.pop.show_alerts", { n: item.count || 0 }));
       filter.type = "button";
       filter.addEventListener("click", function () { closePop(false); setFacet("technique", technique); });
       actions.appendChild(filter);
@@ -636,6 +638,17 @@
     }
     if (btn.hasAttribute("data-copy-table")) {
       var box = btn.closest(".c-evid");  // a grouped card has one list per example alert
+      var table = box.querySelector("table.alert-rows");
+      if (table) {  // or a line per alert: those the search leaves, a gap line included
+        var lines = $$("tbody tr", table).filter(function (row) { return !row.hidden; }).map(function (row) {
+          return $$("td", row).map(function (cell) {
+            var bare = cell.cloneNode(true);  // without the "New" mark of vigie watch
+            $$(".new-badge", bare).forEach(function (badge) { badge.remove(); });
+            return bare.textContent.trim();
+          }).join("  ");
+        });
+        return { text: lines.join("\n"), node: table };
+      }
       return { text: $$(".ev", box).map(eventText).join("\n\n"), node: box.querySelector(".events") };
     }
     var ev = btn.closest(".ev");
@@ -738,6 +751,7 @@
     relabelTexts();
     syncTheme();
     textOf = new Map();
+    lineText = new Map();
     $$(".ev-meta .copy").forEach(function (btn) { btn.setAttribute("aria-label", T("report.copy.event")); });
     $$(".new-badge").forEach(function (badge) { badge.textContent = T("report.live.new"); });
     var pause = $("#pause");

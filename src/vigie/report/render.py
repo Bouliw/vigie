@@ -25,6 +25,7 @@ import functools
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,7 @@ from vigie.models import LEVELS, RuleMeta
 from vigie.owasp import OwaspMapping
 from vigie.packs import Pack, template_values
 from vigie.report.builder import (
+    ROWS_PER_RULE,
     SOURCES_PER_RULE,
     AlertCard,
     AlertView,
@@ -128,6 +130,7 @@ def _environment(autoescape: bool, lang: str = "en") -> Environment:
     env.globals["rule_path"] = rule_path
     env.globals["safe_url"] = safe_url
     env.globals["sources_per_rule"] = SOURCES_PER_RULE
+    env.globals["rows_per_rule"] = ROWS_PER_RULE
     return env
 
 
@@ -238,6 +241,16 @@ def html_view(report: Report) -> dict[str, Any]:
     techniques: dict[str, dict[str, Any]] = {}
     tactics: dict[str, dict[str, Any]] = {}
     strips = []
+    # Alerts per technique, for its popover: every alert, as the tactics count them, not
+    # only those of the cards shown (a source without a card has alerts too).
+    first_cards: dict[str, AlertCard] = {}
+    for card in report.cards:
+        first_cards.setdefault(card.rule.id, card)
+    technique_counts: Counter[str] = Counter()
+    for summary in report.rules:
+        if (first := first_cards.get(summary.rule.id)) is not None:
+            for technique in (*first.attack.techniques, *first.atlas.techniques):
+                technique_counts[technique.id] += summary.alert_count
     for key, label, data, seen, pick in frameworks:
         # Every rule that fired has a card, and its techniques are those of the rule.
         for card in report.cards:
@@ -259,6 +272,7 @@ def html_view(report: Report) -> dict[str, Any]:
                         "url": technique.url,
                         "source": label,
                         "fw": key,
+                        "count": technique_counts[technique.id],
                     },
                 )
         show = bool(seen) if key == "atlas" else bool(seen) or not report.atlas_tactics
@@ -319,6 +333,8 @@ def html_view(report: Report) -> dict[str, Any]:
                 for name, mapping in (("attack", alert.attack), ("atlas", alert.atlas))
                 if mapping.techniques or mapping.tactics
             ),
+            # An id per line of a card that lists its alerts, as stable as the anchors.
+            "row_ids": alert_anchors(list(alert.rows)),
         }
         for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
@@ -331,6 +347,7 @@ def html_view(report: Report) -> dict[str, Any]:
             "group": group,
             "anchor": source_anchor(group),
             "links": links,
+            "row_ids": source_row_ids(group),
         }
         for group in report.grouped_rules
     }
@@ -370,6 +387,17 @@ def source_anchor(group: GroupedRule) -> str:
     """The anchor of the card that lists the sources of a grouped rule: one per rule."""
     digest = hashlib.sha1(group.rule.id.encode("utf-8", "backslashreplace"), usedforsecurity=False)
     return "s-" + digest.hexdigest()[:12]
+
+
+def source_row_ids(group: GroupedRule) -> list[str]:
+    """An id per row of the list of a grouped rule's sources, which stays the same when
+    ``vigie watch`` rewrites the page, so a row that appears can be marked as new."""
+    ids = []
+    for source in group.sources:
+        key = json.dumps([group.rule.id, source.key], ensure_ascii=False)
+        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+        ids.append(digest.hexdigest()[:10])
+    return ids
 
 
 def alert_anchors(alerts: list[AlertView]) -> list[str]:

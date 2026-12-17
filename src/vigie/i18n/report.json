@@ -165,12 +165,12 @@
       "other": "{n} rules raised more than {limit} alerts: their alerts are grouped by source, and every source is listed, even those without a card."
     },
     "grouped.lead_capped": {
-      "one": "{n} rule raised more than {limit} alerts: its alerts are grouped by source, and every source is listed up to {max} per rule, even those without a card.",
-      "other": "{n} rules raised more than {limit} alerts: their alerts are grouped by source, and every source is listed up to {max} per rule, even those without a card."
+      "one": "{n} rule raised more than {limit} alerts: its alerts are grouped by source, and its sources are listed, even those without a card; past {max} sources, the list keeps the first and the last ones, and every one with a card.",
+      "other": "{n} rules raised more than {limit} alerts: their alerts are grouped by source, and their sources are listed, even those without a card; past {max} sources for a rule, its list keeps the first and the last ones, and every one with a card."
     },
     "grouped.how": {
-      "one": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists all its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} source per rule gets a card of its own: the one with the most alerts. A grouped card gives the number of its alerts, their time range and events, and the evidence of the first ones and the last one.",
-      "other": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists all its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts. A grouped card gives the number of its alerts, their time range and events, and the evidence of the first ones and the last one."
+      "one": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} source per rule gets a card of its own: the one with the most alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, it lists every alert, one line each (past {rows} lines for a rule, the first and the last ones of each card); for a correlation, it shows the evidence of the first alerts and the last one.",
+      "other": "A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a card that lists its sources, with their alerts and when they were seen; the search box finds a source in it. At most {n} sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, it lists every alert, one line each (past {rows} lines for a rule, the first and the last ones of each card); for a correlation, it shows the evidence of the first alerts and the last one."
     },
     "grouped.every_json_html": "<code>report.json</code>, written next to this page, lists every alert with its evidence; <code>vigie analyze LOGS --all-alerts</code> gives each one its own card on this page, which can then get very large.",
     "grouped.every_watch_html": "Every alert is printed in the terminal where <code>vigie watch</code> runs; <code>vigie watch --all-alerts</code> gives each one its own card on this page, which can then get very large.",
@@ -181,7 +181,7 @@
     "grouped.sources": "Sources",
     "grouped.cards": "Cards",
     "grouped.in_cards": "Alerts in the cards",
-    "grouped.without": "Alerts of the sources without a card",
+    "grouped.unshown": "Alerts whose evidence is not shown",
     "sources.title_rest": ": every source",
     "sources.count": {
       "one": "{n} source",
@@ -197,11 +197,11 @@
     },
     "sources.toggle": "Every source",
     "sources.heading": {
-      "one": "The source of this rule's {alerts}, in time order",
+      "one": "The source of this rule's {alerts}",
       "other": "The {n} sources of this rule's {alerts}, in time order"
     },
     "sources.intro": "Every source this rule raised alerts for, with its alerts and when they were seen; those with a card link to it. The search box above finds a source in this list.",
-    "sources.intro_first": "Every source this rule raised alerts for (the first {n}), with its alerts and when they were seen; those with a card link to it. The search box above finds a source in this list.",
+    "sources.intro_capped": "{n} of the {total} sources this rule raised alerts for: the first ones, the last ones and every one with a card, with their alerts and when they were seen; those with a card link to it. The search box above finds a source in this list.",
     "sources.source": "Source",
     "sources.events": "Events",
     "sources.first_seen": "First seen",
@@ -211,8 +211,16 @@
     "sources.none": "none",
     "sources.no_key": "no key",
     "sources.unlisted": {
-      "one": "The {n} later source of this rule is not listed: past {listed}, the list stops.",
-      "other": "The {n} later sources of this rule are not listed: past {listed}, the list stops."
+      "one": "{n} source of this rule, first seen from {first} to {last}, is not listed: past {max} sources, the list keeps the first and the last ones, and every one with a card.",
+      "other": "{n} sources of this rule, first seen from {first} to {last}, are not listed: past {max} sources, the list keeps the first and the last ones, and every one with a card."
+    },
+    "sources.unlisted_at": {
+      "one": "{n} source of this rule, first seen at {when}, is not listed: past {max} sources, the list keeps the first and the last ones, and every one with a card.",
+      "other": "{n} sources of this rule, all first seen at {when}, are not listed: past {max} sources, the list keeps the first and the last ones, and every one with a card."
+    },
+    "sources.gap": {
+      "one": "{n} source is not listed here.",
+      "other": "{n} sources are not listed here."
     },
     "toolbar.label": "Filter alerts",
     "toolbar.search_placeholder": "Search rules, techniques, hosts, evidence",
@@ -282,12 +290,41 @@
       "other": "{n} events between the first {first} and the last one are not shown."
     },
     "card.others_json_html": {
-      "one": "The evidence of the other {n} alert of this card is in <code>report.json</code>, next to this page.",
+      "one": "The evidence of the other alert of this card is in <code>report.json</code>, next to this page.",
       "other": "The evidence of the other {n} alerts of this card is in <code>report.json</code>, next to this page."
     },
     "card.others_elsewhere": {
-      "one": "The evidence of the other {n} alert of this card is not on this page: the note above the cards says how to see it.",
+      "one": "The evidence of the other alert of this card is not on this page: the note above the cards says how to see it.",
       "other": "The evidence of the other {n} alerts of this card is not on this page: the note above the cards says how to see it."
+    },
+    "card.rows_title": {
+      "one": "Its alert, one line",
+      "other": "Its {n} alerts, one line each"
+    },
+    "card.rows_intro": "Every alert of this card, in time order: when it happened, where it is in the logs, and its event. The search box above finds a word in these lines.",
+    "card.rows_intro_capped": {
+      "one": "The alerts of this card, in time order: {first} and {last}; the one between them is not listed. The search box above finds a word in these lines.",
+      "other": "The alerts of this card, in time order: {first} and {last}; the {n} between them are not listed. The search box above finds a word in these lines."
+    },
+    "card.rows_first": {
+      "one": "the first one",
+      "other": "the first {n}"
+    },
+    "card.rows_last": {
+      "one": "the last one",
+      "other": "the last {n}"
+    },
+    "card.rows_gap": {
+      "one": "{n} alert from {first} to {last} is not listed.",
+      "other": "{n} alerts from {first} to {last} are not listed."
+    },
+    "card.rows_left_json_html": {
+      "one": "<code>report.json</code>, next to this page, lists the alert left out, with its evidence.",
+      "other": "<code>report.json</code>, next to this page, lists the {n} alerts left out, with their evidence."
+    },
+    "card.rows_left_elsewhere": {
+      "one": "The alert left out is not on this page: the note above the cards says how to see it.",
+      "other": "The {n} alerts left out are not on this page: the note above the cards says how to see them."
     },
     "card.false_positives": "False positives to rule out",
     "card.rule": "Rule",
@@ -384,6 +421,15 @@
     "empty.see_inputs": "See the inputs",
     "empty.filter_title": "No alert matches these filters",
     "empty.filter_body": "Try another search, or show every alert again.",
+    "empty.filter_title_partial": "No card on this page matches these filters",
+    "empty.partial_alerts": {
+      "one": "This page does not show the evidence of {n} alert, so the search does not look into it.",
+      "other": "This page does not show the evidence of {n} alerts, so the search does not look into it."
+    },
+    "empty.partial_sources": {
+      "one": "Its lists of sources leave out {n} source.",
+      "other": "Its lists of sources leave out {n} sources."
+    },
     "rules.title": "Rules that fired",
     "rules.pick": "Pick a rule to list only its alerts.",
     "rules.correlation_lead": "A",
@@ -409,20 +455,20 @@
     "timeline.all": "Every event read, in time order",
     "timeline.behind": "Events behind the alerts above, in time order",
     "timeline.first": {
-      "one": "the first {n}",
+      "one": "the first one",
       "other": "the first {n}"
     },
     "timeline.last": {
-      "one": "the last {n}",
+      "one": "the last one",
       "other": "the last {n}"
     },
     "timeline.kept_both": {
-      "one": ": {first} and {last}; the {n} in between is not shown",
+      "one": ": {first} and {last}; the one in between is not shown",
       "other": ": {first} and {last}; the {n} in between are not shown"
     },
     "timeline.kept_head": {
-      "one": ": {first}; the {n} after them is not shown",
-      "other": ": {first}; the {n} after them are not shown"
+      "one": ": {first}; the one that follows is not shown",
+      "other": ": {first}; the {n} that follow are not shown"
     },
     "timeline.limit_html": " (<code>--timeline-limit</code> sets how many are)",
     "timeline.gap": {
@@ -633,12 +679,12 @@
       "other": "{n} règles ont levé plus de {limit} alertes : leurs alertes sont regroupées par source, et toutes les sources sont listées, même celles sans fiche."
     },
     "grouped.lead_capped": {
-      "one": "{n} règle a levé plus de {limit} alertes : ses alertes sont regroupées par source, et toutes les sources sont listées, jusqu'à {max} par règle, même celles sans fiche.",
-      "other": "{n} règles ont levé plus de {limit} alertes : leurs alertes sont regroupées par source, et toutes les sources sont listées, jusqu'à {max} par règle, même celles sans fiche."
+      "one": "{n} règle a levé plus de {limit} alertes : ses alertes sont regroupées par source, et ses sources sont listées, même celles sans fiche ; au-delà de {max} sources, la liste garde les premières et les dernières, et toutes celles qui ont une fiche.",
+      "other": "{n} règles ont levé plus de {limit} alertes : leurs alertes sont regroupées par source, et leurs sources sont listées, même celles sans fiche ; au-delà de {max} sources pour une règle, sa liste garde les premières et les dernières, et toutes celles qui ont une fiche."
     },
     "grouped.how": {
-      "one": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste toutes ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} source par règle a sa propre fiche : celle qui compte le plus d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements, ainsi que les preuves des premières et de la dernière.",
-      "other": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste toutes ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} sources par règle ont leur propre fiche, choisies à tour de rôle : celle qui compte le plus d'alertes, la dernière active, la première active et celle qui compte le moins d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements, ainsi que les preuves des premières et de la dernière."
+      "one": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} source par règle a sa propre fiche : celle qui compte le plus d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, elle liste chaque alerte, chacune sur une ligne (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque fiche) ; pour une corrélation, elle montre les preuves des premières alertes et de la dernière.",
+      "other": "Une source, c'est ce que partagent les alertes d'une fiche : les valeurs selon lesquelles une corrélation regroupe (par exemple une adresse source) ou, pour une règle qui porte sur des événements isolés, l'hôte (et l'utilisateur, pour les journaux d'agents IA). Avant ses fiches, chacune de ces règles a une fiche qui liste ses sources, avec leurs alertes et leurs dates ; le champ de recherche y trouve une source. Au plus {n} sources par règle ont leur propre fiche, choisies à tour de rôle : celle qui compte le plus d'alertes, la dernière active, la première active et celle qui compte le moins d'alertes. Une fiche regroupée donne le nombre de ses alertes, leur période et leurs événements. Pour une règle qui porte sur des événements isolés, elle liste chaque alerte, chacune sur une ligne (au-delà de {rows} lignes pour une règle, les premières et les dernières de chaque fiche) ; pour une corrélation, elle montre les preuves des premières alertes et de la dernière."
     },
     "grouped.every_json_html": "<code>report.json</code>, écrit à côté de cette page, liste toutes les alertes avec leurs preuves ; <code>vigie analyze LOGS --all-alerts</code> donne à chacune sa propre fiche sur cette page, qui peut alors devenir très lourde.",
     "grouped.every_watch_html": "Chaque alerte s'affiche dans le terminal où tourne <code>vigie watch</code> ; <code>vigie watch --all-alerts</code> donne à chacune sa propre fiche sur cette page, qui peut alors devenir très lourde.",
@@ -649,7 +695,7 @@
     "grouped.sources": "Sources",
     "grouped.cards": "Fiches",
     "grouped.in_cards": "Alertes dans les fiches",
-    "grouped.without": "Alertes des sources sans fiche",
+    "grouped.unshown": "Alertes dont les preuves ne sont pas affichées",
     "sources.title_rest": " : toutes les sources",
     "sources.count": {
       "one": "{n} source",
@@ -669,7 +715,7 @@
       "other": "Les {n} sources des {alerts} de cette règle, dans l'ordre chronologique"
     },
     "sources.intro": "Chaque source pour laquelle cette règle a levé des alertes, avec ses alertes et leurs dates ; celles qui ont une fiche y renvoient. Le champ de recherche ci-dessus trouve une source dans cette liste.",
-    "sources.intro_first": "Chaque source pour laquelle cette règle a levé des alertes (les {n} premières), avec ses alertes et leurs dates ; celles qui ont une fiche y renvoient. Le champ de recherche ci-dessus trouve une source dans cette liste.",
+    "sources.intro_capped": "{n} des {total} sources pour lesquelles cette règle a levé des alertes : les premières, les dernières et toutes celles qui ont une fiche, avec leurs alertes et leurs dates ; celles qui ont une fiche y renvoient. Le champ de recherche ci-dessus trouve une source dans cette liste.",
     "sources.source": "Source",
     "sources.events": "Événements",
     "sources.first_seen": "Première occurrence",
@@ -679,8 +725,16 @@
     "sources.none": "aucune",
     "sources.no_key": "sans clé",
     "sources.unlisted": {
-      "one": "La source suivante de cette règle n'est pas listée : au-delà de {listed}, la liste s'arrête.",
-      "other": "Les {n} sources suivantes de cette règle ne sont pas listées : au-delà de {listed}, la liste s'arrête."
+      "one": "{n} source de cette règle, apparue du {first} au {last}, n'est pas listée : au-delà de {max} sources, la liste garde les premières et les dernières, et toutes celles qui ont une fiche.",
+      "other": "{n} sources de cette règle, apparues du {first} au {last}, ne sont pas listées : au-delà de {max} sources, la liste garde les premières et les dernières, et toutes celles qui ont une fiche."
+    },
+    "sources.unlisted_at": {
+      "one": "{n} source de cette règle, apparue le {when}, n'est pas listée : au-delà de {max} sources, la liste garde les premières et les dernières, et toutes celles qui ont une fiche.",
+      "other": "{n} sources de cette règle, toutes apparues le {when}, ne sont pas listées : au-delà de {max} sources, la liste garde les premières et les dernières, et toutes celles qui ont une fiche."
+    },
+    "sources.gap": {
+      "one": "{n} source n'est pas listée ici.",
+      "other": "{n} sources ne sont pas listées ici."
     },
     "toolbar.label": "Filtrer les alertes",
     "toolbar.search_placeholder": "Rechercher des règles, techniques, hôtes, preuves",
@@ -756,6 +810,35 @@
     "card.others_elsewhere": {
       "one": "Les preuves de l'autre alerte de cette fiche ne sont pas sur cette page : la note au-dessus des fiches explique comment les voir.",
       "other": "Les preuves des {n} autres alertes de cette fiche ne sont pas sur cette page : la note au-dessus des fiches explique comment les voir."
+    },
+    "card.rows_title": {
+      "one": "Son alerte, sur une ligne",
+      "other": "Ses {n} alertes, chacune sur une ligne"
+    },
+    "card.rows_intro": "Chaque alerte de cette fiche, dans l'ordre chronologique : quand elle a eu lieu, où elle se trouve dans les journaux, et son événement. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+    "card.rows_intro_capped": {
+      "one": "Les alertes de cette fiche, dans l'ordre chronologique : {first} et {last} ; l'alerte intermédiaire n'est pas listée. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+      "other": "Les alertes de cette fiche, dans l'ordre chronologique : {first} et {last} ; les {n} intermédiaires ne sont pas listées. Le champ de recherche ci-dessus trouve un mot dans ces lignes."
+    },
+    "card.rows_first": {
+      "one": "la première",
+      "other": "les {n} premières"
+    },
+    "card.rows_last": {
+      "one": "la dernière",
+      "other": "les {n} dernières"
+    },
+    "card.rows_gap": {
+      "one": "{n} alerte, du {first} au {last}, n'est pas listée.",
+      "other": "{n} alertes, du {first} au {last}, ne sont pas listées."
+    },
+    "card.rows_left_json_html": {
+      "one": "<code>report.json</code>, à côté de cette page, liste l'alerte laissée de côté, avec ses preuves.",
+      "other": "<code>report.json</code>, à côté de cette page, liste les {n} alertes laissées de côté, avec leurs preuves."
+    },
+    "card.rows_left_elsewhere": {
+      "one": "L'alerte laissée de côté n'est pas sur cette page : la note au-dessus des fiches indique comment la voir.",
+      "other": "Les {n} alertes laissées de côté ne sont pas sur cette page : la note au-dessus des fiches indique comment les voir."
     },
     "card.false_positives": "Faux positifs à écarter",
     "card.rule": "Règle",
@@ -852,6 +935,15 @@
     "empty.see_inputs": "Voir les entrées",
     "empty.filter_title": "Aucune alerte ne correspond à ces filtres",
     "empty.filter_body": "Essayez une autre recherche, ou affichez de nouveau toutes les alertes.",
+    "empty.filter_title_partial": "Aucune fiche de cette page ne correspond à ces filtres",
+    "empty.partial_alerts": {
+      "one": "Cette page n'affiche pas les preuves de {n} alerte : la recherche ne les parcourt donc pas.",
+      "other": "Cette page n'affiche pas les preuves de {n} alertes : la recherche ne les parcourt donc pas."
+    },
+    "empty.partial_sources": {
+      "one": "Ses listes de sources laissent {n} source de côté.",
+      "other": "Ses listes de sources laissent {n} sources de côté."
+    },
     "rules.title": "Règles déclenchées",
     "rules.pick": "Choisissez une règle pour n'afficher que ses alertes.",
     "rules.correlation_lead": "Une règle de",

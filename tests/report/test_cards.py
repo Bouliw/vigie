@@ -157,7 +157,8 @@ def test_grouped_html_lists_every_source_and_says_how_to_see_everything(brute_fo
     assert "grouped-card" in cards[0]["class"]
     assert [card["id"] for card in cards] == card_anchors(report.cards)
     assert "1 rule raised more than 2 alerts: its alerts are grouped by source" in html
-    assert 'data-noun="cards">Showing 3 of 3 cards</output>' in html
+    # The toolbar counts the cards of alerts, not the list of the rule's sources.
+    assert 'data-noun="cards">Showing 2 of 2 cards</output>' in html
     # The last example is numbered as the last alert.
     assert "Alert 6 of 6: 2024-03-10" in visible_text(html)
     # The source without a card: listed, with its alerts and times, and no card to link.
@@ -201,7 +202,8 @@ def test_grouped_markdown_lists_every_source_before_the_cards(brute_forces):
     assert "### 1. SSH Brute Force (medium), 6 alerts\n" in text
     assert "### 9. SSH Brute Force (medium)\n" in text
     assert "- **Alerts:** 6 alerts of this rule with src\\_ip = 203.0.113.66, 60 events" in text
-    assert "| SSH Brute Force (medium) | 9 | 3 | 2 | 7 | 2 |" in text
+    # 9 alerts, 7 in the cards, the evidence of 4 shown: 3 examples and a single alert.
+    assert "| SSH Brute Force (medium) | 9 | 3 | 2 | 7 | 5 |" in text
     listed = text.index("### SSH Brute Force (medium): every source")
     assert listed < text.index("### 1. SSH Brute Force")
     assert "The 3 sources of this rule's 9 alerts, in time order; 2 of them have a card" in text
@@ -219,12 +221,26 @@ def test_a_long_list_of_sources_says_how_many_it_leaves_out(brute_forces, monkey
     monkeypatch.setattr(render, "SOURCES_PER_RULE", 2)
     report = report_of(brute_forces, cards_per_rule=2)
     (rule,) = report.grouped_rules
-    assert [s.key[0][1] for s in rule.sources] == ["203.0.113.66", "198.51.100.7"]
+    # The first and the last sources, which have a card too; the one between them is not.
+    assert [s.key[0][1] for s in rule.sources] == ["203.0.113.66", "192.0.2.10"]
+    assert [s.skipped_before for s in rule.sources] == [0, 1]
     assert rule.unlisted == 1 and report.unlisted_sources == 1
+    middle = report.alerts[6].first_seen
+    assert rule.unlisted_first == rule.unlisted_last == middle
     html, text = render_html(report), render_markdown(report)
-    assert "every source is listed up to 2 per rule" in html
-    gap = "The 1 later source of this rule is not listed: past 2, the list stops."
-    assert gap in html and gap in text
+    shown = visible_text(html)
+    assert "its sources are listed, even those without a card; past 2 sources, the list" in shown
+    assert "2 of the 3 sources this rule raised alerts for: the first ones, the last ones" in shown
+    gap = html.split('<tr class="gap"><td colspan="6">')[1].split("</tr>")[0]
+    assert ">1 source is not listed here.</span>" in gap
+    assert "| … | | | | | 1 source is not listed here |" in text
+    note = (
+        f"1 source of this rule, first seen at {_ts_of(middle)}, is not listed: past 2 sources, "
+        "the list keeps the first and the last ones, and every one with a card."
+    )
+    assert note in shown and note in text
+    assert "2 of the 3 sources of this rule's 9 alerts, in time order: the first ones" in text
+    assert "src_ip = 198.51.100.7" not in html and "src\\_ip = 198.51.100.7" not in text
 
 
 def test_json_keeps_every_alert(brute_forces):
@@ -334,7 +350,7 @@ def test_timeline_keeps_the_first_and_the_last_events(brute_forces):
     first, last = _ts(full.timeline[3]), _ts(full.timeline[-3])
     html, text = render_html(capped), render_markdown(capped)
     assert f"83 events from {first} to {last} are not shown." in html
-    assert f"83 event(s) from {first} to {last} are not shown" in text
+    assert f"83 events from {first} to {last} are not shown" in text
     assert "the first 4 and the last 3; the 83 in between are not shown" in visible_text(html)
     french = visible_text(render_html(capped, lang="fr"))
     assert f"83 événements, du {first} au {last}, ne sont pas affichés." in french
@@ -342,11 +358,16 @@ def test_timeline_keeps_the_first_and_the_last_events(brute_forces):
     assert json.loads(render_json(capped))["timeline_head"] == 4
     one = report_of(brute_forces, full_timeline=True, timeline_limit=1)
     assert one.timeline == full.timeline[:1] and one.timeline_head == 1
-    assert "the first 1; the 89 after them are not shown" in render_markdown(one)
+    assert "the first one; the 89 that follow are not shown" in render_markdown(one)
+    assert "the first one; the 89 that follow are not shown" in visible_text(render_html(one))
     assert "le premier\u202f; les 89 suivants ne sont pas affichés" in visible_text(
         render_html(one, lang="fr")
     )
 
 
 def _ts(view):
-    return view.timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    return _ts_of(view.timestamp)
+
+
+def _ts_of(when):
+    return when.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%SZ")

@@ -1,7 +1,8 @@
-"""The report page with grouped cards, switched to French in the browser."""
+"""The report page with grouped cards in the browser: switched to French, and searched."""
 
 import re
 
+from flood_logs import new_users
 from report.conftest import BRUTE_FORCE_SOURCES, GENERATED_AT
 from report.test_lang import ENGLISH
 from vigie.analysis import analyze
@@ -50,7 +51,7 @@ def test_grouped_report_switches_to_french(browser, tmp_path):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(grouped_page(tmp_path).as_uri())
-    assert page.locator("#count").text_content() == "Showing 3 of 3 cards"
+    assert page.locator("#count").text_content() == "Showing 2 of 2 cards"
     page.click("#lang-btn")
     page.check('input[name="vigie-lang"][value="fr"]')
     page.wait_for_function("() => document.documentElement.lang === 'fr'")
@@ -65,11 +66,59 @@ def test_grouped_report_switches_to_french(browser, tmp_path):
         "83 événements, du",
     ):
         assert said in text
-    assert page.locator("#count").text_content() == "3 fiches affichées sur 3"
-    # The search box finds a source in the list of the rule's sources.
+    assert page.locator("#count").text_content() == "2 fiches affichées sur 2"
+    # The search box finds a source in the list of the rule's sources, which has no card:
+    # the list shows its row only, and the count of cards of alerts falls to none.
     page.fill("#q", "198.51.100.7")
-    page.wait_for_function("() => document.querySelector('#count').textContent.startsWith('1 ')")
-    assert page.locator("#count").text_content() == "1 fiche affichée sur 3"
+    page.wait_for_function("() => document.querySelector('#count').textContent.startsWith('0 ')")
+    assert page.locator("#count").text_content() == "0 fiche affichée sur 2"
+    assert page.locator(".sources-card:not([hidden])").count() == 1
     assert page.locator(".sources-card table.sources tbody tr:not([hidden])").count() == 1
+    assert page.locator("#empty").is_hidden()
+    assert errors == []
+    context.close()
+
+
+def page_of(tmp_path, name, log, **options):
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "auth.log").write_text(log, encoding="utf-8")
+    report = build_report(analyze(folder, year=2024), generated_at=GENERATED_AT, **options)
+    return report
+
+
+def test_the_search_finds_an_alert_in_the_lines_of_a_grouped_card(browser, tmp_path):
+    """The flood of the review: 5,001 accounts made on one host, the backdoor in the middle.
+    When a grouped card showed the evidence of 3 of them, the search found nothing."""
+    page_file = tmp_path / "report.html"
+    page_file.write_text(render_html(page_of(tmp_path, "logs", new_users())), encoding="utf-8")
+    context = browser.new_context(
+        viewport={"width": 1280, "height": 900}, locale="en-US", reduced_motion="reduce"
+    )
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(page_file.as_uri())
+    assert page.locator("#count").text_content() == "Showing 1 of 1 card"
+    page.fill("#q", "backdoor")
+    page.wait_for_function("() => document.querySelector('#clear').hidden === false")
+    page.wait_for_timeout(300)
+    card = page.locator("article.grouped-card")
+    assert card.is_visible() and page.locator("#empty").is_hidden()
+    assert page.locator("#count").text_content() == "Showing 1 of 1 card"
+    card.locator(".why").click()
+    page.wait_for_function("() => document.querySelector('.grouped-card.is-open')")
+    lines = card.locator("table.alert-rows tbody tr:not([hidden])")
+    assert lines.count() == 1
+    lines.first.scroll_into_view_if_needed()
+    assert lines.first.is_visible()
+    assert "new user: name=backdoor, UID=4500" in lines.first.inner_text()
+    # A word in no line, nor anywhere else, empties the page.
+    page.fill("#q", "no-such-word-anywhere")
+    page.wait_for_function("() => !document.querySelector('#empty').hidden")
+    assert "No alert matches these filters" in page.locator("#empty").inner_text()
+    page.fill("#q", "")
+    page.wait_for_function("() => document.querySelector('#empty').hidden")
+    assert card.locator("table.alert-rows tbody tr:not([hidden])").count() == 5001
     assert errors == []
     context.close()
