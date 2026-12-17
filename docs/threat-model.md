@@ -238,7 +238,11 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   `~/.local/share`. On macOS and Windows, the browser is started with the
   address of a page written 0600 in Vigie's data folder (0700), which sends it
   on to the app's address with a meta refresh, without a script or the network
-  (`App.launch_page`), so the code is in no command line. The page is removed
+  (`App.launch_page`), so the code is in no command line. The system opens a
+  `file:` address with the program it uses for `.html` files (Python's
+  `webbrowser` on macOS up to 3.12, and `os.startfile` on Windows): when that
+  is an editor, the app does not open, and `serve` says next to the printed
+  address to open it in the browser, where it still works once. The page is removed
   once a code is used and when the app stops (`forget_launch`). The address is
   printed, so it ends up in `app.log` and `install.log` (both 0600) and in the
   history: once opened, it is worth nothing. The page that answers the code (`_bootstrap`) is the only one that

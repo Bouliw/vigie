@@ -324,6 +324,8 @@ def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(
     url = said[0].removeprefix("Vigie is running at ")
     assert url.startswith(f"http://127.0.0.1:{app.port}/?code=")
     assert app.token not in " ".join(said) and app.session not in " ".join(said)
+    # The system opens the page with its program for .html files, which may be an editor.
+    assert said[2].startswith("If an editor shows a page instead of the app, open the address")
     (address,) = opened
     assert address == page_uri(data, app) and url.split("code=")[1] not in address
     (page, html, mode) = pages[0]
@@ -358,7 +360,7 @@ def test_serve_opens_the_browser_on_the_code_itself_on_linux(monkeypatch, tmp_pa
     assert called.is_set()
     url = said[0].removeprefix("Vigie is running at ")
     assert opened == [url] and "/?code=" in url
-    assert not list(data.glob("open-*"))
+    assert not list(data.glob("open-*")) and not any("editor" in line for line in said)
 
 
 def test_the_page_the_browser_opens_on_is_removed_once_the_code_is_used(app, tmp_path, monkeypatch):

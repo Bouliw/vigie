@@ -1778,6 +1778,12 @@ def serve(
             try:
                 # Its real path: Python installed as a Store app writes AppData files elsewhere.
                 address = app.launch_page(url).resolve().as_uri()
+                # The system opens it with the program for .html files, which is not always
+                # a browser.
+                say(
+                    "If an editor shows a page instead of the app, open the address above in "
+                    "your browser (it works once, within two minutes)."
+                )
             except OSError as exc:
                 address = None
                 say(f"The browser was not opened ({exc}): open the address above.")

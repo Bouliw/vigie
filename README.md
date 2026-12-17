@@ -603,7 +603,12 @@ address, as it says when it starts. It does so by itself under WSL, where the
 browser of Windows comes through a relay of the system, and in the Linux of a
 Chromebook. On macOS and Windows, it opens the browser on a page
 of its data folder, readable by you only, that sends the browser on to that
-address, so the address is never in the command line of a program. `vigie shortcut` adds the app's icon (`--remove` to take it away,
+address, so the address is never in the command line of a program. The
+system opens that page with the program it uses for `.html` files: if that is
+an editor rather than a browser, the editor shows the page and the app does not
+open. Open the printed address in your browser instead (from the terminal, or
+from `app.log` for the icon; it works once, within two minutes), or make a
+browser the program for `.html` files. `vigie shortcut` adds the app's icon (`--remove` to take it away,
 `--applications` for `~/Applications` on macOS). `vigie rules` lists the
 rules with their level and techniques. `python -m vigie` works
 too.
