@@ -29,6 +29,7 @@
     "timeline",
     "full_timeline",
     "timeline_omitted",
+    "timeline_head",
     "files",
     "skipped",
     "rule_count",
@@ -117,6 +118,7 @@
     },
     "full_timeline": {"type": "boolean", "description": "True when the timeline lists every event, not only those behind the alerts."},
     "timeline_omitted": {"type": "integer", "minimum": 0, "description": "Events left out of the timeline by its limit."},
+    "timeline_head": {"type": "integer", "minimum": 0, "description": "Events of the timeline before the ones left out, which were between timeline[timeline_head - 1] and timeline[timeline_head]: the timeline keeps the first and the last events beyond its limit. The length of the timeline when none is left out."},
     "files": {
       "type": "array",
       "description": "Every log file read, in the order read.",

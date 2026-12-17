@@ -742,7 +742,8 @@
         "target",
         "relieved",
         "on_path",
-        "observed"
+        "observed",
+        "gain"
       ],
       "description": "A control to raise.",
       "properties": {
@@ -781,6 +782,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "How many of them were seen in the logs."
+        },
+        "gain": {
+          "type": "number",
+          "minimum": 0,
+          "description": "What raising it is worth, by which the priorities are sorted: the sum, over the techniques it relieves, of how common each one is, doubled on the easiest path, tripled when seen in the logs, halved when it only serves the stages before any contact with the organization; rounded to 3 decimals."
         }
       }
     },
@@ -793,7 +799,9 @@
         "counts",
         "blocked_at",
         "improved",
-        "worsened"
+        "worsened",
+        "newly_assessed",
+        "no_longer_assessed"
       ],
       "description": "The change of one knowledge base since the baseline. Each pair is [before, after].",
       "properties": {
@@ -885,6 +893,20 @@
         "worsened": {
           "type": "array",
           "description": "Techniques now easier for an attacker, sorted.",
+          "items": {
+            "$ref": "#/$defs/techniqueId"
+          }
+        },
+        "newly_assessed": {
+          "type": "array",
+          "description": "Techniques with no level in the baseline (no control in place, or not assessed) that have one now: a control rated or added. Sorted.",
+          "items": {
+            "$ref": "#/$defs/techniqueId"
+          }
+        },
+        "no_longer_assessed": {
+          "type": "array",
+          "description": "Techniques with a level in the baseline that have none now (no control in place, or not assessed): a control left blank or removed. Sorted.",
           "items": {
             "$ref": "#/$defs/techniqueId"
           }

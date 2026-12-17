@@ -141,12 +141,12 @@ branch or a release; the files themselves are the ones shipped in the package.
 | `frameworks[].path[]` | The easiest path, stage by stage up to where it is blocked: `stage` (name), `stage_id`, `stage_shortname`, the easiest `technique` and its `name`, its `status`, and `why` |
 | `frameworks[].path[].why` | Why the stage has its status: the `step` (the technique, its status and level, the rule and the `computation`, its `mitigations` with their levels and the `controls` that implement them, the controls that counter it `direct`ly or relate to it as threat `context`, each with its `link`: `source`, `status`, `confidence`, `basis`, `ref`, `role` `counter` or `context`, and `validated_by`, `validated_on`, `notes` when a mapping library gives them), and the techniques the controls hinder at the stage (`countered`) |
 | `frameworks[].techniques{id}` | Every technique: `status`, `level` (or null), `controls` bearing on it, `observed` alerts, `detected` rules, `name` |
-| `priorities[]` | What to raise first, at most 12: `control`, `title`, `current` level, `target` level (80% of the scale, rounded up), techniques `relieved`, how many `on_path` and `observed` |
+| `priorities[]` | What to raise first, at most 12: `control`, `title`, `current` level, `target` level (80% of the scale, rounded up), techniques `relieved`, how many `on_path` and `observed`, and the `gain` they are sorted by (each technique relieved by how common it is, double on the easiest path, triple when seen in the logs, half before any contact) |
 | `observed`, `observed_open` | Alerts per technique in the logs crossed with the assessment; the techniques seen and left open |
 | `warnings`, `unknown_ids` | What could not be read in the questionnaire; ids the bundled MITRE data does not know |
 | `profile` | The threat profile (`label`, `sector`, `groups`), or null |
 | `detection` | The detection rules checked (`source`) and the `blind_spots`, techniques left open that no rule detects; or null |
-| `comparison` | Since a baseline: per framework `[before, after]` pairs of `exposure_index`, `counts` and `blocked_at`, techniques `improved` and `worsened`; the `controls` whose maturity changed; or null |
+| `comparison` | Since a baseline: per framework `[before, after]` pairs of `exposure_index`, `counts` and `blocked_at`, techniques `improved` and `worsened`, techniques `newly_assessed` (a level now, none before) and `no_longer_assessed` (the reverse); the `controls` whose maturity changed; or null |
 | `suggested{control id}[]` | Mitigations proposed from a control's wording (`--map`) that count: `mitigation`, `confidence` (`likely`, `possible`), the `terms` it rests on |
 
 The exposure index is the mean of `1 - level / scale` over the assessed techniques
@@ -176,7 +176,7 @@ unless asked for `"detail": "full"`.
 | `owasp[]` | The OWASP Top 10 lists with the entries the alerts map to and the rules behind them |
 | `rules[]` | Each rule that fired: its metadata, how many alerts, first and last seen |
 | `alerts[]` | Most severe first: the `rule`, its `attack`, `atlas` and `owasp` mappings, `first_seen`, `last_seen`, `hosts`, the correlation `group`, `event_count` and up to 10 events of `evidence` |
-| `timeline[]` | Events in time order, those behind the alerts (all with `--full-timeline`), `timeline_omitted` beyond the limit |
+| `timeline[]` | Events in time order, those behind the alerts (all with `--full-timeline`); beyond the limit its first and last events, `timeline_omitted` counting those left out between the first `timeline_head` and the rest |
 | `files[]`, `skipped`, `rule_count`, `rule_errors` | What was read (path relative to the analyzed folder, format, events, parser warnings), not read, loaded and rejected |
 | `watch_started`, `refresh` | Set by `vigie watch` only; null and 0 for `vigie analyze` |
 | `alert_count` | Length of `alerts` |
