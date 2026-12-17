@@ -52,7 +52,7 @@ from vigie.assess.questionnaire import (
 from vigie.assess.suggest import merge_keywords, raw_keywords
 from vigie.assess.trace import SHORT, fingerprint
 from vigie.demo import DEMOS
-from vigie.i18n import DEFAULT_LANG, Texts, format_number, namespace, normalize_lang, text
+from vigie.i18n import DEFAULT_LANG, Texts, format_number, namespace
 from vigie.packs import Pack, encode, template_values, texts_of
 from vigie.packs.theme import default_theme, report_theme
 from vigie.report.render import md
@@ -816,19 +816,25 @@ def _framework_dict(result: FrameworkResult, assessment: Assessment) -> dict[str
     }
 
 
-def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
-    """A summary in Markdown, in ``lang`` ("en" or "fr"); MITRE's texts stay in English.
+def render_markdown(
+    assessment: Assessment, lang: str = DEFAULT_LANG, pack: Pack | None = None
+) -> str:
+    """A summary in Markdown, in ``lang`` ("en", "fr", or a language ``pack`` adds), with
+    the pack's words where it gives them, as the page has them; MITRE's texts stay in
+    English.
 
     Text that comes from the questionnaire or a file (titles, ids, ratings, warnings) is
     escaped with :func:`md`, so it cannot open a link, an image or a table of its own."""
-    lang = normalize_lang(lang) or DEFAULT_LANG
+    texts = Texts(lang, NAMESPACES, **texts_of(pack))
+    lang = texts.lang
 
     def tr(key: str, **args: Any) -> str:
-        return text(f"assess.{key}", lang, **args)
+        return texts.tx(f"assess.{key}", **args)
 
     q = assessment.questionnaire
     title = q.title or DEFAULT_TITLE
-    title = text(TITLE_KEYS[title], lang) if title in TITLE_KEYS else title
+    key = _title_key(title, pack)
+    title = texts.tx(key) if key else title
     lines = [f"# {md(title)}", ""]
     lines.append(
         tr("md.answered", n=q.answered, total=len(q.controls), scale=q.scale)
@@ -840,7 +846,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
         )
     )
     lines.append("")
-    lines.extend(_trace_lines(trace_of(assessment), lang))
+    lines.extend(_trace_lines(trace_of(assessment), texts))
     if q.ratings:
         read = ", ".join(f"{md(word)} = {_level(level, lang)}" for word, level in q.ratings.items())
         lines.append(tr("md.ratings", list=read))
@@ -853,7 +859,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
         lines.append("")
     if assessment.profile:
         profile = assessment.profile
-        who = _profile_who(assessment, lang)
+        who = _profile_who(assessment, texts)
         lines.append(tr("md.profile", who=md(who), n=len(profile.groups)))
         lines.append("")
     if assessment.convictions is not None:
@@ -866,7 +872,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
             )
         )
         lines.append("")
-    lines.extend(_comparison_lines(assessment, lang))
+    lines.extend(_comparison_lines(assessment, texts))
     for result in assessment.frameworks:
         framework = result.framework
         scope = SCOPE_KEYS.get(framework.scope)
@@ -902,7 +908,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
             status = tr(f"status.{stage.status}")
             lines.append(f"| {md(stage.stage.name)} | {technique} | {status} | {also or '-'} |")
         lines.append("")
-        lines.extend(_why_lines(assessment, result, lang))
+        lines.extend(_why_lines(assessment, result, texts))
     if assessment.priorities:
         lines.append(f"## {tr('prio.title')}")
         lines.append("")
@@ -946,13 +952,13 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
             )
         lines.append("")
     if assessment.detection is not None:
-        lines.extend(_blind_spot_lines(assessment, lang))
+        lines.extend(_blind_spot_lines(assessment, texts))
     if q.warnings or assessment.unknown_ids:
         lines.append(f"## {tr('md.warnings')}")
         lines.append("")
         for warning in q.warnings:
             known = _warning_text(warning)
-            lines.append("- " + md(text(known["t"], lang, **known["a"]) if known else warning))
+            lines.append("- " + md(texts.tx(known["t"], **known["a"]) if known else warning))
         if assessment.unknown_ids:
             lines.append(tr("md.unknown_ids", ids=", ".join(md(i) for i in assessment.unknown_ids)))
         lines.append("")
@@ -964,20 +970,20 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _profile_who(assessment: Assessment, lang: str) -> str:
+def _profile_who(assessment: Assessment, texts: Texts) -> str:
     """Whose techniques the threat profile keeps, as a sentence says it."""
     profile = assessment.profile
     assert profile is not None
     knowledge = assessment.knowledge
     if profile.sector:
         sector = knowledge.sectors.get(profile.sector, profile.sector)
-        return text("assess.profile.sector_inline", lang, sector=sector)
+        return texts.tx("assess.profile.sector_inline", sector=sector)
     names = sorted(
         (group.name for group in knowledge.groups if group.id in profile.groups), key=str.casefold
     )
     if len(names) <= 4:
         return ", ".join(names)
-    return text("assess.profile.and_more", lang, names=", ".join(names[:4]), n=len(names) - 4)
+    return texts.tx("assess.profile.and_more", names=", ".join(names[:4]), n=len(names) - 4)
 
 
 # The names of the rule sets and data in the trace, as the summary says them.
@@ -991,9 +997,9 @@ TRACE_RULE_KEYS = {
 _RULES_COUNT = re.compile(r"(\d+) rules, (.+)")
 
 
-def _trace_lines(trace: dict[str, Any], lang: str = DEFAULT_LANG) -> list[str]:
+def _trace_lines(trace: dict[str, Any], texts: Texts) -> list[str]:
     def tr(key: str, **args: Any) -> str:
-        return text(f"assess.{key}", lang, **args)
+        return texts.tx(f"assess.{key}", **args)
 
     lines = [f"## {tr('md.trace_title')}", ""]
     lines.append(
@@ -1027,11 +1033,12 @@ def _trace_lines(trace: dict[str, Any], lang: str = DEFAULT_LANG) -> list[str]:
     return lines
 
 
-def _computation_text(why: dict[str, Any], lang: str) -> str:
-    """The sentence of explain()'s computation, in ``lang``."""
+def _computation_text(why: dict[str, Any], texts: Texts) -> str:
+    """The sentence of explain()'s computation, in the language of ``texts``."""
+    lang = texts.lang
 
     def tr(key: str, **args: Any) -> str:
-        return text(f"assess.{key}", lang, **args)
+        return texts.tx(f"assess.{key}", **args)
 
     status = why["status"]
     if status == "unpreventable":
@@ -1043,7 +1050,7 @@ def _computation_text(why: dict[str, Any], lang: str) -> str:
     levels += [d["maturity"] for d in why["direct"] if d["maturity"] is not None]
     scale = why["scale"]
     ratio = level / scale
-    pct = lambda value: _percent(value, lang)  # noqa: E731
+    pct = lambda value: _percent(value, texts)  # noqa: E731
     band = (
         tr("md.band_below", pct=pct(FACILITATED_BELOW))
         if ratio < FACILITATED_BELOW - EPSILON
@@ -1063,17 +1070,16 @@ def _computation_text(why: dict[str, Any], lang: str) -> str:
     )
 
 
-def _percent(value: float, lang: str) -> str:
-    return text("assess.md.pct", lang, n=round(100 * value))
+def _percent(value: float, texts: Texts) -> str:
+    return texts.tx("assess.md.pct", n=round(100 * value))
 
 
-def _why_lines(
-    assessment: Assessment, result: FrameworkResult, lang: str = DEFAULT_LANG
-) -> list[str]:
+def _why_lines(assessment: Assessment, result: FrameworkResult, texts: Texts) -> list[str]:
     """Why each stage of the path takes its technique: from the questionnaire to the status."""
+    lang = texts.lang
 
     def tr(key: str, **args: Any) -> str:
-        return text(f"assess.{key}", lang, **args)
+        return texts.tx(f"assess.{key}", **args)
 
     lines = [f"### {tr('md.why_title', fw=result.framework.label)}", ""]
     for stage in result.path:
@@ -1088,7 +1094,7 @@ def _why_lines(
                 id=step.technique.id,
                 name=md(step.technique.name),
                 status=tr(f"status.{why['status']}").lower(),
-                computation=_computation_text(why, lang),
+                computation=_computation_text(why, texts),
             )
         )
         for mitigation in why["mitigations"]:
@@ -1157,64 +1163,62 @@ SOURCE_KEYS = ("questionnaire", "expert", "library", "reference", "wording")
 BLIND_SPOT_LIMIT = 25
 
 
-def _source_text(assessment: Assessment, lang: str) -> str:
+def _source_text(assessment: Assessment, texts: Texts) -> str:
     known = _detection_text(assessment.detection_source)
     if known:
         args = dict(known["a"])
         if "paths" in args:
             args["paths"] = md(args["paths"])
-        return text(known["t"], lang, **args)
-    return md(assessment.detection_source) or text("assess.source.default", lang)
+        return texts.tx(known["t"], **args)
+    return md(assessment.detection_source) or texts.tx("assess.source.default")
 
 
-def _blind_spot_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[str]:
+def _blind_spot_lines(assessment: Assessment, texts: Texts) -> list[str]:
     spots = assessment.blind_spots
-    source = _source_text(assessment, lang)
-    lines = [f"## {text('assess.blind.title', lang)}", ""]
+    source = _source_text(assessment, texts)
+    lines = [f"## {texts.tx('assess.blind.title')}", ""]
     if not spots:
-        lines += [text("assess.md.blind_all", lang, source=source), ""]
+        lines += [texts.tx("assess.md.blind_all", source=source), ""]
         return lines
-    lines.append(text("assess.md.blind_intro", lang, n=len(spots), source=source))
+    lines.append(texts.tx("assess.md.blind_intro", n=len(spots), source=source))
     lines.append("")
     ranked = sorted(spots, key=lambda t: (-t.technique.weight, t.technique.id))
     for technique in ranked[:BLIND_SPOT_LIMIT]:
-        status = text(f"assess.status.{technique.status}", lang).lower()
+        status = texts.tx(f"assess.status.{technique.status}").lower()
         lines.append(
-            text(
+            texts.tx(
                 "assess.md.blind_item",
-                lang,
                 id=technique.technique.id,
                 name=md(technique.technique.name),
                 status=status,
             )
         )
     if len(ranked) > BLIND_SPOT_LIMIT:
-        lines.append(text("assess.md.and_more", lang, n=len(ranked) - BLIND_SPOT_LIMIT))
+        lines.append(texts.tx("assess.md.and_more", n=len(ranked) - BLIND_SPOT_LIMIT))
     lines.append("")
     return lines
 
 
-def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[str]:
+def _comparison_lines(assessment: Assessment, texts: Texts) -> list[str]:
     if assessment.baseline is None:
         return []
-    title = assessment.baseline.questionnaire.title or text("assess.since.previous", lang)
-    lines = [f"## {text('assess.since.title', lang, title=md(title))}", ""]
+    lang = texts.lang
+    title = assessment.baseline.questionnaire.title or texts.tx("assess.since.previous")
+    lines = [f"## {texts.tx('assess.since.title', title=md(title))}", ""]
     for change in assessment.comparison():
         delta = change.index_change
         index = (
-            text("assess.md.not_comparable", lang)
+            texts.tx("assess.md.not_comparable")
             if delta is None
-            else text(
+            else texts.tx(
                 "assess.md.index_change",
-                lang,
                 before=change.index_before,
                 after=change.index_after,
                 delta=f"{delta:+d}",
             )
         )
-        line = text(
+        line = texts.tx(
             "assess.md.since_line",
-            lang,
             fw=change.label,
             index=index,
             before=change.counts_before["facilitated"],
@@ -1223,9 +1227,8 @@ def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
             worsened=len(change.worsened),
         )
         if change.newly_assessed or change.no_longer_assessed:
-            line += text(
+            line += texts.tx(
                 "assess.md.since_moved",
-                lang,
                 newly=len(change.newly_assessed),
                 gone=len(change.no_longer_assessed),
             )
@@ -1233,7 +1236,7 @@ def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
     changed = assessment.changed_controls()
     if changed:
         lines.append("")
-        lines.append(text("assess.md.controls_head", lang))
+        lines.append(texts.tx("assess.md.controls_head"))
         lines.append("|---|---|---|")
         for control, before, after in changed:
             lines.append(

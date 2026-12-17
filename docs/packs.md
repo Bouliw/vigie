@@ -24,8 +24,9 @@ folder's pack, then the one bundled in the app. `--pack` and `VIGIE_PACK` name
 a folder, a .zip, or the `vigie-pack.json` of a folder. A pack named by `--pack` or
 `VIGIE_PACK`, or bundled, that cannot be used stops the command with the reason;
 one in the data folder is left aside with a warning, so that a bad file there
-never stops Vigie. The pages are written in the pack's `default_locale` unless
-`--lang` (or, in the app, the user's choice) says otherwise.
+never stops Vigie. The pages, and the Markdown summary of `vigie assess`, are
+written in the pack's `default_locale` and with its texts, unless `--lang` (or,
+in the app, the user's choice) says otherwise.
 
 ```bash
 vigie pack check ./my-pack            # what it holds; --strict also fails on warnings

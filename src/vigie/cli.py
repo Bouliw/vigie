@@ -929,7 +929,8 @@ def _analyze(args: argparse.Namespace) -> int:
         raise UsageError(f"--timeline-limit expects a positive number, got {args.timeline_limit}")
     if args.open and "html" not in formats:
         raise UsageError("--open opens the HTML report", "add html to --format, e.g. html,json")
-    pack = _pack(args.pack) if "html" in formats else None
+    # Only the page takes the pack, but a language it adds is one --lang may name.
+    pack = _pack(args.pack) if "html" in formats or args.lang else None
     lang = _lang(args.lang, pack)
     ruleset = _load_ruleset(args.rules, console)
 
@@ -1476,7 +1477,8 @@ def _assess(args: argparse.Namespace) -> int:
             # The page applies the links files to a questionnaire it reads, as here.
             text = render(assessment, lang=lang, pack=pack, library=records)
         else:
-            text = render(assessment) if fmt == "json" else render(assessment, lang=lang)
+            # The summary has the pack's words too, as the page has them.
+            text = render(assessment) if fmt == "json" else render(assessment, lang, pack)
         safeio.write_text(path, text)
         written.append(path)
     _assessment_summary(console, assessment, logs is not None)

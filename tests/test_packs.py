@@ -794,6 +794,55 @@ def test_the_texts_of_a_pack_reach_the_terminal_as_text(pack_dir, tmp_path, caps
     shown(capsys.readouterr().err)
 
 
+def _german(pack_dir: Path) -> None:
+    """A pack written in German: its default language, with a few of Vigie's texts."""
+    (pack_dir / "locales" / "de.json").write_text(
+        json.dumps(
+            {
+                "_name": "Deutsch",
+                "assess.md.statuses_title": "Was die Status bedeuten",
+                "assess.md.answered": {
+                    "one": "{n} von {total} Kontrollen beantwortet, Skala 0-{scale}.",
+                    "other": "{n} von {total} Kontrollen beantwortet, Skala 0-{scale}.",
+                },
+                "pack.questionnaires.short-interview.title": "Kurzes Interview",
+            }
+        ),
+        encoding="utf-8",
+    )
+    data = manifest(pack_dir)
+    data["locales"] = {"fr": "locales/fr.json", "de": "locales/de.json"}
+    data["default_locale"] = "de"
+    write_manifest(pack_dir, data)
+
+
+def test_the_markdown_summary_speaks_the_pack_language(pack_dir, tmp_path):
+    _german(pack_dir)
+    output = tmp_path / "out"
+    args = ["--questionnaire", "short-interview", "--format", "md", "--no-open"]
+    assert run("assess", "--pack", str(pack_dir), *args, "-o", str(output)) == 0
+    summary = (output / "assessment.md").read_text(encoding="utf-8")
+    assert summary.startswith("# Kurzes Interview\n")
+    assert "## Was die Status bedeuten" in summary
+    assert "von 12 Kontrollen beantwortet, Skala 0-5." in summary
+    assert "\n## Trace\n" in summary  # what the pack leaves out, in Vigie's English
+    assert run("assess", "--pack", str(pack_dir), *args, "--lang", "fr", "-o", str(output)) == 0
+    french = (output / "assessment.md").read_text(encoding="utf-8")
+    assert french.startswith("# Entretien court (exemple)\n")  # the pack's French title
+    assert "\n## Ce que signifient les statuts\n" in french
+
+
+def test_analyze_takes_a_language_the_pack_adds_for_any_format(pack_dir, tmp_path):
+    from vigie.demo import DEMO_LOGS, DEMO_YEAR
+
+    _german(pack_dir)
+    output = tmp_path / "report"
+    common = ["analyze", str(DEMO_LOGS), "--year", str(DEMO_YEAR), "--plain", "-o", str(output)]
+    assert run(*common, "--pack", str(pack_dir), "--lang", "de", "--format", "md") == 0
+    assert (output / "report.md").is_file()
+    assert run(*common, "--lang", "de", "--format", "md") == 2  # without the pack, no German
+
+
 def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
     """A pack's texts, by the keys of Vigie's catalogs: a text keeps the placeholders of its
     English, a count its two forms, markup only where the English has it, without
