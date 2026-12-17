@@ -189,7 +189,10 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   (`_check_token`, `DOCUMENT`). Browsers send the cookies of 127.0.0.1 to every
   port of it, so another local web server can see it: with it alone, nobody
   can start an analysis, read a path, upload, ask a model or open the user's
-  browser and file manager.
+  browser and file manager. Such a server can also set a cookie of the same
+  name, which the browser may send first: every cookie of that name is looked
+  at (`_has_session`), so it cannot lock the user out. A code is compared as
+  bytes, whatever characters it holds (`redeem`).
 - Every API request needs the `X-Vigie-Token` header, which another site
   cannot set, reads included. A foreign `Origin` is refused (`_check_token`).
 - No CORS header is sent. Bodies have size limits. Pages carry a strict CSP
@@ -217,7 +220,10 @@ follow, is opened by its address alone, which holds the 96 random bits of the
 watch. The standalone `report.html` carries a CSP of its own, as
 `assessment.html` does.
 
-Tests: `test_ui.py` (section "Who may talk to it",
+Tests: `test_ui.py` (section "Who may talk to it": the token, the cookie and
+a cookie of the same name from another server, the code and the page the
+browser is opened on, DNS rebinding `Host` values, no CORS header, changes that
+need the header, the pages' frame and cache rules;
 `test_pages_showing_log_content_are_sandboxed`,
 `test_the_report_asks_the_app_and_never_reads_its_page`,
 `test_the_tour_asks_the_frames_and_never_reads_them`),

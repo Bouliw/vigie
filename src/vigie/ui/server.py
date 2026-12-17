@@ -665,8 +665,10 @@ class App:
 
     def redeem(self, code: str) -> bool:
         """Whether ``code`` is a bootstrap code still good; it is burned either way."""
+        # Compared as bytes: compare_digest refuses a str with characters past ASCII.
+        given = code.encode("utf-8", "backslashreplace")
         with self._lock:
-            found = next((c for c in self._codes if hmac.compare_digest(c, code)), None)
+            found = next((c for c in self._codes if hmac.compare_digest(c.encode(), given)), None)
             end = self._codes.pop(found, 0.0) if found is not None else 0.0
         return end > time.monotonic()
 
@@ -987,11 +989,17 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(HTTPStatus.FORBIDDEN, "cross-origin request")
 
     def _has_session(self) -> bool:
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == self.app.cookie:
-                return hmac.compare_digest(value.encode(), self.app.session.encode())
-        return False
+        """Whether a cookie named after the app holds its session. Any server on 127.0.0.1
+        can set a cookie of that name (with a longer path, the browser sends it first), so
+        each one is looked at."""
+        session = self.app.session.encode()
+        found = False
+        for header in self.headers.get_all("Cookie") or []:
+            for part in header.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == self.app.cookie:
+                    found |= hmac.compare_digest(value.encode(), session)
+        return found
 
     def _bootstrap(self, code: str) -> None:
         """The address the browser opened: its code, good once, gives the page with the

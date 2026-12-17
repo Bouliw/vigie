@@ -130,6 +130,140 @@ def test_the_cookie_opens_pages_and_streams_never_the_api(app):
     assert events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][0] == "done"
 
 
+def test_a_cookie_of_the_same_name_from_another_server_does_not_lock_the_app_out(app):
+    # Any server on 127.0.0.1 can set a cookie named after the app; with a longer path, the
+    # browser sends it first.
+    for header in (
+        f"{app.cookie}=planted; {app.cookie}={SESSION}",
+        f"{app.cookie}={SESSION}; {app.cookie}=planted",
+        f"other=1; {app.cookie}=; {app.cookie}={SESSION}",
+    ):
+        response, _ = request(app, "GET", "/", token=None, headers={"Cookie": header})
+        assert response.status == 200, header
+    for header in (
+        f"{app.cookie}=planted; {app.cookie}={TOKEN}",
+        f"vigie-1={SESSION}",
+        f"{app.cookie}x={SESSION}",
+    ):
+        response, _ = request(app, "GET", "/", token=None, headers={"Cookie": header})
+        assert response.status == 403, header
+
+
+def test_changes_need_the_header_not_only_the_cookie(app):
+    # A page of another site can make the browser send the cookie, never this header.
+    for method, path in (
+        ("POST", "/api/analyses"),
+        ("PUT", "/api/settings"),
+        ("POST", "/api/watches"),
+        ("POST", "/api/uploads"),
+        ("POST", "/api/reports/20260101-000000-abcdef/open"),
+        ("DELETE", "/api/reports/20260101-000000-abcdef"),
+    ):
+        # No body: refused before it is read, and a body left unread resets the connection.
+        response, _ = request(app, method, path, token=None, cookie=SESSION)
+        assert response.status == 403, path
+    assert app.analyses == {} and app.watches == {} and app.opened == []
+    # The header itself, sent from another origin or from a sandboxed page (Origin: null),
+    # is refused too.
+    for origin in ("https://evil.example", "null", "http://127.0.0.1:1"):
+        response, _ = request(
+            app, "POST", "/api/heartbeat", cookie=SESSION, headers={"Origin": origin}
+        )
+        assert response.status == 403, origin
+    for origin in (f"http://localhost:{app.port}", f"http://127.0.0.1:{app.port}"):
+        response, _ = request(app, "POST", "/api/heartbeat", {}, headers={"Origin": origin})
+        assert response.status == 200, origin
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "evil.example",
+        "evil.example:{port}",
+        "127.0.0.1:1",
+        "",
+        "192.168.1.5:{port}",
+        "127.0.0.1.evil.example:{port}",
+        "127.0.0.1:{port}.evil.example",
+        "localhost.:{port}",
+        "[::1]:{port}",
+    ],
+)
+def test_other_host_names_are_refused(app, host):
+    # DNS rebinding: a name of the attacker's now resolves to 127.0.0.1, so its page talks
+    # to the app as its own origin; the Host header still names it.
+    sent = host.format(port=app.port) or " "
+    code = app.new_code()
+    for path, kwargs in (
+        ("/api/state", {}),
+        ("/", {"token": None, "cookie": SESSION}),
+        (f"/?code={code}", {"token": None}),
+    ):
+        response, page = request(app, "GET", path, host=sent, **kwargs)
+        assert response.status == 403, path
+        assert TOKEN.encode() not in page and response.getheader("Set-Cookie") is None
+    assert app.redeem(code)  # refused before the code was looked at: still good
+
+
+def test_localhost_is_accepted(app):
+    for host in (f"localhost:{app.port}", f"LOCALHOST:{app.port}", f"127.0.0.1:{app.port}"):
+        assert request(app, "GET", "/api/state", host=host)[0].status == 200, host
+    response, page = request(
+        app, "GET", f"/?code={app.new_code()}", token=None, host=f"localhost:{app.port}"
+    )
+    assert response.status == 200 and f'content="{TOKEN}"'.encode() in page
+
+
+def test_no_cors_headers_ever(app):
+    _, body = request(app, "POST", "/api/analyses", {"source": "sample"})
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done"})[-1][1]
+    code = app.new_code()
+    asked = (
+        ("GET", "/api/state", {}),
+        ("POST", "/api/heartbeat", {}),
+        ("OPTIONS", "/api/state", {"Access-Control-Request-Method": "POST"}),
+        ("GET", "/api/nothing", {}),
+        ("GET", f"/?code={code}", None),
+        ("GET", "/", None),
+        ("GET", f"/api/analyses/{job}/events", None),
+        ("GET", f"/reports/{entry['id']}/report.html", None),
+        ("GET", "/assess/assessment.html", None),
+    )
+    for origin in (f"http://127.0.0.1:{app.port}", "https://evil.example", "null"):
+        for method, path, extra in asked:
+            # None: as a browser loads a page, with the cookie and without the header.
+            token, cookie = (None, SESSION) if extra is None else (TOKEN, None)
+            headers = {"Origin": origin, **(extra or {})}
+            body = {} if method == "POST" else None  # a body left unread resets the connection
+            response, _ = request(
+                app, method, path, body, token=token, cookie=cookie, headers=headers
+            )
+            sent = [name for name, _ in response.getheaders()]
+            assert not [n for n in sent if n.lower().startswith("access-control")], (origin, path)
+
+
+def test_pages_are_protected(app):
+    for response, body in (
+        request(app, "GET", "/", token=None, cookie=SESSION),
+        request(app, "GET", f"/?code={app.new_code()}", token=None),
+    ):
+        assert response.status == 200
+        policy = response.getheader("Content-Security-Policy")
+        assert "frame-ancestors 'none'" in policy and "default-src 'none'" in policy
+        assert response.getheader("X-Frame-Options") == "DENY"
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("X-Content-Type-Options") == "nosniff"
+        assert response.getheader("Referrer-Policy") == "no-referrer"
+        assert b"Drop log files or a folder here" in body
+    # Nothing the app answers is kept by a cache, a refusal of a used code included.
+    for response, _ in (
+        request(app, "GET", "/api/state"),
+        request(app, "GET", "/?code=used", token=None),
+    ):
+        assert response.getheader("Cache-Control") == "no-store"
+
+
 def test_the_opened_address_carries_a_code_good_once(app):
     code = app.new_code()
     response, page = request(app, "GET", f"/?code={code}", token=None)
@@ -203,6 +337,17 @@ def test_the_page_the_browser_opens_on_is_removed_once_the_code_is_used(app, tmp
     assert page.is_file()  # a wrong code changes nothing
     assert request(app, "GET", f"/?code={code}", token=None)[0].status == 200
     assert not page.exists() and app.launch is None
+
+
+def test_a_code_with_any_characters_is_refused_cleanly(app):
+    # compare_digest refuses a str with characters past ASCII: the code is compared as bytes,
+    # and the connection gets its answer instead of a traceback in the log.
+    code = app.new_code()
+    for wrong in ("%C3%A9", "%E2%80%AE", "%FF", "%00", "a" * 300):
+        response, page = request(app, "GET", f"/?code={wrong}", token=None)
+        assert response.status == 403
+        assert "already used or has expired" in json.loads(page)["error"]
+    assert app.redeem(code)
 
 
 def test_pages_showing_log_content_are_sandboxed(app):
