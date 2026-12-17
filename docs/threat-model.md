@@ -234,24 +234,38 @@ folder someone else can write to: `-o` inside a collected evidence tree,
 `./vigie-report` under `/tmp`, a share.
 
 - `safeio.py:write_text` writes every report and output (`vigie analyze`,
-  `demo`, `assess`, `watch`, and the app's report folders and `recent.json`)
-  to a new file with a random name in the same folder, opened exclusively, then
-  renamed over the old one with `os.replace`. A symbolic link planted under an
-  output's name is replaced, its target untouched, and a browser reloading the
-  page never reads half a file.
+  `demo`, `assess`, including `assess --template`, `watch`, and the app's report
+  folders and `recent.json`) to a new file with a random name in the same
+  folder, opened exclusively, then renamed over the old one with `os.replace`.
+  A symbolic link planted under an output's name is replaced, its target
+  untouched, and a browser reloading the page never reads half a file.
+- `safeio.py:check_folder` refuses an existing folder someone else could change:
+  a symbolic link, a folder of another user, or one others may write to (group
+  or other write without the sticky bit; a group named after the user with no
+  one else in it, as Linux distributions make for each user with a umask of 002,
+  is the user's own). `cli.py:_check_output` runs it on `-o` before an
+  analysis starts, and `vigie` stops with an error that asks for another folder.
 - `safeio.py:private_dir` makes every folder Vigie writes to with mode 0700,
   and the new files are 0600: on a shared Linux machine with 0755 home
   folders, other users cannot read reports, `agent.json`, `recent.json`,
-  `app.log` (`standalone.py:open_log`) or `config.json`. Vigie's data and
-  settings folders made 0755 by earlier versions are tightened to 0700 when the
-  app or the standalone program starts. An existing output folder the user
-  chose keeps its rights. The macOS and Linux installer runs under `umask 077`
-  and tightens its data folder and `install.log`. On Windows, these folders
-  inherit the rights of the user's profile.
+  `app.log` (`standalone.py:open_log`) or `config.json`. It makes them one at
+  a time with `os.mkdir`, which fails on anything already there: a folder or a
+  link that appears in between is checked like one that was there, and the
+  mode of a new folder is set through a descriptor opened without following a
+  link. Vigie's data and settings folders made 0755 by earlier versions are
+  tightened to 0700 when the app or the standalone program starts. An existing
+  output folder of the user keeps its rights. The macOS and Linux installer
+  runs under `umask 077` and tightens its data folder and `install.log`.
+- On Windows, none of these checks run and modes mean nothing: Vigie's data and
+  settings folders inherit the rights of the user's profile, and a folder given
+  with `-o` outside the profile (`C:\Users\Public`, a share) inherits the rights
+  of the folder it is in, which may let other users read the reports.
 - Tests: `test_output_files.py` (links planted under every output name of
   `analyze`, `assess`, `watch` and the app, pointing at the analyst's
   `authorized_keys`; the modes of reports, of the app's data folder, reports
-  and log, and of the settings, under a 022 umask).
+  and log, and of the settings, under a 022 umask; folders of another user,
+  writable by others, or links, refused; a link planted while Vigie makes its
+  folders).
 
 ### 9. Programs Vigie starts on Windows
 

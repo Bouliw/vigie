@@ -26,7 +26,8 @@ invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
 through a new private file renamed over the old one, so that a symbolic link planted
 in an output folder is replaced, never followed; :func:`private_dir` makes the folders
-outputs go to, readable by the user only.
+outputs go to, readable by the user only, and refuses an existing one that someone else
+could change.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import io
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 import zipfile
@@ -174,32 +176,98 @@ def _mark(match: re.Match[str], pattern: re.Pattern[str]) -> str:
 # --- Files written by Vigie -------------------------------------------------------------
 
 
+class UnsafeFolder(OSError):
+    """A folder Vigie would write to that someone else could change: the message says why."""
+
+
 def private_dir(path: Path, *, tighten: bool = False) -> Path:
     """``path``, made if missing, with the folders it needs, readable by the user only.
 
     Each folder Vigie makes gets mode 0700, whatever the umask: on a shared machine
     with 0755 home folders, other users cannot list or read reports, evidence or logs.
-    ``tighten`` also takes group and other rights away from an existing folder: for
-    Vigie's own data and settings folders, which earlier versions made 0755. A folder
-    the user chose and that exists (``-o .``) is left as it is. Modes mean nothing on
-    Windows, where these folders inherit the rights of the user's profile.
+    A folder that exists must be the user's own (:func:`check_folder`), and a folder
+    the user chose (``-o .``) keeps its rights. ``tighten`` takes group and other rights
+    away from an existing folder instead of refusing it for them: for Vigie's own data
+    and settings folders, which earlier versions made 0755 or 0775.
+
+    Folders are made one at a time with :func:`os.mkdir`, which fails on anything already
+    there: a folder or a link that appears in between is checked like one that was there,
+    and the mode of a new folder is set through a descriptor opened without following a
+    link. On Windows, none of this: folders inherit the rights of the folder they are in.
     """
     missing = []
     folder = path
-    while not folder.exists() and folder != folder.parent:
+    while not os.path.lexists(folder) and folder != folder.parent:
         missing.append(folder)
         folder = folder.parent
+    if not missing:
+        check_folder(path, others_may_write=tighten)
+        if tighten:
+            _make_private(path)
     for folder in reversed(missing):
-        folder.mkdir(mode=0o700, exist_ok=True)
-        _chmod(folder, 0o700)  # mkdir's mode goes through the umask; 0700 is meant
-    if tighten and not missing and path.stat().st_mode & 0o077:
-        _chmod(path, 0o700)
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:  # made in between: by someone else, or by another thread
+            check_folder(folder)
+            continue
+        _make_private(folder)  # mkdir's mode goes through the umask; 0700 is meant
     return path
 
 
-def _chmod(path: Path, mode: int) -> None:
-    if os.name != "nt":
-        path.chmod(mode)
+def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
+    """Refuse, with :class:`UnsafeFolder`, a folder someone else could change.
+
+    That is a symbolic link (planted in a shared folder, it would send Vigie's files
+    elsewhere), what is not a folder, a folder of another user, and, unless
+    ``others_may_write``, a folder others may write to: group or other write without the
+    sticky bit, which keeps them from renaming or deleting what they did not write. Linux
+    distributions give each user a group of their own, with a umask of 002: a folder
+    writable by that group only is the user's alone. Nothing is checked on Windows, where
+    a folder inherits the rights of the one it is in.
+    """
+    if os.name == "nt":
+        return
+    info = os.lstat(folder)
+    if stat.S_ISLNK(info.st_mode):
+        raise UnsafeFolder(f"{folder} is a symbolic link: Vigie writes into a folder, not a link")
+    if not stat.S_ISDIR(info.st_mode):
+        raise UnsafeFolder(f"{folder} is not a folder")
+    if info.st_uid != os.geteuid():
+        raise UnsafeFolder(
+            f"{folder} belongs to another user, who could change what Vigie writes there"
+        )
+    if others_may_write or info.st_mode & stat.S_ISVTX:
+        return
+    if info.st_mode & stat.S_IWOTH or (info.st_mode & stat.S_IWGRP and not _own_group(info)):
+        raise UnsafeFolder(f"other users can write to {folder} and change what Vigie writes there")
+
+
+def _own_group(info: os.stat_result) -> bool:
+    """Whether the group of a folder is the user's own: of the user's name, no one else in it."""
+    import grp
+    import pwd
+
+    try:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+        group = grp.getgrgid(info.st_gid)
+    except KeyError:  # a number with no name
+        return False
+    return group.gr_name == user and set(group.gr_mem) <= {user}
+
+
+def _make_private(folder: Path) -> None:
+    """Mode 0700 for a folder of the user, set without following a link put in its place."""
+    if os.name == "nt":
+        return
+    handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(handle)
+        if info.st_uid != os.geteuid():  # replaced in between by a folder of someone else
+            raise UnsafeFolder(f"{folder} belongs to another user")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(handle, 0o700)
+    finally:
+        os.close(handle)
 
 
 def write_text(path: Path, text: str, *, errors: str = "strict") -> None:

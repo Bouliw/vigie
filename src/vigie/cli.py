@@ -134,6 +134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except WatchError as exc:
         _error(str(exc), None)
         return 1
+    except safeio.UnsafeFolder as exc:
+        _error(str(exc), "write to a folder of your own instead (for reports: -o)")
+        return EXIT_USAGE
     except BrokenPipeError:
         # Output piped into a command that stopped reading, such as head: stop quietly.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
@@ -803,6 +806,10 @@ def _check_output(output: Path) -> None:
             f"--output must be a folder, {output} is a file",
             "give a folder, new or existing, for example: -o ./vigie-report",
         )
+    if os.path.lexists(output):
+        # Before the analysis: a folder of another user, or one others may write to, is
+        # refused (a report written there could be changed or replaced).
+        safeio.check_folder(output)
 
 
 def _header(console: Console, text: str) -> None:
@@ -1262,12 +1269,12 @@ def _write_template_file(questionnaire: questionnaires.Questionnaire, path: Path
             indent=2,
             ensure_ascii=False,
         )
-        path.write_text(text + "\n", encoding="utf-8")
+        safeio.write_text(path, text + "\n")
     else:
         # A byte order mark, so Excel opens the file as UTF-8; cells that a spreadsheet would
         # read as formulas are neutralized (vigie.safeio.csv_text).
         rows = questionnaires.to_rows(questionnaire)
-        path.write_text("\ufeff" + safeio.csv_text(rows), encoding="utf-8")
+        safeio.write_text(path, "\ufeff" + safeio.csv_text(rows))
 
 
 def _mapped_csv(
