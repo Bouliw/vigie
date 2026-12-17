@@ -188,7 +188,12 @@ def check_assess(program: Path, work: Path, env: dict[str, str]) -> None:
     if code != 0 or not page.is_file() or not results.is_file():
         raise Failed(f"vigie assess --demo: exit code {code}, page written: {page.is_file()}")
     data = json.loads(results.read_text(encoding="utf-8"))
-    if data["controls"]["answered"] != 86 or not data["observed_open"]:
+    controls = data["controls"]
+    if (
+        not controls["answered"]
+        or controls["answered"] != controls["total"]
+        or not data["observed_open"]
+    ):
         raise Failed("the assessment demo has no answers or no alert crossed with them")
     note("Assess", f"assessment.html of {page.stat().st_size:,} bytes")
 

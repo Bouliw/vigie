@@ -371,34 +371,32 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "::notice title=Windows signing::$mode"
-      - name: Make a throwaway certificate (test-signing)
-        if: steps.signing.outputs.mode == 'test'
-        run: |
-          $dir = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP signing)
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Vigie test signing' `
-            -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
-          $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
-          "::add-mask::$password"
-          $secure = ConvertTo-SecureString $password -AsPlainText -Force
-          Export-PfxCertificate -Cert $cert -FilePath "$dir\certificate.pfx" -Password $secure | Out-Null
-          Set-Content -NoNewline "$dir\certificate-password" $password
-          # A self-signed signature verifies once its certificate is trusted: on this runner only.
-          Export-Certificate -Cert $cert -FilePath "$dir\test-root.cer" | Out-Null
-          Import-Certificate -FilePath "$dir\test-root.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
       - name: Import the signing certificate
         id: certificate
         if: steps.signing.outputs.mode == 'pfx' || steps.signing.outputs.mode == 'test'
         env:
+          MODE: ${{ steps.signing.outputs.mode }}
           CERTIFICATE_PFX: ${{ steps.signing.outputs.mode == 'pfx' && secrets.WINDOWS_CERTIFICATE_PFX || '' }}
           CERTIFICATE_PASSWORD: ${{ steps.signing.outputs.mode == 'pfx' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
         run: |
           $dir = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP signing)
           $pfx = Join-Path $dir certificate.pfx
-          if ($env:CERTIFICATE_PFX) {
+          if ($env:MODE -eq 'test') {
+            # A throwaway certificate, made here, then imported from a PFX as a real one is.
+            $made = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Vigie test signing' `
+              -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+            $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+            "::add-mask::$password"
+            $secure = ConvertTo-SecureString $password -AsPlainText -Force
+            Export-PfxCertificate -Cert $made -FilePath $pfx -Password $secure | Out-Null
+            # A self-signed signature verifies once its certificate is trusted: on this runner only.
+            $root = Join-Path $dir test-root.cer
+            Export-Certificate -Cert $made -FilePath $root | Out-Null
+            Import-Certificate -FilePath $root -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+            Remove-Item -LiteralPath $made.PSPath -DeleteKey
+          } else {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_PFX))
             $password = $env:CERTIFICATE_PASSWORD
-          } else {
-            $password = Get-Content -Raw (Join-Path $dir certificate-password)
           }
           $secure = ConvertTo-SecureString $password -AsPlainText -Force
           $imported = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure
