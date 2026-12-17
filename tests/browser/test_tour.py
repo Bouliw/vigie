@@ -57,6 +57,17 @@ def bubble(page) -> dict:
     )
 
 
+def saved_settings(page) -> dict:
+    """The settings the server keeps, read with the token the page holds."""
+    return json.loads(
+        page.evaluate(
+            "fetch('/api/settings',"
+            " {headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}})"
+            ".then(r => r.text())"
+        )
+    )
+
+
 def inside_viewport(box: dict) -> bool:
     return (
         box["x"] >= 0 and box["y"] >= 0 and box["right"] <= box["vw"] and box["bottom"] <= box["vh"]
@@ -80,7 +91,7 @@ def test_first_launch_offers_the_tour_then_never_again(session):
     page.reload()
     page.wait_for_timeout(600)
     assert not page.locator("#welcome").evaluate("d => d.open")
-    settings = json.loads(page.evaluate("fetch('/api/settings', {headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}}).then(r => r.text())"))
+    settings = saved_settings(page)
     assert settings["tour_seen"] is True
 
 
@@ -189,7 +200,7 @@ def test_the_welcome_dialog_switches_language(session):
     page.check('#welcome input[value="fr"]')
     assert page.locator("#welcome-title").inner_text().startswith("Vigie montre")
     assert page.evaluate("document.documentElement.lang") == "fr"
-    settings = json.loads(page.evaluate("fetch('/api/settings', {headers: {'X-Vigie-Token': localStorage.getItem('vigie-token')}}).then(r => r.text())"))
+    settings = saved_settings(page)
     assert settings["lang"] == "fr"
 
 
@@ -239,6 +250,115 @@ def test_try_with_an_example_opens_the_chosen_one(session):
     page.click("#tour-try")
     page.wait_for_function("() => VigieApp.view() === 'results'", timeout=60000)
     assert page.locator("#results-title").inner_text() == "Example: hospital"
+
+
+def to_report(page) -> None:
+    """Start the tour and let it open its example report (step 5, the verdict)."""
+    page.evaluate(
+        "document.getElementById('welcome').open && document.getElementById('welcome').close()"
+    )
+    page.evaluate("VigieTour.start()")
+    settle(page)
+    page.evaluate("VigieTour.go(3)")
+    settle(page)
+    forward(page)
+    assert count(page) == f"Step 5 of {STEPS}"
+
+
+def framed(page, frame_id: str):
+    return page.locator(f"#{frame_id}").element_handle().content_frame()
+
+
+def tour_ask(page, frame_id: str, message: dict):
+    """Post a question of the tour's protocol to a frame, as the app does: its reply, or
+    None when the frame does not answer within a second."""
+    return page.evaluate(
+        """([id, message]) => new Promise(resolve => {
+          const frame = document.getElementById(id);
+          const n = 1e6 + Math.floor(Math.random() * 1e6);
+          const done = reply => { removeEventListener('message', on); resolve(reply); };
+          const on = event => {
+            if (event.source === frame.contentWindow && event.data && event.data.id === n) {
+              done(event.data);
+            }
+          };
+          addEventListener('message', on);
+          frame.contentWindow.postMessage(Object.assign({type: 'vigie-tour', id: n}, message), '*');
+          setTimeout(() => done(null), 1000);
+        })""",
+        [frame_id, message],
+    )
+
+
+def test_the_tour_lights_the_sandboxed_frame_and_follows_its_scroll(session):
+    page = session.open(wait_welcome=False)
+    to_report(page)
+    report = framed(page, "report-frame")
+    assert report.evaluate("self.origin") == "null"  # the tour cannot read it
+    before = spot(page)
+    assert not before["empty"] and before["w"] > 20 and before["h"] > 10
+    # The page tells the tour it scrolled: the light moves with the part it shows (by less
+    # than the part's distance to the frame's top, where the light stops).
+    report.evaluate("window.scrollBy(0, 30)")
+    page.wait_for_function(
+        "y => Math.abs(document.querySelector('.tour-spot').getBoundingClientRect().top"
+        " - (y - 30)) < 2",
+        arg=before["y"],
+    )
+    after = spot(page)
+    assert abs(after["x"] - before["x"]) < 2 and abs(after["w"] - before["w"]) < 2
+
+
+def test_a_framed_page_answers_the_tour_within_its_rules(session):
+    page = session.open(wait_welcome=False)
+    to_report(page)
+    page.evaluate("VigieTour.stop()")
+    report = framed(page, "report-frame")
+    # Where a part is, in the frame's viewport, with the parts lit with it.
+    rects = tour_ask(
+        page, "report-frame", {"op": "rects", "selector": ".verdict h1", "extra": [".nothing"]}
+    )
+    assert rects["found"] is True and rects["visible"] is True
+    assert rects["rect"]["width"] > 20 and rects["extra"] == [None]
+    assert rects["width"] > 0 and rects["height"] > 0 and rects["sticky"] >= 0
+    missing = tour_ask(page, "report-frame", {"op": "find", "selector": ".nothing"})
+    assert missing["found"] is False and missing["visible"] is False
+    card = tour_ask(page, "report-frame", {"op": "state", "selector": ".card"})
+    assert card["found"] is True and card["elementId"].startswith("a-")
+    scrolled = tour_ask(page, "report-frame", {"op": "scroll", "by": 100})
+    assert scrolled["scrollY"] == report.evaluate("scrollY") > 0
+    # It clicks only what its own list names, and the focus stays out of the frame.
+    theme = report.evaluate("document.documentElement.getAttribute('data-theme')")
+    refused = tour_ask(page, "report-frame", {"op": "click", "selector": "#theme"})
+    assert refused["clicked"] is False
+    assert report.evaluate("document.documentElement.getAttribute('data-theme')") == theme
+    why = f"#{card['elementId']} .why"
+    assert tour_ask(page, "report-frame", {"op": "click", "selector": why})["clicked"] is True
+    assert tour_ask(page, "report-frame", {"op": "state", "selector": why})["expanded"] is True
+    assert page.evaluate("document.activeElement.tagName") != "IFRAME"
+    # Anything else gets no answer.
+    for message in (
+        {"op": "find", "selector": "." + "x" * 200},
+        {"op": "find", "selector": 3},
+        {"op": "rects", "selector": ".card", "extra": [".card"] * 9},
+        {"op": "rects", "selector": ".card", "extra": ".card"},
+        {"op": "scroll", "by": "100"},
+        {"op": "eval", "selector": ".card"},
+        {"op": "find", "selector": "::not-a-selector"},
+    ):
+        reply = tour_ask(page, "report-frame", message)
+        if message["op"] == "find" and message["selector"] == "::not-a-selector":
+            assert reply["found"] is False  # an invalid selector names nothing
+        else:
+            assert reply is None, message
+    # A question that does not come from the parent window is not answered or acted on.
+    report.evaluate(
+        "window.postMessage({type: 'vigie-tour', id: 7, op: 'click', selector: "
+        + json.dumps(why)
+        + "}, '*')"
+    )
+    page.wait_for_timeout(200)
+    assert tour_ask(page, "report-frame", {"op": "state", "selector": why})["expanded"] is True
 
 
 def run_axe(script, page, frame_selector: str | None = None) -> list[dict]:

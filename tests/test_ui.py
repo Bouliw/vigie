@@ -213,6 +213,25 @@ def test_the_report_asks_the_app_and_never_reads_its_page():
     assert 'event.source !== frame.contentWindow || event.origin !== "null"' in app_js
 
 
+def test_the_tour_asks_the_frames_and_never_reads_them():
+    tour_js = (ROOT / "src" / "vigie" / "ui" / "templates" / "_tour.js.j2").read_text()
+    for reach in ("contentDocument", "contentWindow.document", ".document.", "frameDoc"):
+        assert reach not in tour_js, reach
+    # Replies count only from the two frames, and only for a question the tour asked them.
+    assert 'type: "vigie-tour"' in tour_js
+    assert "event.source === f.contentWindow" in tour_js and 'event.origin !== "null"' in tour_js
+    assert "wanted.frame !== from" in tour_js
+    assert "setTimeout(function () { delete waiting[n]; resolve(null); }, 1000)" in tour_js
+    # The page answers its parent only, at the app's address, and clicks from its own list.
+    script = ui.FRAMED_SCRIPT.decode("ascii")
+    assert "event.source !== window.parent || event.origin !== location.origin" in script
+    assert "window.parent.postMessage(message, location.origin)" in script
+    assert 'var TOUR_CLICKS = ".card .why, #chain-list .node, #drawer-close";' in script
+    assert "el.matches(TOUR_CLICKS)" in script and "value.length <= 200" in script
+    for code in ("eval(", "Function(", "innerHTML", "insertAdjacentHTML", "textContent"):
+        assert code not in script, code
+
+
 # --- What it accepts -----------------------------------------------------------------
 
 

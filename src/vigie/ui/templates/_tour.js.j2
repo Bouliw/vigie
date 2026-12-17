@@ -11,82 +11,122 @@ var VigieTour = (function () {
   var wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, reduced ? Math.min(ms, 30) : ms); }); };
 
   // ---- Where things are -------------------------------------------------------
+  // The report and the assessment run in sandboxed frames, in an origin of their own: the
+  // tour cannot read them. It asks the page in the frame by message, with CSS selectors
+  // (FRAMED_SCRIPT in ui/server.py): is this there, where is it, scroll by so much, click
+  // this (from the page's own short list), is that open. A frame that does not answer
+  // within a second has nothing there; the tour goes on with what it can light.
+  var FRAMES = ["report-frame", "assess-frame"];
   function frame(id) { return doc.getElementById(id); }
-  function frameDoc(id) {
+  var asked = 0;
+  var waiting = {};
+  function ask(id, op, args) {
     var f = frame(id);
-    try { return f && f.contentDocument && f.contentDocument.readyState !== "loading" ? f.contentDocument : null; } catch (e) { return null; }
+    if (!f || !f.contentWindow || !f.hasAttribute("data-loaded")) { return Promise.resolve(null); }
+    return new Promise(function (resolve) {
+      var n = ++asked;
+      var timer = setTimeout(function () { delete waiting[n]; resolve(null); }, 1000);
+      waiting[n] = { frame: f, done: function (reply) { clearTimeout(timer); resolve(reply); } };
+      var message = { type: "vigie-tour", id: n, op: op };
+      Object.keys(args || {}).forEach(function (key) { message[key] = args[key]; });
+      // A sandboxed frame has no origin a message could be addressed to: "*". The question
+      // only names parts of the page; the tour reads only numbers, flags and an id back.
+      f.contentWindow.postMessage(message, "*");
+    });
   }
-  function inFrame(id, selector) {
+  // Replies and scroll notes, from the two frames only; nothing else they send is read.
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    var from = FRAMES.map(frame).filter(function (f) { return f && f.contentWindow && event.source === f.contentWindow; })[0];
+    if (!from || event.origin !== "null" || !data || typeof data !== "object") { return; }
+    if (data.type === "vigie-tour-reply" && typeof data.id === "number" && Object.prototype.hasOwnProperty.call(waiting, data.id)) {
+      var wanted = waiting[data.id];
+      if (wanted.frame !== from) { return; }
+      delete waiting[data.id];
+      wanted.done(data);
+    } else if (data.type === "vigie-tour-scroll" && running) {
+      later();
+    }
+  });
+  function num(value) { return typeof value === "number" && isFinite(value) ? value : 0; }
+  function sane(r) {
+    return r && typeof r === "object" ? { left: num(r.left), top: num(r.top), right: num(r.right), bottom: num(r.bottom), width: num(r.width), height: num(r.height) } : null;
+  }
+  // Where a part of a framed page is, in the frame's viewport, with the parts lit with it:
+  // resolves true when it is there and shown. A frame that does not answer leaves it as it was.
+  function measure(found) {
+    return ask(found.frame, "rects", { selector: found.selector, extra: found.extra }).then(function (reply) {
+      if (!reply || reply.found !== true) { return false; }
+      found.rect = sane(reply.rect) || found.rect;
+      found.extras = (Array.isArray(reply.extra) ? reply.extra : []).map(sane).filter(Boolean);
+      found.sticky = num(reply.sticky);
+      return reply.visible === true;
+    });
+  }
+  function inFrame(id, selector, extra) {
     return function () {
-      var d = frameDoc(id);
-      var el = d && d.querySelector(selector);
-      return el ? { el: el, frame: frame(id) } : null;
+      var found = { frame: id, selector: selector, extra: extra || [], extras: [], sticky: 0 };
+      return measure(found).then(function (shown) { return shown ? found : null; });
+    };
+  }
+  function shownIn(id, selector) {
+    return function () {
+      return ask(id, "find", { selector: selector }).then(function (reply) { return reply && reply.found === true && reply.visible === true ? true : null; });
     };
   }
   function here(selector) {
-    return function () { var el = doc.querySelector(selector); return el ? { el: el } : null; };
+    return function () { var el = doc.querySelector(selector); return el && visible(el) ? { el: el } : null; };
+  }
+  function visible(el) {
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
   }
   // Polls until the part of the page exists (a frame loading, a view rendering).
   function find(getter, timeout) {
     var until = Date.now() + (timeout || 6000);
     return new Promise(function (resolve) {
       (function poll() {
-        var found = getter ? getter() : null;
-        if (found && visible(found)) { resolve(found); return; }
-        if (Date.now() > until) { resolve(null); return; }
-        setTimeout(poll, 80);
+        Promise.resolve(getter ? getter() : null).catch(function () { return null; }).then(function (found) {
+          if (found) { resolve(found); return; }
+          if (Date.now() > until) { resolve(null); return; }
+          setTimeout(poll, 80);
+        });
       })();
     });
   }
-  function visible(found) {
-    var r = found.el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  }
-  function clickIn(id, selector) {
-    var d = frameDoc(id);
-    var el = d && d.querySelector(selector);
-    if (el) { el.click(); }
-    return !!el;
-  }
-  // Scrolls the part into a place that leaves room for the bubble next to it.
-  // The height of the bars a page keeps at its top when scrolled (the report's toolbar,
-  // the assessment's menu), so that a part is not brought under them.
-  var stickyCache = typeof WeakMap === "function" ? new WeakMap() : null;
-  function stickyHeight(view) {
-    var d = view.document;
-    var list = stickyCache && stickyCache.get(d);
-    if (!list) {
-      list = Array.prototype.filter.call(d.querySelectorAll("body *"), function (el) {
-        var style = view.getComputedStyle(el);
-        return (style.position === "sticky" || style.position === "fixed") && parseFloat(style.top) <= 8;
+  // The first of these selectors that names something in the frame: { selector, reply }.
+  function firstOf(id, op, selectors) {
+    return (function next(i) {
+      if (i >= selectors.length) { return Promise.resolve(null); }
+      return ask(id, op, { selector: selectors[i] }).then(function (reply) {
+        return reply && reply.found === true ? { selector: selectors[i], reply: reply } : next(i + 1);
       });
-      if (stickyCache) { stickyCache.set(d, list); }
-    }
-    var most = 0;
-    list.forEach(function (el) {
-      var h = el.offsetHeight;
-      if (h && h < view.innerHeight / 3 && el.getClientRects().length) { most = Math.max(most, h + (parseFloat(view.getComputedStyle(el).top) || 0)); }
-    });
-    return most;
+    })(0);
   }
+  function click(id, selector) { return ask(id, "click", { selector: selector }); }
+  // Scrolls the part into a place that leaves room for the bubble next to it, below the
+  // bars a page keeps at its top when scrolled (the report's toolbar, the assessment's menu).
   function scrollTo(found, side, popHeight) {
-    var view = found.frame ? found.frame.contentWindow : window;
-    var el = found.el;
-    var r = el.getBoundingClientRect();
-    var top = r.top, height = r.height;
-    if (found.extra) {
-      found.extra.forEach(function (other) {
-        var o = other.getBoundingClientRect();
+    var top, height, fr = null, sticky = 0;
+    if (found.frame) {
+      var f = frame(found.frame);
+      if (!f || !found.rect) { return Promise.resolve(); }
+      top = found.rect.top; height = found.rect.height;
+      found.extras.forEach(function (o) {
         if (o.width && o.height) { var bottom = Math.max(top + height, o.bottom); top = Math.min(top, o.top); height = bottom - top; }
       });
+      fr = f.getBoundingClientRect();
+      sticky = found.sticky;
+    } else {
+      var r = found.el.getBoundingClientRect();
+      top = r.top; height = r.height;
     }
     var vh = window.innerHeight;
     var small = window.innerWidth <= 640;
     // What the part can use, in the app's viewport: below the app's top bar, or the frame.
-    var fr = found.frame ? found.frame.getBoundingClientRect() : null;
     var bar = doc.querySelector(".topbar");
     var barBottom = bar ? bar.getBoundingClientRect().bottom : 64;
-    var areaTop = fr ? Math.max(fr.top, barBottom) + stickyHeight(view) + 12 : barBottom + 12;
+    var areaTop = fr ? Math.max(fr.top, barBottom) + sticky + 12 : barBottom + 12;
     var areaBottom = small ? vh * 0.46 : vh - 12;
     var appTop = (fr ? fr.top : 0) + top;
     var wanted;
@@ -101,26 +141,32 @@ var VigieTour = (function () {
       wanted = areaTop;
     }
     var delta = appTop - wanted;
-    if (Math.abs(delta) > 2) { view.scrollBy({ top: delta, behavior: reduced ? "auto" : "smooth" }); }
+    if (Math.abs(delta) <= 2) { return Promise.resolve(); }
+    var behavior = reduced ? "auto" : "smooth";
+    if (fr) { return ask(found.frame, "scroll", { by: delta, behavior: behavior }); }
+    window.scrollBy({ top: delta, behavior: behavior });
+    return Promise.resolve();
   }
-  // The rectangle to light, in the app's viewport: the element, inside its frame if any.
+  // The rectangle to light, in the app's viewport: the part, inside its frame if any (the
+  // frame's own rectangle plus the part's, in the frame's viewport).
   function rectOf(found) {
-    var r = found.el.getBoundingClientRect();
-    var box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-    if (found.extra) {
-      found.extra.forEach(function (other) {
-        var o = other.getBoundingClientRect();
+    var box;
+    if (found.frame) {
+      var r = found.rect;
+      box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      found.extras.forEach(function (o) {
         if (o.width && o.height) {
           box.left = Math.min(box.left, o.left); box.top = Math.min(box.top, o.top);
           box.right = Math.max(box.right, o.right); box.bottom = Math.max(box.bottom, o.bottom);
         }
       });
-    }
-    if (found.frame) {
-      var f = found.frame.getBoundingClientRect();
+      var f = frame(found.frame).getBoundingClientRect();
       box = { left: box.left + f.left, top: box.top + f.top, right: box.right + f.left, bottom: box.bottom + f.top };
       box.left = Math.max(box.left, f.left); box.top = Math.max(box.top, f.top);
       box.right = Math.min(box.right, f.right); box.bottom = Math.min(box.bottom, f.bottom);
+    } else {
+      var e = found.el.getBoundingClientRect();
+      box = { left: e.left, top: e.top, right: e.right, bottom: e.bottom };
     }
     box.left = Math.max(box.left, 4); box.top = Math.max(box.top, 4);
     box.right = Math.min(box.right, window.innerWidth - 4); box.bottom = Math.min(box.bottom, window.innerHeight - 4);
@@ -132,32 +178,45 @@ var VigieTour = (function () {
   var report = null; // the example report the tour opened
   function toHome() { return App.go("#/").then(function () { return wait(120); }); }
   function toReport() {
-    if (report && App.hasReport(report.id)) { return App.go("#/report/" + report.id).then(function () { return find(inFrame("report-frame", ".verdict")); }); }
+    if (report && App.hasReport(report.id)) { return App.go("#/report/" + report.id).then(function () { return find(shownIn("report-frame", ".verdict")); }); }
     return Promise.resolve();
   }
   function toAssessment() {
     if (!report) { return Promise.resolve(); }
-    return App.go("#/assess/" + report.id).then(function () { return find(inFrame("assess-frame", "#chain-list .node")); });
+    return App.go("#/assess/" + report.id).then(function () { return find(shownIn("assess-frame", "#chain-list .node")); });
   }
+  // The alert the tour shows, the most severe first, as a selector of its card (by its id).
+  var CARD_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
   function firstCard() {
-    var d = frameDoc("report-frame");
-    if (!d) { return null; }
-    return d.querySelector(".card.sev-critical") || d.querySelector(".card.sev-high") || d.querySelector(".card");
+    return firstOf("report-frame", "state", [".card.sev-critical", ".card.sev-high", ".card"]).then(function (hit) {
+      var id = hit && hit.reply.elementId;
+      return typeof id === "string" && CARD_ID.test(id) ? "#" + id : null;
+    });
   }
   function openCard(open) {
-    var card = firstCard();
-    var why = card && card.querySelector(".why");
-    if (why && (why.getAttribute("aria-expanded") === "true") !== open) { why.click(); }
+    return firstCard().then(function (card) {
+      if (!card) { return null; }
+      return ask("report-frame", "state", { selector: card + " .why" }).then(function (why) {
+        if (why && why.found === true && why.expanded !== open) { return click("report-frame", card + " .why"); }
+        return null;
+      });
+    });
   }
-  function easiestStage() {
-    var d = frameDoc("assess-frame");
-    if (!d) { return null; }
-    return d.querySelector("#chain-list .node.on-path.f-facilitated") || d.querySelector("#chain-list .node.on-path") || d.querySelector("#chain-list .node");
+  function drawerHidden() {
+    return ask("assess-frame", "state", { selector: "#drawer" }).then(function (drawer) {
+      return drawer && drawer.found === true ? drawer.hidden === true : null;
+    });
+  }
+  // Opens the drawer on the easiest stage of the attack path.
+  function openDrawer() {
+    return drawerHidden().then(function (hidden) {
+      if (hidden !== true) { return null; }
+      var stages = ["#chain-list .node.on-path.f-facilitated", "#chain-list .node.on-path", "#chain-list .node"];
+      return firstOf("assess-frame", "find", stages).then(function (hit) { return hit ? click("assess-frame", hit.selector) : null; });
+    });
   }
   function closeDrawer() {
-    var d = frameDoc("assess-frame");
-    var drawer = d && d.getElementById("drawer");
-    if (drawer && !drawer.hidden) { clickIn("assess-frame", "#drawer-close"); }
+    return drawerHidden().then(function (hidden) { return hidden === false ? click("assess-frame", "#drawer-close") : null; });
   }
 
   var STEPS = [
@@ -176,29 +235,21 @@ var VigieTour = (function () {
         return App.runExample("").then(function (entry) { report = entry; });
       }
     },
-    {
-      key: "verdict", enter: toReport, side: "bottom",
-      target: function () {
-        var found = inFrame("report-frame", ".verdict h1")();
-        var d = frameDoc("report-frame");
-        if (found && d) { found.extra = [d.querySelector(".verdict .severity")].filter(Boolean); }
-        return found;
-      }
-    },
+    { key: "verdict", enter: toReport, target: inFrame("report-frame", ".verdict h1", [".verdict .severity"]), side: "bottom" },
     { key: "chain", enter: toReport, target: inFrame("report-frame", ".verdict .coverage"), side: "bottom" },
     {
       key: "alert", side: "top",
-      enter: function () { return toReport().then(function () { openCard(true); return wait(420); }); },
-      leave: function (next) { if (next !== "terms") { openCard(false); } },
-      target: function () { var card = firstCard(); return card ? { el: card.querySelector(".card-head") || card, frame: frame("report-frame"), extra: [card.querySelector(".c-evid")].filter(Boolean) } : null; }
+      enter: function () { return toReport().then(function () { return openCard(true); }).then(function () { return wait(420); }); },
+      leave: function (next) { return next !== "terms" ? openCard(false) : null; },
+      target: function () {
+        return firstCard().then(function (card) { return card ? inFrame("report-frame", card + " .card-head", [card + " .c-evid"])() : null; });
+      }
     },
     {
       key: "terms", side: "bottom",
-      enter: function () { return toReport().then(function () { openCard(false); }); },
+      enter: function () { return toReport().then(function () { return openCard(false); }); },
       target: function () {
-        var card = firstCard();
-        var chips = card && card.querySelector(".chips");
-        return chips ? { el: chips, frame: frame("report-frame") } : null;
+        return firstCard().then(function (card) { return card ? inFrame("report-frame", card + " .chips")() : null; });
       }
     },
     {
@@ -208,45 +259,24 @@ var VigieTour = (function () {
     { key: "exposure", enter: toAssessment, target: inFrame("assess-frame", "#gauges"), side: "left" },
     {
       key: "path", enter: function () { return toAssessment().then(closeDrawer); }, side: "top",
-      target: function () {
-        var found = inFrame("assess-frame", "#chain-list")();
-        var d = frameDoc("assess-frame");
-        if (found && d) { found.extra = [d.getElementById("path-verdict")].filter(Boolean); }
-        return found;
-      }
+      target: inFrame("assess-frame", "#chain-list", ["#path-verdict"])
     },
     {
       key: "why", side: "left",
-      enter: function () {
-        return toAssessment().then(function () {
-          var d = frameDoc("assess-frame");
-          var drawer = d && d.getElementById("drawer");
-          if (drawer && drawer.hidden) { var node = easiestStage(); if (node) { node.click(); } }
-          return wait(380);
-        });
-      },
+      enter: function () { return toAssessment().then(openDrawer).then(function () { return wait(380); }); },
       leave: closeDrawer,
       target: inFrame("assess-frame", "#drawer")
     },
     {
       key: "rate", side: "top",
       enter: function () { return toAssessment().then(closeDrawer); },
-      target: function () {
-        var d = frameDoc("assess-frame");
-        var first = d && d.querySelector("#domains .control");
-        return first ? { el: first, frame: frame("assess-frame"), extra: [d.querySelector("#q-h")].filter(Boolean) } : null;
-      }
+      target: inFrame("assess-frame", "#domains .control", ["#q-h"])
     },
     {
       key: "priorities", side: "top",
       enter: function () { return toAssessment().then(closeDrawer); },
-      target: function () {
-        var d = frameDoc("assess-frame");
-        var head = d && d.querySelector("#priorities .section-head");
-        if (!head) { return null; }
-        var items = d.querySelectorAll("#priority-list > li");
-        return { el: head, frame: frame("assess-frame"), extra: Array.prototype.slice.call(items, 0, 3) };
-      }
+      target: inFrame("assess-frame", "#priorities .section-head",
+        ["#priority-list > li:nth-of-type(1)", "#priority-list > li:nth-of-type(2)", "#priority-list > li:nth-of-type(3)"])
     },
     { key: "end", center: true, final: true }
   ];
@@ -393,7 +423,7 @@ var VigieTour = (function () {
     setTimeout(function () {
       if (!running) { return; }
       var found = here("#view-progress .progress")();
-      if (found && visible(found)) { current = found; place(); }
+      if (found) { current = found; place(); }
     }, 60);
   }
 
@@ -453,22 +483,24 @@ var VigieTour = (function () {
     moving = true;
     busy("");
     nextBtn.disabled = true; prevBtn.disabled = true;
-    if (from && from.leave) { try { from.leave(step.key); } catch (e) { /* leave quietly */ } }
+    var left = leave(from, step.key);
     index = next;
     current = null;
     pop.classList.remove("is-entering");
-    var entered = step.enter ? step.enter() : Promise.resolve();
-    return Promise.resolve(entered).catch(function () {}).then(function () {
+    return left.then(function () { return step.enter ? step.enter() : null; }).catch(function () {}).then(function () {
       if (!running) { return null; }
       return step.target ? find(step.target, 6000) : null;
     }).then(function (found) {
-      if (!running) { return; }
+      if (!running) { return null; }
       current = found;
       note.hidden = !(step.target && !found);
       note.textContent = note.hidden ? "" : T("tour.missing");
       texts();
-      if (found) { scrollTo(found, step.side || "bottom", pop.offsetHeight); }
-      return wait(found ? 380 : 10);
+      if (!found) { return wait(10); }
+      return scrollTo(found, step.side || "bottom", pop.offsetHeight).then(function () { return wait(380); });
+    }).then(function () {
+      // Where the part is once scrolled: a frame tells it.
+      return running && current && current.frame ? measure(current) : null;
     }).then(function () {
       if (!running) { return; }
       place();
@@ -479,6 +511,10 @@ var VigieTour = (function () {
       busy("");
       (STEPS[index].final ? root.querySelector("#tour-try") : nextBtn).focus({ preventScroll: true });
     });
+  }
+  // What a step does as the tour leaves it (closing what it opened), once it is done.
+  function leave(step, next) {
+    try { return Promise.resolve(step && step.leave ? step.leave(next) : null).catch(function () {}); } catch (e) { return Promise.resolve(); }
   }
   function forward() {
     if (moving) { return; }
@@ -512,7 +548,7 @@ var VigieTour = (function () {
   function stop(done) {
     if (!running) { return; }
     var step = STEPS[index];
-    if (step && step.leave) { try { step.leave(null); } catch (e) { /* leave quietly */ } }
+    leave(step, null);
     running = false;
     moving = false;
     root.hidden = true;
@@ -525,17 +561,25 @@ var VigieTour = (function () {
     return done;
   }
 
+  // The light follows the page: the app's scroll and size here, a frame's by its notes.
   var replace = 0;
-  function later() { cancelAnimationFrame(replace); replace = requestAnimationFrame(place); }
+  var measuring = false;
+  var again = false;
+  function later() { cancelAnimationFrame(replace); replace = requestAnimationFrame(refresh); }
+  function refresh() {
+    var found = current;
+    if (!running) { return; }
+    if (!found || !found.frame) { place(); return; }
+    if (measuring) { again = true; return; }
+    measuring = true;
+    measure(found).then(function () {
+      measuring = false;
+      if (found === current) { place(); }
+      if (again) { again = false; later(); }
+    });
+  }
   window.addEventListener("resize", function () { if (running) { later(); } });
   window.addEventListener("scroll", function () { if (running) { later(); } }, true);
-  ["report-frame", "assess-frame"].forEach(function (id) {
-    var f = frame(id);
-    if (!f) { return; }
-    f.addEventListener("load", function () {
-      try { f.contentWindow.addEventListener("scroll", function () { if (running) { later(); } }, { passive: true }); } catch (e) { /* not ours */ }
-    });
-  });
   doc.addEventListener("vigie:lang", function () { if (running) { texts(); later(); } });
 
   var button = doc.getElementById("tour-start");

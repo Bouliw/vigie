@@ -192,21 +192,25 @@ assessments) run sandboxed: the app's iframes have `sandbox` without
 too. They run in an origin of their own, without the app's token, cookie,
 storage or API: an escaping slip in a template could not drive the app. They
 get the theme from their address and from the app's messages, which must come
-from the parent window (`FRAMED_SCRIPT`). A report asks its questions through
-the app: it posts them to the parent at its own address, and the app sends them
-with its token, for the report it shows, then posts the answer back
-(`_app.js.j2`, `_report.js.j2`). The live report of a watch, which reloads
-itself from a sandboxed tab that the cookie does not follow, is opened by its
-address alone, which holds the 96 random bits of the watch. The standalone
-`report.html` carries a CSP of its own, as `assessment.html` does.
+from the parent window (`FRAMED_SCRIPT`); the same script answers the app's
+guided tour, which cannot read them either: CSS selectors in, numbers, flags
+and an element id out, and clicks only from a short list the page holds
+(`_tour.js.j2`). A report asks its questions through the app: it posts them to
+the parent at its own address, and the app sends them with its token, for the
+report it shows, then posts the answer back (`_app.js.j2`, `_report.js.j2`).
+The live report of a watch, which reloads itself from a sandboxed tab that the
+cookie does not follow, is opened by its address alone, which holds the 96
+random bits of the watch. The standalone `report.html` carries a CSP of its
+own, as `assessment.html` does.
 
 Tests: `test_ui.py` (section "Who may talk to it",
 `test_pages_showing_log_content_are_sandboxed`,
-`test_the_report_asks_the_app_and_never_reads_its_page`),
+`test_the_report_asks_the_app_and_never_reads_its_page`,
+`test_the_tour_asks_the_frames_and_never_reads_them`),
 `test_agent_injection.py:test_the_app_refuses_questions_from_other_pages`, and in
 Chrome, when Playwright is installed, `test_ui_browser.py` (the bootstrap, then
 every feature of the sandboxed pages: theme, questions, copy, links, exports,
-the live reload).
+the live reload) and `tests/browser/test_tour.py` (the tour's questions).
 
 ### 7. The update check
 

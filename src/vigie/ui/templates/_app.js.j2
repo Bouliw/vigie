@@ -113,8 +113,9 @@ var VigieApp = (function () {
 
   // ---- Frames: the report and the assessment, sandboxed in an origin of their own ----
   // They get the theme in their address, then in messages. A sandboxed frame has no origin
-  // a message could be addressed to, hence "*": only the theme and the answers to the
-  // frame's own questions go this way.
+  // a message could be addressed to, hence "*": only the theme, the language, the guided
+  // tour's questions about the page's layout and the answers to the frame's own questions
+  // go this way.
   function showIn(frame, path) {
     if (frame.getAttribute("data-path") === path) { return; }
     frame.removeAttribute("data-loaded");
@@ -595,7 +596,8 @@ var VigieApp = (function () {
     }
   });
   // Questions from the report frame: the app sends them with its token, for the report it
-  // shows there, and posts the answer back. Nothing else is accepted from a frame.
+  // shows there, and posts the answer back. Nothing else is accepted from a frame, but the
+  // guided tour's replies (_tour.js.j2).
   window.addEventListener("message", function (event) {
     var frame = $("#report-frame");
     var data = event.data;

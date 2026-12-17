@@ -118,15 +118,121 @@ DOCUMENT = re.compile(
 WATCH_REPORT = re.compile(r"^/watches/([0-9a-f]{24})/report\.html$")
 # Added by the app to the pages it frames: the theme comes from the address the app gave
 # (?theme=) and from the app's messages, which only the parent window may send; the
-# language follows the app's the same way.
+# language follows the app's the same way. The app's guided tour cannot read these pages
+# either: it asks them, by message, about the parts it lights, with CSS selectors only
+# ("find", "rects", "scroll", "click" among TOUR_CLICKS, "state"), and they tell it when
+# they scroll.
 FRAMED_SCRIPT = b"""<script>
 (function () {
   var root = document.documentElement;
   var asked = /[?&]theme=(light|dark)(?:&|$)/.exec(location.search);
   if (asked) { root.setAttribute("data-theme", asked[1]); }
+  var framed = window.parent !== window;
+  function toApp(message) { window.parent.postMessage(message, location.origin); }
+
+  // ---- The guided tour of the app ----
+  // What the tour may click: an alert's "why" button, a stage of the attack path (it opens
+  // the drawer), the drawer's close button.
+  var TOUR_CLICKS = ".card .why, #chain-list .node, #drawer-close";
+  var followed = false;
+  var bars = null;
+  function selector(value) {
+    return typeof value === "string" && value.length > 0 && value.length <= 200;
+  }
+  function first(value) {
+    try { return document.querySelector(value); } catch (e) { return null; }
+  }
+  function box(el) {
+    if (!el) { return null; }
+    var r = el.getBoundingClientRect();
+    return {
+      left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height
+    };
+  }
+  function shown(el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  // The height of the bars the page keeps at its top when scrolled (the report's toolbar,
+  // the assessment's menu), so that the tour does not bring a part under them.
+  function barsHeight() {
+    if (!bars) {
+      bars = Array.prototype.filter.call(document.querySelectorAll("body *"), function (el) {
+        var style = getComputedStyle(el);
+        var stuck = style.position === "sticky" || style.position === "fixed";
+        return stuck && parseFloat(style.top) <= 8;
+      });
+    }
+    var most = 0;
+    bars.forEach(function (el) {
+      var h = el.offsetHeight;
+      if (h && h < innerHeight / 3 && el.getClientRects().length) {
+        most = Math.max(most, h + (parseFloat(getComputedStyle(el).top) || 0));
+      }
+    });
+    return most;
+  }
+  function tour(data) {
+    var op = data.op;
+    if (typeof data.id !== "number" || (op !== "scroll" && !selector(data.selector))) { return; }
+    var el = op === "scroll" ? null : first(data.selector);
+    var reply = { type: "vigie-tour-reply", id: data.id };
+    if (op === "find") {
+      reply.found = !!el;
+      reply.visible = !!el && shown(el);
+    } else if (op === "rects") {
+      var extra = data.extra === undefined ? [] : data.extra;
+      if (!Array.isArray(extra) || extra.length > 8 || !extra.every(selector)) { return; }
+      reply.found = !!el;
+      reply.visible = !!el && shown(el);
+      reply.rect = box(el);
+      reply.extra = extra.map(function (value) { return box(first(value)); });
+      reply.sticky = barsHeight();
+      reply.width = innerWidth;
+      reply.height = innerHeight;
+      reply.scrollX = scrollX;
+      reply.scrollY = scrollY;
+    } else if (op === "scroll") {
+      if (typeof data.by !== "number" || !isFinite(data.by)) { return; }
+      window.scrollBy({
+        top: Math.max(-1e6, Math.min(1e6, data.by)),
+        behavior: data.behavior === "smooth" ? "smooth" : "auto"
+      });
+      reply.scrollY = scrollY;
+    } else if (op === "click") {
+      reply.clicked = !!el && el.matches(TOUR_CLICKS);
+      if (reply.clicked) {
+        // The focus stays in the tour's dialog: what the click opens does not take it (a
+        // sandboxed page may not take it without the user's action anyway).
+        var focus = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function () {};
+        try { el.click(); } finally { HTMLElement.prototype.focus = focus; }
+      }
+    } else if (op === "state") {
+      reply.found = !!el;
+      if (el) {
+        reply.hidden = el.hidden === true;
+        reply.expanded = el.getAttribute("aria-expanded") === "true";
+        reply.elementId = el.id;
+      }
+    } else {
+      return;
+    }
+    followed = true;
+    toApp(reply);
+  }
+  // Once the tour has asked, the page tells it when it scrolls, at most once a frame.
+  var queued = false;
+  function moved() {
+    if (!framed || !followed || queued) { return; }
+    queued = true;
+    requestAnimationFrame(function () { queued = false; toApp({ type: "vigie-tour-scroll" }); });
+  }
+  window.addEventListener("scroll", moved, { passive: true });
+  window.addEventListener("resize", moved);
+
   window.addEventListener("message", function (event) {
     var data = event.data;
-    if (event.source !== window.parent || event.origin !== location.origin || !data) { return; }
+    if (!framed || !data) { return; }
+    if (event.source !== window.parent || event.origin !== location.origin) { return; }
+    if (data.type === "vigie-tour") { tour(data); return; }
     if (data.type !== "vigie-theme") { return; }
     if (data.theme === "light" || data.theme === "dark") {
       root.setAttribute("data-theme", data.theme);
@@ -136,6 +242,7 @@ FRAMED_SCRIPT = b"""<script>
       window.VigieI18n.set(lang, data.sources === "fr" ? "fr" : "en", true);
     }
   });
+
 })();
 </script>
 """
