@@ -60,13 +60,13 @@ right after the checkout, before anything of it runs, each build job fetches
   the same test.
 
 `core-ref` may name such a commit, a version tag or `main`, never a pull
-request's ref (`refs/pull/N/head` or `refs/pull/N/merge`, refused before any
-job starts). A branch other than `main`, a pull request's head, or a commit of
-a fork, which GitHub serves under this repository's name when asked for it by
-its SHA, stops the run. Runs of this repository itself (a version tag, or a
-run by hand to try the signing steps on a branch) skip the check: they sign
-with no certificate of yours, and a release of this repository waits for CI
-and the release gate.
+request's ref (`refs/pull/N/head` or `refs/pull/N/merge`, refused by the first
+job, before anything is checked out). A commit that only another branch holds,
+a pull request's head, or a commit of a fork, which GitHub serves under this
+repository's name when asked for it by its SHA, stops the run. Runs of this
+repository itself (a version tag, or a run by hand to try the signing steps on
+a branch) skip the check: they sign with no certificate of yours, and a
+release of this repository waits for CI and the release gate.
 
 The check runs in the workflow file your `uses:` pins, so it holds only if
 that file is this repository's: check the SHA you pin before you pin it, for
