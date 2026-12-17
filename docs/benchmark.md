@@ -5,14 +5,14 @@ get, measured with [`tools/benchmark.py`](../tools/benchmark.py) on generated
 inputs. The tables compare two commits, on the same inputs and the same machine:
 
 - **before**: Vigie 0.8.1 as released, `main` at commit `711f42d`;
-- **after**: the performance branch at commit `ebc11d3`, its last change to the
+- **after**: the performance branch at commit `4f83f8c`, its last change to the
   code, which holds all the work merged on `main` after 0.8.1 (up to `79ece43`),
   the security work included, and the performance changes (see
   [What "after" includes](#what-after-includes)).
 
 Both commits were measured on the same machine with
-[`tools/benchmark.py`](../tools/benchmark.py), one after the other. The cells
-marked TBD are measured again on the final code and filled in then.
+[`tools/benchmark.py`](../tools/benchmark.py), one after the other, on
+2026-12-17.
 
 ## Method
 
@@ -58,12 +58,13 @@ For each input the script records, as the median of its runs:
 | RAM | 7.8 GB, no swap |
 | OS | Linux 6.18 x86_64 (glibc 2.39), a cloud virtual machine |
 | Python | 3.13.18 |
-| Vigie | 0.8.1 at `711f42d` (before) and `ebc11d3` (after); both report version 0.8.1 |
+| Vigie | 0.8.1 at `711f42d` (before) and `4f83f8c` (after); both report version 0.8.1 |
 | Date | 2026-12-17 |
 
-The machine may be shared with other jobs while it runs (load average from TBD
-to TBD), so wall times are noisy. Compare CPU times: the three runs of an input
-differ by at most TBD%.
+Nothing else ran on the machine during the measures (load average from 0.7 to
+1.0, the benchmark itself), but it is a shared cloud machine, so wall times are
+noisy. Compare CPU times: the three runs of an input differ by at most 19%, and
+by less than 10% for most inputs.
 
 ## Results
 
@@ -72,25 +73,25 @@ Three runs per input, the median, both commits on the same machine with
 
 | Input | Size | CPU s before | CPU s after | Change | Wall s before | Wall s after | Peak RSS MB before | Peak RSS MB after | Events / CPU s before | Events / CPU s after |
 |---|---|---|---|---|---|---|---|---|---|---|
-| auth.log, 100,000 lines | 10.4 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| auth.log, 1,000,000 lines | 104.2 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| auth.log hammered, 100,000 lines | 9.4 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| AI agent JSONL, 100,000 records | 75.4 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| Windows JSON, 100,000 events | 51.1 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| Hostile agent records, 8 x 64 KiB | 0.5 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | - | - |
-| `vigie assess`, 2,000 controls | 0.6 MB | TBD | TBD | TBD | TBD | TBD | TBD | TBD | - | - |
+| auth.log, 100,000 lines | 10.4 MB | 10.48 | 4.03 | -62% | 10.59 | 4.09 | 397 | 212 | 9,542 | 24,815 |
+| auth.log, 1,000,000 lines | 104.2 MB | 90.27 | 33.97 | -62% | 91.40 | 34.76 | 3,479 | 1,669 | 11,078 | 29,438 |
+| auth.log hammered, 100,000 lines | 9.4 MB | 38.94 | 4.16 | -89% | 39.15 | 4.23 | 495 | 220 | 2,568 | 24,038 |
+| AI agent JSONL, 100,000 records | 75.4 MB | 14.40 | 10.91 | -24% | 14.53 | 11.01 | 319 | 321 | 6,945 | 9,166 |
+| Windows JSON, 100,000 events | 51.1 MB | 12.02 | 5.86 | -51% | 12.31 | 5.94 | 645 | 334 | 8,320 | 17,065 |
+| Hostile agent records, 8 x 64 KiB | 0.5 MB | 5.96 | 0.75 | -87% | 6.03 | 0.77 | 46 | 60 | - | - |
+| `vigie assess`, 2,000 controls | 0.6 MB | 0.66 | 0.89 | +35% | 0.67 | 0.91 | 50 | 61 | - | - |
 
 Reports:
 
 | Input | Alerts | HTML MB before | HTML MB after | Markdown MB before | Markdown MB after | JSON MB before | JSON MB after | Cards before | Cards after |
 |---|---|---|---|---|---|---|---|---|---|
-| auth.log, 100,000 lines | 7,590 | TBD | TBD | TBD | TBD | TBD | TBD | 7,590 | TBD |
-| auth.log, 1,000,000 lines | 75,815 | TBD | TBD | TBD | TBD | TBD | TBD | 75,815 | TBD |
-| auth.log hammered, 100,000 lines | 10,000 | TBD | TBD | TBD | TBD | TBD | TBD | 10,000 | TBD |
-| AI agent JSONL, 100,000 records | 350 | TBD | TBD | TBD | TBD | TBD | TBD | 350 | TBD |
-| Windows JSON, 100,000 events | 11,685 | TBD | TBD | TBD | TBD | TBD | TBD | 11,685 | TBD |
-| Hostile agent records, 8 x 64 KiB | 2 | TBD | TBD | TBD | TBD | TBD | TBD | 2 | TBD |
-| `vigie assess`, 2,000 controls | - | TBD | TBD | TBD | TBD | TBD | TBD | - | - |
+| auth.log, 100,000 lines | 7,590 | 62.66 | 3.87 | 14.47 | 1.01 | 42.14 | 42.14 | 7,590 | 66 |
+| auth.log, 1,000,000 lines | 75,815 | 613.83 | 4.59 | 139.43 | 1.36 | 407.52 | 407.53 | 75,815 | 66 |
+| auth.log hammered, 100,000 lines | 10,000 | 86.49 | 2.27 | 19.10 | 0.62 | 58.39 | 58.39 | 10,000 | 2 |
+| AI agent JSONL, 100,000 records | 350 | 2.93 | 2.66 | 0.65 | 0.43 | 1.55 | 1.55 | 350 | 179 |
+| Windows JSON, 100,000 events | 11,685 | 97.23 | 5.03 | 23.11 | 1.70 | 58.03 | 58.04 | 11,685 | 82 |
+| Hostile agent records, 8 x 64 KiB | 2 | 0.12 | 0.27 | 0.02 | 0.02 | 0.03 | 0.03 | 2 | 2 |
+| `vigie assess`, 2,000 controls | - | 1.25 | 2.24 | 0.00 | 0.03 | 0.56 | 0.80 | - | - |
 
 `vigie assess` does more work after: each result of an assessment now comes with
 its explanation (commit `abd28de` on `main`), which its reports carry. None of
@@ -139,7 +140,7 @@ terminal and the reports, private report files written then renamed into place,
 Windows programs started by their full path, the hash-pinned installer
 dependencies, bounded warnings of followed sources, the app opened with a
 one-time code and its log pages sandboxed, and linear long-query expressions in
-two AI rules. `git log --oneline 711f42d..ebc11d3` lists every commit.
+two AI rules. `git log --oneline 711f42d..4f83f8c` lists every commit.
 
 ## Reproduce
 
@@ -152,14 +153,14 @@ python tools/benchmark.py --src /tmp/bench-base/src --runs 3 --json before.json
 python tools/benchmark.py --src src --runs 3 --json after.json
 git worktree remove /tmp/bench-base
 
-# 1M auth.log lines alone (about TBD GB of memory for 0.8.1)
+# 1M auth.log lines alone (about 3.5 GB of memory for 0.8.1)
 python tools/benchmark.py --auth 1000000 --hammer 0 --agent 0 --windows 0 --hostile 0 --assess 0 --runs 3
 ```
 
 Sizes are arguments (`--auth`, `--hammer`, `--agent`, `--windows`, `--hostile`,
-`--assess`; 0 leaves an input out). One run of the defaults takes about TBD s of
-CPU time with 0.8.1 and TBD s with `ebc11d3`, plus the time to write the inputs:
-with `--runs 3`, TBD and TBD minutes on the machine above. `--keep DIR` keeps
+`--assess`; 0 leaves an input out). One run of the defaults takes about 82 s of
+CPU time with 0.8.1 and 27 s with `4f83f8c`, plus the time to write the inputs:
+with `--runs 3`, about 4 and 1.5 minutes on the machine above. `--keep DIR` keeps
 the inputs and the reports, to compare them; `--json FILE` saves the results,
 every run included, with a description of the machine. Peak memory is not
 measured on Windows.
@@ -167,10 +168,10 @@ measured on Windows.
 ## Known limits
 
 - **Memory grows with the input.** `vigie analyze` still reads every event into
-  memory before it runs the rules (about TBD KB per auth.log line), so peak memory
-  grows with the input: TBD GB for 1M auth.log lines. A streaming analysis, which
+  memory before it runs the rules (about 1.6 KB per auth.log line), so peak memory
+  grows with the input: 1.7 GB for 1M auth.log lines. A streaming analysis, which
   keeps only the events behind alerts, is the next step.
-- **The JSON report lists every alert.** At 1M auth.log lines it is TBD MB. It is
+- **The JSON report lists every alert.** At 1M auth.log lines it is 408 MB. It is
   written as it is rendered and no longer held as one string, but it is as large
   as before; `--min-level` or the HTML and Markdown reports keep the output small.
 - **The HTML and Markdown reports grow with the alerts of rules on single
@@ -178,7 +179,12 @@ measured on Windows.
   lines per rule, so that none is hidden; a flood of such alerts makes a page of
   a few MB per rule, not of hundreds.
 - **AI agent logs** spend most of their time reading JSON and matching rules
-  against long texts; the prefilters remove more than a third of the matching
-  time, not all of it.
+  against long texts: their CPU time falls by a quarter, less than for the other
+  inputs.
+- **A small report is larger than before** (0.27 MB against 0.12 MB for the two
+  alerts of the hostile records): the page now carries its texts in English and
+  French and the French versions of the MITRE texts it shows, about 0.09 MB, and
+  the scripts and styles of the work merged since 0.8.1. This cost is fixed: it
+  does not grow with the alerts.
 - **Three runs per input**, on a shared virtual machine: treat differences under
-  about 10% as noise.
+  about 20% as noise.
