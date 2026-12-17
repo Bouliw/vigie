@@ -316,27 +316,57 @@ def _check_own(folder: Path, info: os.stat_result, *, others_may_write: bool) ->
 
 
 def _others_may_write(folder: Path, info: os.stat_result) -> bool:
-    """Whether users other than the owner of a folder may rename what is in it: never with
-    the sticky bit; group write counts unless the group is the user's own."""
+    """Whether users other than the owner of a folder may rename what is in it.
+
+    Never with the sticky bit. Group write counts unless the group is the user's own; with
+    an extended ACL on Linux, the group bits of the mode are the most that any named user
+    or group gets, so there group write always counts. The ACLs of macOS do not show in
+    the mode, and are not seen.
+    """
     mode = info.st_mode
     if mode & stat.S_ISVTX:
         return False
     if mode & stat.S_IWOTH:
         return True
-    return bool(mode & stat.S_IWGRP) and not _own_group(info)
+    return bool(mode & stat.S_IWGRP) and (_extended_acl(folder) or not _own_group(info))
+
+
+# Errors that mean a folder has no ACL: no such attribute, or no attributes at all.
+_NO_ACL = {
+    getattr(errno, name)
+    for name in ("ENODATA", "ENOATTR", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")
+    if hasattr(errno, name)
+}
+
+
+def _extended_acl(folder: Path) -> bool:
+    """Whether a folder has a POSIX ACL beyond its mode, which Linux keeps as an attribute
+    only then. One that cannot be read is taken as there."""
+    if not hasattr(os, "getxattr"):
+        return False
+    try:
+        os.getxattr(folder, "system.posix_acl_access", follow_symlinks=False)
+    except OSError as exc:
+        return exc.errno not in _NO_ACL
+    return True
 
 
 def _own_group(info: os.stat_result) -> bool:
-    """Whether the group of a folder is the user's own: of the user's name, no one else in it."""
+    """Whether the group of a folder is the user's own: of the user's name, no one else in
+    it, and no other account that has it as its primary group (``/etc/group`` does not
+    list those among its members)."""
     import grp
     import pwd
 
+    uid = os.geteuid()
     try:
-        user = pwd.getpwuid(os.geteuid()).pw_name
+        user = pwd.getpwuid(uid).pw_name
         group = grp.getgrgid(info.st_gid)
     except KeyError:  # a number with no name
         return False
-    return group.gr_name == user and set(group.gr_mem) <= {user}
+    if group.gr_name != user or not set(group.gr_mem) <= {user}:
+        return False
+    return not any(entry.pw_gid == info.st_gid and entry.pw_uid != uid for entry in pwd.getpwall())
 
 
 def _make_private(folder: Path) -> None:

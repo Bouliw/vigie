@@ -577,7 +577,8 @@ Reports go only into a folder that is yours alone. The folder given with `-o`
 must be yours, and every folder above it, up to `/`, must be yours or root's;
 others must not be able to write to any of them, unless it has the sticky bit,
 as `/tmp` has (a group named after you, with no one else in it, counts as
-yours). A symbolic link you made, such as `~/reports` pointing to another disk, is followed, and where
+yours; on Linux, an ACL that lets someone else write does not). A symbolic link
+you made, such as `~/reports` pointing to another disk, is followed, and where
 it points must pass the same checks; a link of another user is refused.
 Otherwise Vigie stops before the analysis and names the folder at fault: pick
 another one, such as `-o ~/vigie-report`. Under `sudo`, Vigie runs as root and

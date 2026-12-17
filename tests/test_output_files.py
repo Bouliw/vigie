@@ -343,16 +343,71 @@ def test_a_group_of_the_users_own_has_the_users_name_and_no_one_else(monkeypatch
     import pwd
 
     own, other = "analyst", "auditor"
-    groups = {1: (own, []), 2: (own, [own]), 3: (own, [other]), 4: ("staff", [])}
+    groups = {1: (own, []), 2: (own, [own]), 3: (own, [other]), 4: ("staff", []), 6: (own, [])}
+    # An account whose primary group is 6: /etc/group does not list it among the members.
+    accounts = [
+        SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid)
+        for name, uid, gid in [(own, 1000, 1), (other, 1001, 6), ("daemon", 2, 7)]
+    ]
 
     def getgrgid(gid):
         name, members = groups[gid]  # KeyError for a number with no name, as grp raises
         return SimpleNamespace(gr_name=name, gr_mem=members)
 
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=own))
+    monkeypatch.setattr(pwd, "getpwall", lambda: accounts)
     monkeypatch.setattr(grp, "getgrgid", getgrgid)
-    found = [gid for gid in (1, 2, 3, 4, 5) if safeio._own_group(SimpleNamespace(st_gid=gid))]
+    found = [gid for gid in (1, 2, 3, 4, 5, 6) if safeio._own_group(SimpleNamespace(st_gid=gid))]
     assert found == [1, 2]
+
+
+def set_acl(folder, uid):
+    """A POSIX ACL that lets ``uid`` write to ``folder`` (setfacl -m u:<uid>:rwx), as Linux
+    stores it, or a skip where the file system keeps none."""
+    import struct
+
+    anyone = 0xFFFFFFFF
+    # Owner rwx, the user uid rwx, the owning group ---, the mask rwx, others ---.
+    entries = [(0x01, 7, anyone), (0x02, 7, uid), (0x04, 0, anyone), (0x10, 7, anyone)]
+    entries.append((0x20, 0, anyone))
+    blob = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+    try:
+        os.setxattr(folder, "system.posix_acl_access", blob)
+    except (AttributeError, OSError) as exc:
+        pytest.skip(f"no POSIX ACL here ({exc})")
+
+
+@posix
+def test_a_folder_an_acl_lets_others_write_to_is_refused(tmp_path, monkeypatch, capsys):
+    """With an extended ACL the group bits of the mode are the most a named user or group
+    gets: the group of the folder may be the user's own, someone else may still write."""
+    monkeypatch.setattr(safeio, "_own_group", lambda info: True)
+    folder = tmp_path / "acl"
+    folder.mkdir()
+    folder.chmod(0o770)
+    set_acl(folder, 12345)
+    code, err = analyze_into(folder, capsys)
+    assert code == EXIT_USAGE and f"other users can write to {folder}" in err
+    code, err = analyze_into(folder / "new", capsys)
+    assert code == EXIT_USAGE and f"is inside {folder}, which other users can write to" in err
+    assert list(folder.iterdir()) == []
+    os.removexattr(folder, "system.posix_acl_access")
+    assert analyze_into(folder, capsys)[0] == 0
+
+
+def test_an_acl_that_cannot_be_read_counts_as_one(monkeypatch, tmp_path):
+    import errno
+
+    def getxattr_failing(code):
+        def getxattr(*args, **kwargs):
+            raise OSError(code, os.strerror(code))
+
+        return getxattr
+
+    for code, found in ((errno.ENODATA, False), (errno.EOPNOTSUPP, False), (errno.EIO, True)):
+        monkeypatch.setattr(os, "getxattr", getxattr_failing(code), raising=False)
+        assert safeio._extended_acl(tmp_path) is found, code
 
 
 @posix

@@ -298,8 +298,15 @@ folder someone else can write to: `-o` inside a collected evidence tree,
   keeps others from renaming what they did not make. Whoever may write to a
   folder on the way could rename the user's folder and put one of their own in
   its place, between the check and the write. A group named after the user,
-  with no one else in it (`_own_group`), is the user's own, as Linux
-  distributions make for each user with a umask of 002. A symbolic link on the way, the folder itself included, is followed
+  with no one else in it and no other account that has it as its primary group
+  (`_own_group`, from `/etc/group` and the accounts `pwd.getpwall` lists: users
+  of a directory service that does not list its accounts are not seen), is the
+  user's own, as Linux distributions make for each user with a umask of 002. On
+  Linux, a folder with an extended POSIX ACL (`system.posix_acl_access`) counts
+  as writable by others whenever its group bits allow writing, as they are then
+  the most a named user or group gets (`_extended_acl`); an ACL that cannot be
+  read counts as there. The ACLs of macOS do not show in the mode and are not
+  seen. A symbolic link on the way, the folder itself included, is followed
   when it belongs to the user or to root (`/tmp` and `/var` on macOS), and the
   folders it leads to pass the same checks; a link of another user is refused,
   and so are more than 40 links. `cli.py:_check_output` runs it on `-o`, made
@@ -333,8 +340,9 @@ folder someone else can write to: `-o` inside a collected evidence tree,
   `analyze`, `assess`, `watch` and the app, pointing at the analyst's
   `authorized_keys`; the modes of reports, of the app's data folder, reports
   and log, and of the settings, under a 022 umask; folders of another user or
-  writable by others refused, and new folders inside one or inside a folder
-  writable by a group with other members; links of the user followed and checked where they point, links of another
+  writable by others refused, and new folders inside one, a folder writable
+  by a group with other members or through an ACL, the accounts of a group;
+  links of the user followed and checked where they point, links of another
   user refused, and one planted while Vigie makes its folders; the hints under
   `sudo`, and `vigie ui` refused under `sudo` on macOS).
 
