@@ -1477,7 +1477,8 @@ def serve(
         # the arguments of the browser (App.launch_page). From a thread: a browser slow
         # to start (a cold Safari takes seconds) must not keep the app from answering.
         try:
-            launch = app.launch_page(url).as_uri()
+            # Its real path: Python installed as a Store app writes AppData files elsewhere.
+            launch = app.launch_page(url).resolve().as_uri()
         except OSError as exc:
             say(f"The browser was not opened ({exc}): open the address above.")
         else:

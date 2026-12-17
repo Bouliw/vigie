@@ -287,7 +287,7 @@ def test_the_opened_address_carries_a_code_good_once(app):
 
 
 def page_uri(data, app):
-    return (data / f"open-{app.port}.html").as_uri()
+    return (data / f"open-{app.port}.html").resolve().as_uri()
 
 
 def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(monkeypatch, tmp_path):
@@ -320,7 +320,7 @@ def test_serve_prints_a_code_and_opens_the_browser_on_a_private_page(monkeypatch
     (address,) = opened
     assert address == page_uri(data, app) and url.split("code=")[1] not in address
     (page, html, mode) = pages[0]
-    assert page.parent == data and page.name == f"open-{app.port}.html"
+    assert page == (data / f"open-{app.port}.html").resolve()
     assert f'<meta http-equiv="refresh" content="0;url={url}">' in html
     assert "<script" not in html and app.token not in html
     if os.name != "nt":
