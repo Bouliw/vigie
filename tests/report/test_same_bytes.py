@@ -15,6 +15,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from flood_logs import decoys_take_every_card, lost_in_the_middle
 from vigie.i18n.sources import french_for, index
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -56,12 +57,20 @@ def _report(logs: Path, out: Path, seed: str) -> dict[str, str]:
 
 def test_two_runs_with_other_hash_seeds_write_the_same_reports(tmp_path):
     """Windows events use French texts of several fields of the same technique: the case
-    that once changed order from one run to the next."""
+    that once changed order from one run to the next. With them, floods that group two
+    rules (SYNTHETIC, tests/flood_logs.py): a correlation's sources, and the alerts of a
+    rule on single events, some in the list of its sources."""
     logs = tmp_path / "logs"
     shutil.copytree(FIXTURES / "winjson", logs, ignore=shutil.ignore_patterns("LICENSE*"))
+    flood = decoys_take_every_card() + lost_in_the_middle()
+    (logs / "auth.log").write_text(flood, encoding="utf-8")
     first = _report(logs, tmp_path / "a", "1")
     for seed in ("2", "3"):
         again = _report(logs, tmp_path / seed, seed)
         for name, text in first.items():
             assert again[name] == text, f"{name} changed with PYTHONHASHSEED={seed}"
     assert 'id="vigie-sources">{"' in first["report.html"]
+    parts = first["report.html"].split('<article class="card sources-card')[1:]
+    listings = [part.split("</article>")[0] for part in parts]
+    assert len(listings) == 2 and sum('<tr data-id="l-' in part for part in listings) == 1
+    assert "| Local User Account Created (medium) | 56 | 27 | 25 |" in first["report.md"]
