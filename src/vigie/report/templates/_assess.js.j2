@@ -7,7 +7,12 @@
   var SCALE = META.scale;
   var FACILITATED_BELOW = META.facilitated_below;
   var HINDERED_FROM = META.hindered_from;
-  var STATUSES = ["facilitated", "unpreventable", "partial", "hindered", "unassessed"];
+  var STATUSES = ["facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed"];
+  // "No prevention possible" is MITRE's view of the technique (no preventive mitigation
+  // exists); "No control in place" is the questionnaire's (mitigations exist, no control
+  // implements them). The page never shows one for the other.
+  var AUTOMATIC = ["reference", "wording"];
+  var HUMAN = ["questionnaire", "expert", "library"];
   var PRIORITY_LIMIT = 12;
   var PRE_COMPROMISE = ["reconnaissance", "resource-development", "ai-attack-adaptation"];
   var MITIGATION_ID = /\b(AML\.M\d{4}|M\d{4})\b/gi;
@@ -28,8 +33,16 @@
     techLimit: 120,
     profile: DATA.profile ? { sector: DATA.profile.sector, groups: DATA.profile.groups.slice() } : null,
     rule: META.rule === "weakest" ? "weakest" : "strongest",
-    baseline: DATA.baseline ? { title: DATA.baseline.title, controls: DATA.baseline.controls } : null
+    convictions: !!META.convictions,
+    review: false,
+    baseline: DATA.baseline ? { title: DATA.baseline.title, controls: onScale(DATA.baseline.controls, DATA.baseline.scale) } : null,
+    edited: false
   };
+  state.controls.forEach(function (c) {
+    c.links = (c.links || []).map(function (l) { return Object.assign({}, l); });
+    c.standby = (c.standby || []).map(function (l) { return Object.assign({}, l); });
+    syncLinks(c);
+  });
   var FW = {};
   DATA.frameworks.forEach(function (f) { FW[f.key] = f; });
 
@@ -41,17 +54,67 @@
   // ------------------------------------------------------------------ engine
   // The same rules as vigie/assess/engine.py: keep them in step.
 
+  // A baseline rated on another scale, brought to this page's scale: the same share of the
+  // top level gives the same status and exposure (the reports compare it on its own scale).
+  function onScale(controls, scale) {
+    if (!scale || scale === SCALE) { return controls; }
+    return controls.map(function (c) {
+      var copy = Object.assign({}, c);
+      if (typeof c.maturity === "number") { copy.maturity = c.maturity * SCALE / scale; }
+      return copy;
+    });
+  }
+
   function parentId(id) {
     id = String(id).toUpperCase();
     if (id.indexOf("AML.") === 0) { return id.split(".").slice(0, 2).join("."); }
     return id.split(".")[0];
   }
 
-  function statusOf(level) {
-    if (level === null || level === undefined) { return "unassessed"; }
+  // A control's mitigations and techniques follow its links that count: not rejected, and
+  // not an expert's threat context (vigie/assess/questionnaire.py: Link.active).
+  function isMitigation(id) { return /^(AML\.M\d{4}|M\d{4})$/i.test(id); }
+  function syncLinks(c) {
+    if (!c.links || !c.links.length) {
+      c.links = (c.mitigations || []).concat(c.techniques || []).map(function (id) {
+        return { target: id, source: "questionnaire", status: "validated", confidence: 1, basis: "given with the control", ref: "" };
+      });
+    }
+    c.standby = c.standby || [];
+    settleControl(c);
+    var ms = [], ts = [];
+    c.links.forEach(function (l) {
+      if (l.status === "rejected" || l.role === "context") { return; }
+      var bucket = isMitigation(l.target) ? ms : ts;
+      if (bucket.indexOf(l.target) < 0) { bucket.push(l.target); }
+    });
+    c.mitigations = ms; c.techniques = ts;
+    c.standby = c.standby || [];
+  }
+
+  // People's links set the automatic ones aside, one knowledge base at a time, and bring
+  // them back when nobody decides any more (vigie/assess/links.py: settle_control).
+  function settleControl(c) {
+    var decided = {}, related = {};
+    c.links.forEach(function (l) {
+      if (l.status === "rejected") { return; }
+      if (l.role === "context") { if (HUMAN.indexOf(l.source) >= 0) { related[l.target] = true; } return; }
+      if (HUMAN.indexOf(l.source) >= 0 || l.status === "validated") { decided[/^AML\./i.test(l.target) ? "atlas" : "attack"] = true; }
+    });
+    var keep = [], away = [];
+    c.links.concat(c.standby).forEach(function (l) {
+      var off = AUTOMATIC.indexOf(l.source) >= 0 && l.status === "proposed" && l.role !== "context" &&
+        (decided[/^AML\./i.test(l.target) ? "atlas" : "attack"] || related[l.target]);
+      (off ? away : keep).push(l);
+    });
+    c.links = keep; c.standby = away;
+  }
+
+  function statusOf(level, mapped) {
+    if (level === null || level === undefined) { return mapped === false ? "uncovered" : "unassessed"; }
     var ratio = level / SCALE;
-    if (ratio < FACILITATED_BELOW) { return "facilitated"; }
-    if (ratio < HINDERED_FROM) { return "partial"; }
+    if (ratio < FACILITATED_BELOW - 1e-9) { return "facilitated"; }
+    if (ratio < HINDERED_FROM - 1e-9) { return "partial"; }
     return "hindered";
   }
 
@@ -100,13 +163,18 @@
     mapped.forEach(function (c) { c.mitigations.forEach(function (m) { implemented[m] = true; }); });
     var uncovered = t.mitigations.filter(function (m) { return !implemented[m]; });
     var level = techniqueLevel(t, lv, rule);
+    // Only a person's link (or a validated one) makes an unpreventable technique assessable
+    // (vigie/assess/engine.py: _evaluate).
     var direct = mapped.some(function (c) {
-      return c.techniques.some(function (x) { return parentId(x) === t.id; });
+      return c.maturity !== null && c.maturity !== undefined && c.links.some(function (l) {
+        return parentId(l.target) === t.id && l.status !== "rejected" && l.role !== "context" &&
+          (HUMAN.indexOf(l.source) >= 0 || l.status === "validated");
+      });
     });
     var status, exposure;
     if (!t.preventable && !direct) { status = "unpreventable"; exposure = 1; }
     else {
-      status = statusOf(level);
+      status = statusOf(level, mapped.length > 0);
       exposure = level === null ? null : round(1 - level / SCALE, 4);
     }
     return {
@@ -125,11 +193,19 @@
     return a.t.id < b.t.id ? -1 : a.t.id > b.t.id ? 1 : 0;
   }
 
+  // Never blocked while a technique of the stage has no control in place or unrated
+  // controls (vigie/assess/engine.py: _step).
   function stepOf(members) {
     var wanted = [["facilitated"], ["unpreventable"], ["partial", "hindered"]];
     for (var i = 0; i < wanted.length; i++) {
       for (var j = 0; j < members.length; j++) {
-        if (wanted[i].indexOf(members[j].status) >= 0) { return members[j]; }
+        if (wanted[i].indexOf(members[j].status) >= 0) {
+          if (members[j].status === "hindered") {
+            var unknown = members.filter(function (m) { return m.status === "uncovered" || m.status === "unassessed"; })[0];
+            if (unknown) { return unknown; }
+          }
+          return members[j];
+        }
       }
     }
     return members.length ? members[0] : null;
@@ -156,9 +232,18 @@
       var step = stepOf(members);
       var status = step ? step.status : "unassessed";
       if (status === "hindered" && blockedAt === null) { blockedAt = stage.shortname; }
+      // What the controls hinder at this stage (vigie/assess/engine.py: StageResult.countered).
+      var countered = members.filter(function (m) { return m.status === "hindered" || m.status === "partial"; })
+        .sort(function (a, b) {
+          var la = a.level || 0, lb = b.level || 0;
+          if (lb !== la) { return lb - la; }
+          if (b.t.weight !== a.t.weight) { return b.t.weight - a.t.weight; }
+          return a.t.id < b.t.id ? -1 : a.t.id > b.t.id ? 1 : 0;
+        });
       stages.push({
         stage: stage, techniques: members, counts: counts, share: share(members), step: step,
-        status: status, observed: members.reduce(function (s, m) { return s + m.observed; }, 0)
+        status: status, observed: members.reduce(function (s, m) { return s + m.observed; }, 0),
+        countered: countered
       });
     });
     var counts = emptyCounts();
@@ -195,6 +280,18 @@
     return Object.assign({}, fw, { techniques: fw.techniques.filter(function (t) { return set[t.id]; }) });
   }
 
+  // Without the expert convictions, a technique keeps MITRE's mitigations only.
+  function withConvictions(fw, on) {
+    if (on) { return fw; }
+    return Object.assign({}, fw, { techniques: fw.techniques.map(function (t) {
+      if (!t.extra || !t.extra.length) { return t; }
+      return Object.assign({}, t, {
+        mitigations: t.mitigations.filter(function (m) { return t.extra.indexOf(m) < 0; }),
+        preventable: t.preventable_mitre, extra: []
+      });
+    }) });
+  }
+
   function compute(controls, profile, rule) {
     var set = profileSet(profile === undefined ? state.profile : profile);
     rule = rule || state.rule;
@@ -204,7 +301,7 @@
       seen[key] = (seen[key] || 0) + DATA.observed[id];
     });
     var lv = levels(controls);
-    var results = DATA.frameworks.map(function (fw) { return computeFramework(inProfile(fw, set), controls, lv, seen, rule); });
+    var results = DATA.frameworks.map(function (fw) { return computeFramework(withConvictions(inProfile(fw, set), state.convictions), controls, lv, seen, rule); });
     var target = targetLevel();
     var onPath = {};
     results.forEach(function (r) { r.path.forEach(function (s) { if (s.step) { onPath[s.step.t.id] = true; } }); });
@@ -253,20 +350,21 @@
   function compareFw(before, after) {
     var old = {};
     before.evaluated.forEach(function (e) { old[e.t.id] = e.status; });
-    var improved = [], worsened = [];
+    var improved = [], worsened = [], gained = [], lost = [], noLevel = { uncovered: true, unassessed: true };
     after.evaluated.forEach(function (e) {
       var was = old[e.t.id];
       if (was in RANK && e.status in RANK) {
         if (RANK[e.status] > RANK[was]) { improved.push(e.t.id); }
         else if (RANK[e.status] < RANK[was]) { worsened.push(e.t.id); }
-      }
+      } else if (was in RANK && noLevel[e.status]) { lost.push(e.t.id); }
+      else if (noLevel[was] && e.status in RANK) { gained.push(e.t.id); }
     });
     return {
       key: after.fw.key, before: before.index, after: after.index,
       change: before.index === null || after.index === null ? null : after.index - before.index,
       countsBefore: before.counts, countsAfter: after.counts,
       blockedBefore: before.blockedAt, blockedAfter: after.blockedAt,
-      improved: improved.sort(), worsened: worsened.sort()
+      improved: improved.sort(), worsened: worsened.sort(), newlyAssessed: gained.sort(), noLongerAssessed: lost.sort()
     };
   }
 
@@ -341,19 +439,162 @@
     found.sort(function (a, b) { return b.score - a.score || (a.mitigation < b.mitigation ? -1 : a.mitigation > b.mitigation ? 1 : 0); });
     return found.slice(0, 3);
   }
+  // The wording's proposals count for the controls nobody mapped; a control with a link
+  // made by a person keeps them aside (vigie/assess/suggest.py: map_questionnaire).
+  function wordingLink(s) {
+    return { target: s.mitigation, source: "wording", status: "proposed", confidence: s.confidence === "likely" ? 0.6 : 0.35,
+      basis: s.confidence + " from the words: " + s.terms.join(", "), ref: "Vigie wording rules (data/keywords.json)" };
+  }
+  function byPeople(l) { return HUMAN.indexOf(l.source) >= 0 || l.status === "validated"; }
+  // People's links settle one knowledge base at a time (vigie/assess/links.py: settle).
+  function kbOf(target) { return /^AML\./i.test(target) ? "atlas" : "attack"; }
   function mapControls(controls) {
     var n = 0;
     controls.forEach(function (c) {
-      if (c.mitigations.length || c.techniques.length) { return; }
       var found = suggest(c.title + " " + (c.description || ""));
-      if (found.length) { c.suggested = found; c.mitigations = found.map(function (s) { return s.mitigation; }); n += 1; }
+      if (!found.length) { return; }
+      var decided = {};
+      c.links.forEach(function (l) { if (l.status !== "rejected" && l.role !== "context" && byPeople(l)) { decided[kbOf(l.target)] = true; } });
+      var counted = false;
+      found.forEach(function (sg) {
+        var have = c.links.concat(c.standby).some(function (l) { return l.target === sg.mitigation; });
+        if (have) { return; }
+        var aside = !!decided[kbOf(sg.mitigation)];
+        (aside ? c.standby : c.links).push(wordingLink(sg));
+        if (!aside) { counted = true; }
+      });
+      if (counted) { c.suggested = found.filter(function (sg) { return !decided[kbOf(sg.mitigation)]; }); n += 1; }
+      syncLinks(c);
     });
     return n;
   }
 
+  // ---------------------------------------------------------------- explanation
+  // Why a technique has its status (vigie/assess/explain.py: keep in step).
+
+  function convictionFor(m, t) {
+    var set = META.convictions;
+    if (!set || !state.convictions) { return null; }
+    return set.items.filter(function (c) { return c.enabled && c.mitigation === m && c.techniques.indexOf(t.id) >= 0; })[0] || null;
+  }
+  function linkOf(c, target) {
+    return c.links.filter(function (l) { return l.status !== "rejected" && l.role !== "context" && (l.target === target || parentId(l.target) === target); })[0] || null;
+  }
+  function explain(e, controls) {
+    var t = e.t, byId = Object.create(null);
+    controls.forEach(function (c) { byId[c.id] = c; });
+    var mapped = e.controls.map(function (id) { return byId[id]; }).filter(Boolean);
+    var mitigations = t.mitigations.map(function (m) {
+      var implementing = mapped.filter(function (c) { return c.mitigations.indexOf(m) >= 0; });
+      var rated = implementing.filter(function (c) { return c.maturity !== null && c.maturity !== undefined; }).map(function (c) { return c.maturity; });
+      var extra = (t.extra || []).indexOf(m) >= 0;
+      return {
+        id: m, info: DATA.mitigations[m] || { name: m, url: "" }, source: extra ? "conviction" : "mitre",
+        conviction: extra ? convictionFor(m, t) : null,
+        level: rated.length ? Math.max.apply(null, rated) : null,
+        controls: implementing.map(function (c) { return { control: c, link: linkOf(c, m) }; })
+      };
+    });
+    var direct = mapped.filter(function (c) { return c.techniques.some(function (x) { return parentId(x) === t.id; }); })
+      .map(function (c) { return { control: c, link: linkOf(c, t.id) }; });
+    var levelsFound = mitigations.filter(function (m) { return m.level !== null; }).map(function (m) { return m.level; })
+      .concat(direct.filter(function (d) { return d.control.maturity !== null && d.control.maturity !== undefined; }).map(function (d) { return d.control.maturity; }));
+    // Experts who relate a control to this threat without counting it (explain.py: context).
+    var context = [];
+    controls.forEach(function (c) {
+      c.links.forEach(function (l) {
+        if (l.role === "context" && l.status !== "rejected" && parentId(l.target) === t.id) { context.push({ control: c, link: l }); }
+      });
+    });
+    return { e: e, mitigations: mitigations, direct: direct, context: context, levels: levelsFound, computation: computation(levelsFound, e) };
+  }
+  // How the level gives the status, as data: the page writes it in its language
+  // (computationText), as vigie/assess/explain.py: _computation does in English.
+  function computation(found, e) {
+    return { status: e.status, rule: state.rule, level: e.level, levels: found.slice().sort(function (a, b) { return b - a; }) };
+  }
+
+  // ---------------------------------------------------------------- review of the links
+  // (vigie/assess/links.py: apply, accuracy)
+
+  function normKey(text) {
+    return String(text || "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  }
+  function applyLibrary(lib, controls) {
+    var items = Array.isArray(lib) ? lib : (lib && lib.links);
+    if (!Array.isArray(items)) { throw failure("assess.err.library_shape"); }
+    var byId = Object.create(null), byTitle = Object.create(null), report = { added: 0, reviewed: 0, unmatched: 0, unknown: 0, ignored: 0 };
+    controls.forEach(function (c) { byId[c.id] = c; byTitle[normKey(c.title)] = c; });
+    items.forEach(function (r) {
+      var c = byId[r.control] || (r.title ? byTitle[normKey(r.title)] : null);
+      if (!c) { report.unmatched += 1; return; }
+      var target = String(r.target || "").toUpperCase();
+      if (!/^(AML\.[MT]\d{4}(\.\d{3})?|[MT]\d{4}(\.\d{3})?)$/.test(target) || !(DATA.mitigations[target] || techniqueById(target))) { report.unknown += 1; return; }
+      var status = ["validated", "rejected", "proposed"].indexOf(r.status) >= 0 ? r.status : "validated";
+      var role = r.role === "context" ? "context" : "counter";
+      if (role === "context" && isMitigation(target)) { report.unknown += 1; return; }
+      var same = function (l) { return l.target === target && (l.role || "counter") === role; };
+      var hit = c.links.filter(same);
+      var waiting = c.standby.filter(same);
+      if (hit.length || waiting.length) {
+        report.reviewed += 1;
+        hit.forEach(function (l) { l.status = status; });
+        waiting.forEach(function (l) { l.status = status; c.links.push(l); });
+        c.standby = c.standby.filter(function (l) { return waiting.indexOf(l) < 0; });
+      } else {
+        // As vigie/assess/links.py: apply. A link the questionnaire or Vigie made in another
+        // run only reviews the same link; one a person validated stays, as theirs.
+        var source = ["questionnaire", "expert", "library", "reference", "wording"].indexOf(r.source) >= 0 ? r.source : "expert";
+        var basis = r.basis || "";
+        if (source === "questionnaire" || AUTOMATIC.indexOf(source) >= 0) {
+          if (source === "questionnaire" || status !== "validated") { report.ignored += 1; return; }
+          basis = basis || "validated in an earlier review (" + { reference: "an official framework mapping", wording: "read from the wording" }[source] + ")";
+          source = "library";
+        }
+        report.added += 1;
+        var conf = typeof r.confidence === "number" && isFinite(r.confidence) && r.confidence >= 0 && r.confidence <= 1 ? r.confidence : (META.confidence[source] || META.confidence.expert);
+        c.links.push({ target: target, source: source, status: status, confidence: conf,
+          basis: basis || "from a mapping library", ref: r.ref || "mapping library", role: role });
+      }
+      syncLinks(c);
+    });
+    return report;
+  }
+  function accuracyOf(controls) {
+    var counts = { reference: [0, 0, 0], wording: [0, 0, 0] };
+    controls.forEach(function (c) {
+      c.links.concat(c.standby || []).forEach(function (l) {
+        var tally = counts[l.source]; if (!tally) { return; }
+        tally[0] += 1;
+        if (l.status === "validated" || l.status === "rejected") { tally[1] += 1; if (l.status === "validated") { tally[2] += 1; } }
+      });
+    });
+    var reach = {};
+    DATA.frameworks.forEach(function (f) { f.techniques.forEach(function (t) { t.mitigations.forEach(function (m) { (reach[m] = reach[m] || {})[t.id] = true; }); }); });
+    function reachOf(target) { if (isMitigation(target)) { return Object.keys(reach[target] || {}); } return [parentId(target)]; }
+    var n = 0, expected = 0, found = 0, withOne = 0;
+    controls.forEach(function (c) {
+      var people = c.links.filter(function (l) { return l.status !== "rejected" && HUMAN.indexOf(l.source) >= 0; });
+      var auto = c.links.concat(c.standby || []).filter(function (l) { return AUTOMATIC.indexOf(l.source) >= 0; });
+      if (!people.length || !auto.length) { return; }
+      var wanted = {}, got = {};
+      people.forEach(function (l) { reachOf(l.target).forEach(function (x) { wanted[x] = true; }); });
+      auto.forEach(function (l) { reachOf(l.target).forEach(function (x) { got[x] = true; }); });
+      var w = Object.keys(wanted); if (!w.length) { return; }
+      var hit = w.filter(function (x) { return got[x]; }).length;
+      n += 1; expected += w.length; found += hit; if (hit) { withOne += 1; }
+    });
+    var precision = function (t) { return t[1] ? Math.round(10000 * t[2] / t[1]) / 10000 : null; };
+    return {
+      sources: AUTOMATIC.map(function (s) { var t = counts[s]; return { source: s, proposed: t[0], reviewed: t[1], kept: t[2], precision: precision(t) }; }),
+      agreement: { controls: n, expected: expected, found: found, controls_with_one: withOne, recall: expected ? Math.round(10000 * found / expected) / 10000 : null }
+    };
+  }
+
   // Exposed for the tests, which run this file in Node and compare with Python.
   if (typeof window.__vigieAssessTest === "function") {
-    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA });
+    window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA,
+      explain: explain, mapControls: mapControls, syncLinks: syncLinks, applyLibrary: applyLibrary, accuracyOf: accuracyOf });
     return;
   }
 
@@ -366,7 +607,75 @@
   function locale() { return lang() === "fr" ? "fr-FR" : "en-US"; }
   function num(value, digits) { return VigieI18n.num(value, digits); }
   function label(status) { return T("assess.status." + status); }
+  function hint(status) { return T("assess.hint." + status); }
+  // Where a link between a control and MITRE comes from, and where its review stands.
+  function srcLabel(source) { return VigieI18n.has("assess.src." + source) ? T("assess.src." + source) : source; }
+  function reviewWord(status) { return VigieI18n.has("assess.review." + status) ? T("assess.review." + status) : status; }
+  // "Why is <technique> facilitated?", the name of every "Why?" button of a technique.
+  function whyLabel(e) { return T("assess.why.status_aria", { name: techName(e.t), status: label(e.status).toLowerCase() }); }
   function lower(text) { return text.toLocaleLowerCase(locale()); }
+  // The rule in a sentence (vigie/assess/explain.py: RULE_LABELS).
+  function ruleText(rule) { return T(rule === "weakest" ? "assess.why.rule_weakest" : "assess.why.rule_strongest"); }
+  // The set of expert convictions, by its name and version (data, as its file gives them).
+  function convictionsName() { var c = META.convictions; return c ? c.name + (c.version ? " " + c.version : "") : ""; }
+  // "min(4, 2) = 2 on 0-5, 40%: between 40% and 80% of the scale, so partly hindered."
+  function computationText(c) {
+    if (c.status === "unpreventable") { return T("assess.why.calc_unpreventable"); }
+    if (c.level === null || c.level === undefined) { return T(c.status === "uncovered" ? "assess.why.calc_uncovered" : "assess.why.calc_unrated"); }
+    var ratio = c.level / SCALE, pct = function (x) { return Math.round(x * 100); };
+    var band = ratio < FACILITATED_BELOW - 1e-9 ? T("assess.why.calc_below", { pct: pct(FACILITATED_BELOW) }) :
+      ratio >= HINDERED_FROM - 1e-9 ? T("assess.why.calc_from", { pct: pct(HINDERED_FROM) }) :
+      T("assess.why.calc_between", { low: pct(FACILITATED_BELOW), high: pct(HINDERED_FROM) });
+    return T("assess.why.calc", {
+      fn: c.rule === "weakest" ? "min" : "max", levels: c.levels.map(fmtLevel).join(T("assess.why.calc_sep")), level: fmtLevel(c.level),
+      scale: SCALE, pct: pct(ratio), band: band, status: lower(label(c.status))
+    });
+  }
+  // Where a control was read: "row 12", or "Consolidated, row 12" (questionnaire.py: location).
+  function locationText(where) {
+    var m = /^(?:(.+), )?row (\d+)$/.exec(where || "");
+    if (!m) { return where; }
+    return m[1] ? T("assess.why.sheet_row", { sheet: m[1], row: m[2] }) : T("assess.why.row", { row: m[2] });
+  }
+  // A link as a tooltip: its role, who made it, its review, how sure it is, and why.
+  function linkTitle(l) {
+    var parts = [];
+    if (l.role === "context") { parts.push(T("assess.link.context_title")); }
+    parts.push(srcLabel(l.source), reviewWord(l.status), T("assess.link.confidence", { pct: Math.round(l.confidence * 100) }));
+    if (l.basis) { parts.push(basisText(l.basis)); }
+    return parts.join(" · ");
+  }
+  // The reasons Vigie gives its links (vigie/assess/questionnaire.py, suggest.py, links.py,
+  // and this page), in the page's language; a reason a person or a file wrote stays as it
+  // is. A review adds its note after "; " (links.py: _reviewed).
+  var BASIS = {
+    "given in the questionnaire": "assess.link.basis_questionnaire",
+    "given with the control": "assess.link.basis_control",
+    "from a mapping library": "assess.link.basis_library",
+    "counted in this page from an expert's threat context": "assess.link.basis_counted",
+    "typed in the page": "assess.link.basis_typed",
+    "added in a review": "assess.link.basis_added",
+    "validated in an earlier review (an official framework mapping)": "assess.link.basis_earlier_reference",
+    "validated in an earlier review (read from the wording)": "assess.link.basis_earlier_wording",
+    "validated in a review": "assess.link.basis_validated",
+    "rejected in a review": "assess.link.basis_rejected",
+    "proposed in a review": "assess.link.basis_proposed"
+  };
+  var REVIEWED_BY = { validated: "assess.link.by_validated", rejected: "assess.link.by_rejected", proposed: "assess.link.by_proposed" };
+  function basisPart(text) {
+    var m;
+    if (Object.prototype.hasOwnProperty.call(BASIS, text)) { return T(BASIS[text]); }
+    if ((m = /^(likely|possible) from the words: (.+)$/.exec(text))) {
+      return T("assess.link.basis_words", { confidence: T(m[1] === "likely" ? "assess.map.likely" : "assess.map.possible"), words: m[2] });
+    }
+    if ((m = /^cites (.+): official mapping, ([^()]+?)(?: \((.+)\))?$/.exec(text))) {
+      return T("assess.link.basis_cites", { cited: m[1], type: m[2] }) + (m[3] ? " (" + m[3] + ")" : "");
+    }
+    if ((m = /^(validated|rejected|proposed) by (.+)$/.exec(text))) { return T(REVIEWED_BY[m[1]], { who: m[2] }); }
+    if ((m = /^(.+) \((validated|rejected|proposed) by ([^()]+)\)$/.exec(text))) { return basisPart(m[1]) + " (" + T(REVIEWED_BY[m[2]], { who: m[3] }) + ")"; }
+    return text;
+  }
+  function basisText(basis) { return String(basis || "").split("; ").map(basisPart).join(T("assess.list_sep")); }
   function fwShort(fw) { return fw.key === "attack" ? "ATT&CK" : "ATLAS"; }
   function scopeOf(fw) { return fw.scope_key ? T("assess.scope." + fw.scope_key) : fw.scope; }
   function titleText() { return state.titleKey ? T(state.titleKey) : (state.title || T("assess.title.default")); }
@@ -427,6 +736,8 @@
   }
   function controlTitle(c) { var ref = controlRef(c); return ref ? src(ref, "name", c.title) : c.title; }
   function controlTitleEl(c) { var ref = controlRef(c); return ref ? srcEl("span", "", ref, "name", c.title) : el("span", "", c.title); }
+  // The language of controlTitle(c) when it is MITRE's text, for a drawer's title; else the page's.
+  function controlLang(c) { var ref = controlRef(c); return ref ? srcLang(ref, "name") : null; }
   function controlDescriptionEl(c) {
     var ref = controlRef(c);
     return ref && DATA.mitigations[ref].summary === c.description ? srcEl("p", "", ref, "summary", c.description) : el("p", "", c.description);
@@ -501,6 +812,10 @@
     if (META.named_levels && Number.isInteger(v) && v >= 0 && v <= SCALE) { return T("assess.level.named", { n: v, name: T("assess.level." + v) }); }
     return num(v);
   }
+  // The name of a level alone ("Managed"), or nothing between levels.
+  function levelWord(v) {
+    return META.named_levels && Number.isInteger(v) && v >= 0 && v <= SCALE ? T("assess.level." + v) : "";
+  }
   function safeUrl(u) { return /^https:\/\//.test(u || "") ? u : null; }
   function link(url, text, cls) {
     var href = safeUrl(url);
@@ -561,6 +876,7 @@
     renderObserved();
     renderBlind();
     renderTechniques();
+    renderTrace();
   }
 
   // ------------------------------------------------------------- profile, baseline
@@ -583,6 +899,13 @@
     $("rule-btn").classList.toggle("on", state.rule === "weakest");
     $("rule-btn").setAttribute("aria-pressed", state.rule === "weakest" ? "true" : "false");
     $("offense-label").hidden = !META.ai_offense;
+    var cb = $("conv-btn");
+    if (META.convictions) {
+      $("conv-ctx").hidden = false;
+      cb.classList.toggle("on", state.convictions);
+      cb.setAttribute("aria-pressed", state.convictions ? "true" : "false");
+      $("conv-label").textContent = T(state.convictions ? "assess.conv.on" : "assess.conv.off", { name: convictionsName() });
+    }
     $("profile-label").textContent = profileLabel(state.profile);
     $("profile-clear").hidden = !state.profile;
     $("profile-btn").classList.toggle("on", !!state.profile);
@@ -679,8 +1002,20 @@
       add(card, big, el("p", "muted", T("assess.since.index")));
       var lines = el("ul", "since-lines");
       add(lines, el("li", "", T("assess.since.facilitated", { before: ch.countsBefore.facilitated, after: ch.countsAfter.facilitated })));
-      if (ch.improved.length) { add(lines, el("li", "good", T("assess.since.improved", { n: ch.improved.length }))); }
-      if (ch.worsened.length) { add(lines, el("li", "bad", T("assess.since.worsened", { n: ch.worsened.length }))); }
+      var was = {};
+      b.evaluated.forEach(function (e) { was[e.t.id] = e.status; });
+      var line = function (cls, ids, key) {
+        if (!ids.length) { return; }
+        var what = T(key, { n: ids.length });
+        var li = el("li", cls); add(li, what + " ", whyButton(T("assess.why.change_aria", { what: what }), function () {
+          openWhyChange(key, r.fw.label, ids, was);
+        }, true));
+        lines.appendChild(li);
+      };
+      line("good", ch.improved, "assess.since.improved");
+      line("bad", ch.worsened, "assess.since.worsened");
+      line("bad", ch.noLongerAssessed, "assess.since.no_longer");
+      line("", ch.newlyAssessed, "assess.since.newly");
       if (ch.blockedBefore !== ch.blockedAfter) {
         var stage = ch.blockedAfter ? stageOf(r.fw, ch.blockedAfter) : null;
         add(lines, el("li", ch.blockedAfter ? "good" : "bad", ch.blockedAfter ? T("assess.since.blocked", { stage: stage ? stageName(stage) : ch.blockedAfter }) : T("assess.since.unblocked")));
@@ -688,7 +1023,7 @@
       card.appendChild(lines);
       grid.appendChild(card);
     });
-    var before = {};
+    var before = Object.create(null);
     state.baseline.controls.forEach(function (x) { before[x.id] = x.maturity; });
     var changed = state.controls.filter(function (x) { return x.id in before && before[x.id] !== x.maturity && !(before[x.id] == null && x.maturity == null); });
     var card = el("div", "since-card controls");
@@ -798,6 +1133,13 @@
       parts.push(proseHtml("assess.hero.top", { control: controlTitle(top.control), level: top.target, n: top.relieved.length }));
     }
     lede.innerHTML = parts.join(" ");
+    if (r.assessed && r.blockedAt) {
+      var blocked = r.path.filter(function (st) { return st.stage.shortname === r.blockedAt; })[0];
+      if (blocked && blocked.step) {
+        lede.appendChild(document.createTextNode(" "));
+        lede.appendChild(whyButton(T("assess.why.blocked_aria", { stage: stageName(blocked.stage) }), function () { openWhy(blocked.step, blocked); }));
+      }
+    }
   }
 
   function gaugeColor(v) {
@@ -820,7 +1162,12 @@
         // The name read out is the visible label, then the value (WCAG 2.5.3, label in name).
         add(b, el("b", "", T("assess.gauge.label", { fw: fwShort(r.fw) })), el("span", "", scopeOf(r.fw)), el("span", "visually-hidden sr-value"));
         b.addEventListener("click", function () { selectFramework(r.fw.key); });
-        box.appendChild(b);
+        var wrap = el("div", "gauge-wrap");
+        wrap.appendChild(b);
+        wrap.appendChild(whyButton(T("assess.why.index_aria", { fw: r.fw.label }), function () {
+          openWhyIndex(state.result.frameworks.filter(function (x) { return x.fw.key === r.fw.key; })[0]);
+        }, true));
+        box.appendChild(wrap);
       });
     }
     state.result.frameworks.forEach(function (r) {
@@ -854,6 +1201,63 @@
       var n = box.querySelector('[data-status="' + s + '"] .n');
       animateNumber(n, r.counts[s]);
     });
+    var cov = $("coverage"), total = r.evaluated.length;
+    cov.textContent = "";
+    if (total) {
+      var rest = [T("assess.cov.base", { fw: r.fw.label, n: r.assessed, total: total })];
+      if (r.counts.uncovered) { rest.push(T("assess.cov.uncovered", { n: r.counts.uncovered })); }
+      if (r.counts.unassessed) { rest.push(T("assess.cov.unassessed", { n: r.counts.unassessed })); }
+      rest.push(T("assess.cov.unpreventable", { n: r.counts.unpreventable }));
+      add(cov, el("b", "", T("assess.cov.label")), " ", rest.join(" "));
+    }
+  }
+
+  // ---------------------------------------------------------------- trace
+
+  // The results differ from the generated ones: an answer or a link changed (an export does
+  // not clear this), or the rule, the profile or the convictions.
+  function editedInPage() {
+    return state.edited || state.rule !== META.rule || state.convictions !== !!META.convictions ||
+      JSON.stringify(state.profile) !== JSON.stringify(DATA.profile ? { sector: DATA.profile.sector, groups: DATA.profile.groups } : null);
+  }
+  function short(hex) { var n = (META.trace && META.trace.short) || 12; return String(hex || "").slice(0, n); }
+  // The rule sets and data of the trace, by the names vigie/cli.py gives them.
+  var TRACE_RULES = {
+    "generic questionnaire": "assess.trace.rules_generic",
+    "AI-augmented attacks profile": "assess.trace.rules_ai_offense",
+    "framework mappings": "assess.trace.rules_references",
+    "wording rules": "assess.trace.rules_wording",
+    "detection rules": "assess.trace.rules_detection"
+  };
+  function renderTrace() {
+    var t = META.trace, box = $("trace");
+    if (!t) { box.hidden = true; return; }
+    var sum = $("trace-line"); sum.textContent = "";
+    var q = (t.inputs || []).filter(function (i) { return i.role === "questionnaire"; })[0];
+    var bits = ["Vigie " + t.vigie, "ATT&CK " + t.attack, "ATLAS " + t.atlas,
+      T("assess.trace.rule", { rule: lower(T(t.rule === "weakest" ? "assess.rule.weakest" : "assess.rule.strongest")) })];
+    if (q) { bits.push(q.name + " sha256 " + short(q.sha256)); }
+    bits.push(T("assess.trace.results", { fp: short(t.fingerprint) }));
+    add(sum, bits.join(" · "));
+    $("trace-edited").hidden = !editedInPage();
+    // Written again each time, to follow the language.
+    var dl = $("trace-details"); dl.textContent = "";
+    function row(k, v) { add(dl, el("dt", "", k), el("dd", "", v)); }
+    function role(name) { return VigieI18n.has("assess.trace.role_" + name) ? T("assess.trace.role_" + name) : name; }
+    row("Vigie", t.vigie);
+    row(T("assess.trace.mitre"), "ATT&CK " + t.attack + ", ATLAS " + t.atlas + (t.ai_offense ? " " + T("assess.trace.ai_offense") : ""));
+    row(T("assess.why.k_rule"), ruleText(t.rule));
+    // The profile the results were generated with, named in the page's language.
+    row(T("assess.trace.profile"), !t.profile ? T("assess.trace.no_profile") :
+      DATA.profile ? profileLabel({ sector: DATA.profile.sector, groups: DATA.profile.groups }) : t.profile);
+    (t.inputs || []).forEach(function (i) { row(T("assess.trace.input", { role: role(i.role) }), i.name + " — sha256 " + i.sha256); });
+    Object.keys(t.rules || {}).sort().forEach(function (k) {
+      var known = TRACE_RULES[k], count = k === "detection rules" ? /^(\d+) rules, (.+)$/.exec(t.rules[k]) : null;
+      row(known ? T(known) : T("assess.trace.rules", { name: k }), count ? T("assess.trace.rules_count", { n: Number(count[1]), digest: count[2] }) : t.rules[k]);
+    });
+    row(T("assess.trace.convictions"), t.convictions ? t.convictions.name + " " + t.convictions.version + " — sha256 " + t.convictions.sha256 : T("assess.trace.none"));
+    row(T("assess.trace.fingerprint"), T("assess.trace.fingerprint_value", { fp: t.fingerprint }));
+    row(T("assess.trace.generated"), META.generated_at);
   }
 
   function renderTabs() {
@@ -908,6 +1312,12 @@
       if (s.step) { add(step, techNameEl(s.step.t), " ", el("code", "", s.step.t.id)); }
       else { step.textContent = T("assess.chain.no_technique"); }
       add(b, step);
+      var also = s.countered.filter(function (x) { return x !== s.step; });
+      if (also.length) {
+        var cnt = el("span", "countered"); add(cnt, svgUse("i-shield"), T("assess.chain.countered", { n: also.length }));
+        cnt.title = also.slice(0, 4).map(function (x) { return techName(x.t) + " (" + lower(label(x.status)) + ")"; }).join(", ");
+        b.appendChild(cnt);
+      }
       var bar = el("span", "bar");
       var assessed = s.counts.facilitated + s.counts.partial + s.counts.hindered;
       var i2 = el("i"); i2.style.width = (s.share === null ? 0 : Math.round(s.share * 100)) + "%"; bar.appendChild(i2);
@@ -927,6 +1337,13 @@
       b.setAttribute("aria-haspopup", "dialog");
       b.addEventListener("click", function () { openStage(s); });
       li.appendChild(b);
+      if (s.step) {
+        var why = el("button", "why-btn"); why.type = "button";
+        add(why, T("assess.why.button"), svgUse("i-chev", "icon"));
+        why.setAttribute("aria-label", T("assess.why.step_aria", { name: techName(s.step.t), status: lower(label(s.status)), stage: stageName(s.stage) }));
+        why.addEventListener("click", function (ev) { ev.stopPropagation(); openWhy(s.step, s); });
+        li.appendChild(why);
+      }
       list.appendChild(li);
     });
     markRowEnds(list);
@@ -946,19 +1363,26 @@
     rowFrame = requestAnimationFrame(function () { markRowEnds($("chain-list")); });
   });
 
-  function mitigationChip(id, lv) {
+  function mitigationChip(id, lv, t) {
     var m = DATA.mitigations[id] || { name: id, url: "" };
-    var c = link(m.url, "", "chip" + (id in lv.mitigation ? "" : " gap"));
+    var conviction = t && (t.extra || []).indexOf(id) >= 0;
+    var c = link(m.url, "", "chip" + (id in lv.mitigation ? "" : " gap") + (conviction ? " conviction" : ""));
     add(c, el("b", "", id), mitigationNameEl(id));
+    if (conviction) { add(c, el("span", "tag", T("assess.why.conviction_tag"))); }
     if (id in lv.mitigation) { add(c, el("span", "lv", " · " + fmtLevel(lv.mitigation[id]))); }
     else { c.title = T("assess.chip.gap"); }
+    if (conviction) { c.title = (c.title ? c.title + ". " : "") + T("assess.why.conviction_title"); }
     return c;
   }
 
-  function techniqueBlock(e, lv) {
+  function techniqueBlock(e, lv, stage) {
     var box = el("div", "tech");
     var head = el("div", "tech-head");
-    add(head, techNameEl(e.t, "span", "nm"), link(e.t.url, e.t.id));
+    var why = el("button", "btn btn-sm why-inline", T("assess.why.button")); why.type = "button";
+    why.setAttribute("aria-label", whyLabel(e));
+    why.addEventListener("click", function () { openWhy(e, stage); });
+    add(head, techNameEl(e.t, "span", "nm"), el("span", "tech-ids"), why);
+    head.querySelector(".tech-ids").appendChild(link(e.t.url, e.t.id));
     add(box, head);
     var line = el("div", "chips");
     add(line, pill(e.status), el("span", "chip", T("assess.tech.best", { level: fmtLevel(e.level) })), el("span", "chip", prevalence(e.t)));
@@ -968,7 +1392,7 @@
     if (e.t.summary) { box.appendChild(techSummaryEl(e.t, "p", "why")); }
     if (e.t.mitigations.length) {
       var ms = el("div", "chips");
-      e.t.mitigations.forEach(function (m) { ms.appendChild(mitigationChip(m, lv)); });
+      e.t.mitigations.forEach(function (m) { ms.appendChild(mitigationChip(m, lv, e.t)); });
       box.appendChild(ms);
     } else {
       box.appendChild(el("p", "why", T("assess.tech.no_mitigation")));
@@ -976,11 +1400,12 @@
     return box;
   }
 
-  // The drawer shows what view(ui) returns, {eyebrow, title, titleLang, body}; the view runs
-  // again when the language changes, with the same ui object to keep what was picked.
+  // The drawer shows what view(ui) returns, {eyebrow, title, titleLang, body, wide}; the view
+  // runs again when the language changes, with the same ui object to keep what was picked.
   var lastFocus = null, drawerView = null, drawerUi = null;
   function showDrawer(view) {
-    lastFocus = document.activeElement;
+    // A drawer opened from the drawer (the "Why?" of a stage) gives the focus back to the page.
+    if ($("drawer").hidden) { lastFocus = document.activeElement; }
     drawerView = view; drawerUi = {};
     fillDrawer();
     $("drawer-body").scrollTop = 0;
@@ -990,6 +1415,7 @@
   }
   function fillDrawer() {
     var view = drawerView(drawerUi);
+    $("drawer").classList.toggle("wide", !!view.wide);
     $("drawer-eyebrow").textContent = view.eyebrow;
     var title = $("drawer-title"); title.textContent = view.title;
     if (view.titleLang) { title.setAttribute("lang", view.titleLang); } else { title.removeAttribute("lang"); }
@@ -1024,15 +1450,426 @@
       var counts = el("div", "chips");
       STATUSES.forEach(function (st) { if (s.counts[st]) { counts.appendChild(pill(st, T("assess.count." + st, { n: s.counts[st] }))); } });
       body.appendChild(counts);
-      s.techniques.forEach(function (e) { body.appendChild(techniqueBlock(e, lv)); });
+      if (s.step) {
+        var lead = el("div", "stage-lead");
+        var wb = el("button", "btn btn-primary btn-sm", T("assess.why.stage_button", { name: techName(s.step.t) })); wb.type = "button";
+        wb.addEventListener("click", function () { openWhy(s.step, s); });
+        add(lead, el("p", "", T("assess.why.stage_lead", { name: techName(s.step.t), status: label(s.step.status).toLowerCase() })), wb);
+        body.appendChild(lead);
+      }
+      if (s.countered.length) {
+        var cp = el("p", "countered-line");
+        add(cp, svgUse("i-shield"), T("assess.why.stage_countered", { n: s.countered.length, names: s.countered.slice(0, 5).map(function (x) { return techName(x.t); }).join(", ") + (s.countered.length > 5 ? "…" : "") }));
+        body.appendChild(cp);
+      }
+      s.techniques.forEach(function (e) { body.appendChild(techniqueBlock(e, lv, s)); });
       return { eyebrow: fw.label + " · " + s.stage.id, title: stageName(s.stage), titleLang: srcLang(s.stage.id, "name"), body: body };
     };
+  }
+
+  // ---------------------------------------------------------------- the "Why?" chain
+
+  function statusSentence(e) {
+    var n = techName(e.t);
+    if (e.status === "unpreventable") { return T("assess.why.sentence_unpreventable", { name: n }); }
+    if (e.status === "uncovered") { return T("assess.why.sentence_uncovered", { name: n }); }
+    if (e.status === "unassessed") { return T("assess.why.sentence_unassessed", { name: n }); }
+    var word = levelWord(e.level);
+    return T(state.rule === "weakest" ? "assess.why.sentence_weakest" : "assess.why.sentence_strongest",
+      { name: n, status: lower(label(e.status)), level: fmtLevel(e.level), word: word ? " (" + word + ")" : "" });
+  }
+  function linkBadge(l, c) {
+    var box = el("div", "link-line");
+    if (!l) { box.appendChild(el("span", "muted", T("assess.link.by_questionnaire"))); return box; }
+    if (l.role === "context") { add(box, el("span", "src src-context", T("assess.link.context"))); }
+    add(box, el("span", "src src-" + l.source, srcLabel(l.source)));
+    var sure = l.confidence >= 0.75 ? "high" : l.confidence >= 0.5 ? "medium" : "low";
+    var conf = el("span", "conf conf-" + sure, T(sure === "high" ? "assess.link.conf_high" : sure === "medium" ? "assess.link.conf_medium" : "assess.link.conf_low",
+      { pct: Math.round(l.confidence * 100) }));
+    box.appendChild(conf);
+    box.appendChild(reviewBadge(l, c));
+    if (l.role === "context" && l.status !== "rejected" && c) { box.appendChild(countButton(c, l)); }
+    if (l.basis) { box.appendChild(el("span", "basis", basisText(l.basis))); }
+    return box;
+  }
+  // After a review made in the drawer, or its undo: the drawer shows its view again, from
+  // the new results, where it was scrolled.
+  function refreshDrawer() {
+    if (!drawerView || $("drawer").hidden) { return; }
+    var body = $("drawer-body"), top = body.scrollTop;
+    fillDrawer();
+    body.scrollTop = top;
+  }
+  // Turn an expert's threat context into a counter-measure link, when the control does
+  // prevent the threat.
+  function countButton(c, l) {
+    var b = el("button", "rv-btn ok", T("assess.link.count")); b.type = "button";
+    b.addEventListener("click", function () {
+      var made = { target: l.target, source: "expert", status: "validated", confidence: 0.95,
+        basis: "counted in this page from an expert's threat context", ref: "this page", role: "counter" };
+      c.links.push(made); syncLinks(c); state.dirty = state.edited = true;
+      renderQuestionnaire(); renderResults(); refreshDrawer();
+      toast(T("assess.toast.counted", { id: c.id, target: l.target }), { run: function () {
+        c.links.splice(c.links.indexOf(made), 1); syncLinks(c); renderQuestionnaire(); renderResults(); refreshDrawer();
+      } });
+    });
+    return b;
+  }
+  function reviewBadge(l, c) {
+    var wrap = el("span", "review");
+    add(wrap, el("span", "rv rv-" + l.status, reviewWord(l.status)));
+    function act(text, status, cls) {
+      var b = el("button", "rv-btn " + cls, text); b.type = "button";
+      b.addEventListener("click", function () { setLinkStatus(c, l, status); });
+      return b;
+    }
+    if (l.status !== "validated") { wrap.appendChild(act(T("assess.link.validate"), "validated", "ok")); }
+    if (l.status !== "rejected") { wrap.appendChild(act(T("assess.link.reject"), "rejected", "no")); }
+    return wrap;
+  }
+  function setLinkStatus(c, l, status) {
+    var before = l.status, standby = c.standby.indexOf(l) >= 0;
+    l.status = status;
+    if (standby && status === "validated") { c.standby.splice(c.standby.indexOf(l), 1); c.links.push(l); }
+    syncLinks(c); state.dirty = state.edited = true;
+    renderQuestionnaire(); renderResults(); refreshDrawer();
+    toast(T("assess.toast.link_status", { id: c.id, target: l.target, status: lower(reviewWord(status)) }), { run: function () {
+      l.status = before;
+      if (standby && c.links.indexOf(l) >= 0) { c.links.splice(c.links.indexOf(l), 1); c.standby.push(l); }
+      syncLinks(c); renderQuestionnaire(); renderResults(); refreshDrawer();
+    } });
+  }
+  function findEvaluated(id) { return current().evaluated.filter(function (x) { return x.t.id === id; })[0] || state.result.byId[id]; }
+  function frameworkOf(e) { return state.result.frameworks.filter(function (x) { return x.evaluated.indexOf(e) >= 0; })[0] || current(); }
+  // The first stage of its framework a technique belongs to.
+  function stageResultOf(e) { return frameworkOf(e).stages.filter(function (s) { return e.t.stages.indexOf(s.stage.shortname) >= 0; })[0]; }
+
+  function questionnaireCell(c) {
+    var q = el("div", "chain-q");
+    if (c.question && c.question !== c.title) { q.appendChild(el("blockquote", "", c.question)); }
+    var rate = el("p", "rated");
+    var unrated = c.maturity === null || c.maturity === undefined;
+    var shown = c.rating && String(c.rating) !== String(c.maturity) ? T("assess.why.quoted", { text: c.rating }) + " → " : "";
+    var word = levelWord(c.maturity);
+    add(rate, T("assess.why.rated") + " ", el("b", "", unrated ? T("assess.why.not_rated") : shown + fmtLevel(c.maturity) + "/" + SCALE + (word ? " (" + word + ")" : "")));
+    q.appendChild(rate);
+    (c.comments || []).forEach(function (pair, i) {
+      var d = el("details", "comment"); d.open = i === 0 && (c.comments.length === 1);
+      add(d, el("summary", "", pair[0]), el("p", "", pair[1]));
+      q.appendChild(d);
+    });
+    if (c.location) { q.appendChild(el("p", "where", T("assess.why.read_from", { where: locationText(c.location) }))); }
+    return q;
+  }
+
+  function chainRow(entry, mitigation) {
+    var c = entry.control, row = el("li", "chain-row");
+    var steps = el("ol", "flow");
+    var s1 = el("li"); add(s1, el("span", "k", T("assess.why.k_questionnaire")), questionnaireCell(c));
+    var s2 = el("li"); add(s2, el("span", "k", T("assess.why.k_control")));
+    var ctl = el("p", "ctl"); add(ctl, el("b", "", c.id), " ", controlTitleEl(c)); s2.appendChild(ctl);
+    if (c.domain) { s2.appendChild(domainEl("p", "muted small", c.domain)); }
+    var s3 = el("li"); add(s3, el("span", "k", T("assess.why.k_link")), linkBadge(entry.link, c));
+    add(steps, s1, s2, s3);
+    row.appendChild(steps);
+    return row;
+  }
+
+  function openWhy(e, stage) {
+    if (!e) { return; }
+    e = findEvaluated(e.t.id) || e;
+    showDrawer(whyView(e, stage || stageResultOf(e)));
+  }
+  // The chain from the questionnaire to the status of a technique. The view looks the
+  // technique and its stage up again each time it runs, to show the last results.
+  function whyView(given, stage) {
+    return function () {
+      var e = findEvaluated(given.t.id) || given, r = frameworkOf(e);
+      var st = stage ? r.stages.filter(function (s) { return s.stage.shortname === stage.stage.shortname; })[0] || stage : null;
+      var x = explain(e, state.controls);
+      var body = el("div", "whybox");
+      var verdict = el("div", "verdict f-" + e.status);
+      add(verdict, pill(e.status), el("p", "lead", statusSentence(e)));
+      if (e.status !== "unpreventable") { verdict.appendChild(el("p", "meaning muted", hint(e.status))); }
+      body.appendChild(verdict);
+
+      var legend = el("ol", "flow-legend");
+      legend.hidden = e.status === "unpreventable";
+      ["assess.why.k_questionnaire", "assess.why.k_control", "assess.why.k_link", "assess.why.k_mitigation", "assess.why.k_rule", "assess.why.k_status"].forEach(function (k, i) {
+        var li = el("li"); add(li, el("span", "n", String(i + 1)), T(k)); legend.appendChild(li);
+      });
+      body.appendChild(legend);
+
+      if (e.status === "unpreventable") {
+        var box = el("div", "out-of-reach");
+        var outside = e.t.stages.some(function (s) { return PRE_COMPROMISE.indexOf(s) >= 0; });
+        add(box, el("h3", "", label("unpreventable")), el("p", "", T(outside ? "assess.why.out_pre" : "assess.why.out_any", { name: techName(e.t) })));
+        if (DATA.detection) {
+          box.appendChild(el("p", "", e.detected ? T("assess.why.detected", { n: e.detected, source: detectionSource() }) :
+            T("assess.why.undetected", { source: META.detection_text || META.detection_source ? detectionSource() : "Vigie" })));
+        }
+        body.appendChild(box);
+      }
+
+      if (e.t.via && e.t.via.length) {
+        body.appendChild(el("p", "via muted", T("assess.why.via", { list: e.t.via.map(function (id) {
+          var t = FW.attack.techniques.filter(function (y) { return y.id === id; })[0];
+          return id + (t ? " " + techName(t) : "");
+        }).join(", ") })));
+      }
+
+      var list = el("div", "mits");
+      x.mitigations.forEach(function (m) {
+        var card = el("section", "mit" + (m.controls.length ? "" : " none") + (m.source === "conviction" ? " conv" : ""));
+        var head = el("div", "mit-head");
+        var name = link(m.info.url, "", "mit-name"); add(name, el("b", "", m.id), " ", mitigationNameEl(m.id), svgUse("i-ext", "icon"));
+        add(head, el("span", "k", T("assess.why.k_mitigation")), name, el("span", "lvl-tag", m.level === null ?
+          T(m.controls.length ? "assess.why.not_rated" : "assess.why.no_control") : T("assess.why.level", { level: fmtLevel(m.level) })));
+        card.appendChild(head);
+        if (m.source === "conviction") {
+          var cv = el("p", "conv-note"), rationale = m.conviction ? m.conviction.rationale : "";
+          add(cv, el("b", "", T("assess.conv.title") + (m.conviction ? " " + m.conviction.id : "")),
+            META.convictions ? T("assess.conv.note_set", { set: convictionsName(), rationale: rationale }) : T("assess.conv.note", { rationale: rationale }));
+          card.appendChild(cv);
+        }
+        if (m.controls.length) {
+          var rows = el("ul", "chain-rows");
+          m.controls.forEach(function (entry) { rows.appendChild(chainRow(entry, m)); });
+          card.appendChild(rows);
+        } else {
+          card.appendChild(el("p", "muted small", T("assess.why.no_control_line")));
+        }
+        list.appendChild(card);
+      });
+      if (x.direct.length) {
+        var dcard = el("section", "mit");
+        var dh = el("div", "mit-head"); add(dh, el("span", "k", T("assess.why.direct")), el("b", "", e.t.id + " " + techName(e.t)));
+        dcard.appendChild(dh);
+        var drows = el("ul", "chain-rows");
+        x.direct.forEach(function (entry) { drows.appendChild(chainRow(entry, null)); });
+        dcard.appendChild(drows);
+        list.appendChild(dcard);
+      }
+      if (x.mitigations.length || x.direct.length) { body.appendChild(list); }
+      if (x.context.length) {
+        var ctx = el("section", "mit context");
+        var ch = el("div", "mit-head"); add(ch, el("span", "k", T("assess.why.context_k")), el("b", "", T("assess.why.context_by", { id: e.t.id })));
+        ctx.appendChild(ch);
+        ctx.appendChild(el("p", "muted small", T("assess.why.context_note")));
+        var crows = el("ul", "chain-rows");
+        x.context.forEach(function (entry) { crows.appendChild(chainRow(entry, null)); });
+        ctx.appendChild(crows);
+        body.appendChild(ctx);
+      }
+
+      var rule = el("div", "rule-box");
+      add(rule, el("span", "k", T("assess.why.k_rule")), el("p", "", ruleText(state.rule)), el("p", "calc", computationText(x.computation)));
+      body.appendChild(rule);
+      var fin = el("div", "rule-box");
+      add(fin, el("span", "k", T("assess.why.k_status")), pill(e.status), el("p", "muted small",
+        T("assess.why.thresholds", { scale: SCALE, low: Math.round(FACILITATED_BELOW * 100), high: Math.round(HINDERED_FROM * 100) })));
+      body.appendChild(fin);
+
+      var aside = [];
+      x.mitigations.concat([{ controls: x.direct }]).forEach(function (m) {
+        m.controls.forEach(function (entry) {
+          entry.control.standby.forEach(function (l) {
+            if (entry.control.mitigations.indexOf(l.target) < 0 && aside.indexOf(entry.control) < 0) { aside.push(entry.control); }
+          });
+        });
+      });
+      if (aside.length) {
+        var dis = el("div", "disagree");
+        add(dis, el("h3", "", T("assess.why.disagree_title")));
+        aside.forEach(function (c) {
+          var p = el("p");
+          add(p, el("b", "", c.id), " ", T("assess.why.disagree", { list: c.standby.filter(function (l) { return c.mitigations.indexOf(l.target) < 0; }).map(function (l) {
+            var m = DATA.mitigations[l.target];
+            return l.target + " " + (m ? src(l.target, "name", m.name) : "");
+          }).join(", ") }));
+          dis.appendChild(p);
+        });
+        body.appendChild(dis);
+      }
+
+      if (st && st.countered.length && st.countered.indexOf(e) < 0) {
+        var more = el("div", "also");
+        add(more, el("h3", "", T("assess.why.also_title", { stage: stageName(st.stage) })));
+        var ul = el("ul");
+        st.countered.slice(0, 8).forEach(function (y) {
+          var li = el("li"); var b = el("button", "linkish", techName(y.t) + " (" + y.t.id + ")"); b.type = "button";
+          b.addEventListener("click", function () { openWhy(y, st); });
+          add(li, pill(y.status), " ", b, " — " + y.controls.slice(0, 6).join(", ") + (y.controls.length > 6 ? "…" : ""));
+          ul.appendChild(li);
+        });
+        more.appendChild(ul);
+        body.appendChild(more);
+      }
+      return {
+        eyebrow: T("assess.why.eyebrow", { what: r.fw.label }) + (st ? " · " + stageName(st.stage) : ""),
+        title: techName(e.t) + " (" + e.t.id + ")", titleLang: srcLang(e.t.id, "name"), body: body, wide: true
+      };
+    };
+  }
+
+  // ---------------------------------------------------------------- more "Why?" entry points
+  // A "Why?" button, or "?" where space is short: every number and status the page shows can
+  // be traced back to the answers.
+  function whyButton(aria, open, compact) {
+    var b = el("button", compact ? "why-q" : "btn btn-sm why-inline", compact ? "?" : T("assess.why.button")); b.type = "button";
+    b.setAttribute("aria-label", aria); b.title = aria;
+    b.addEventListener("click", function (ev) { ev.preventDefault(); ev.stopPropagation(); open(); });
+    return b;
+  }
+  function techniqueRows(list, columns) {
+    var table = el("table", "tbl why-tbl"), head = el("tr");
+    columns.forEach(function (c) { head.appendChild(el("th", c.cls || "", c.label)); });
+    var thead = el("thead"); thead.appendChild(head); table.appendChild(thead);
+    var tbody = el("tbody");
+    list.forEach(function (row) {
+      var tr = el("tr");
+      columns.forEach(function (c) { var td = el("td", c.cls || ""); var v = c.cell(row); if (v !== null && v !== undefined) { add(td, v); } tr.appendChild(td); });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    var wrap = el("div", "table-wrap"); wrap.appendChild(table);
+    return wrap;
+  }
+  function techCell(e) {
+    var box = el("span", "tcell");
+    add(box, techNameEl(e.t, "span", "nm"), " ", el("span", "muted small", e.t.id), " ", whyButton(whyLabel(e), function () { openWhy(e); }, true));
+    return box;
+  }
+
+  // Why the exposure index of a knowledge base is what it is.
+  function openWhyIndex(given) {
+    showDrawer(function () {
+      var r = state.result.frameworks.filter(function (x) { return x.fw.key === given.fw.key; })[0] || given;
+      var body = el("div", "whybox");
+      var lead = el("div", "verdict");
+      add(lead, el("p", "lead", r.index === null ? T("assess.why.index_none", { fw: r.fw.label }) : T("assess.why.index_lead", { fw: r.fw.label, n: r.index })));
+      body.appendChild(lead);
+      var rule = el("div", "rule-box");
+      add(rule, el("span", "k", T("assess.why.index_how_k")),
+        el("p", "", T("assess.why.index_how", { scale: SCALE })),
+        el("p", "calc", T("assess.why.index_calc", { n: r.assessed, total: r.evaluated.length,
+          unpreventable: r.counts.unpreventable, uncovered: r.counts.uncovered, unassessed: r.counts.unassessed })));
+      body.appendChild(rule);
+      var weight = 0;
+      var assessed = r.evaluated.filter(function (e) { return e.status === "facilitated" || e.status === "partial" || e.status === "hindered"; });
+      assessed.forEach(function (e) { weight += e.t.weight; });
+      if (assessed.length && weight) {
+        var top = assessed.map(function (e) { return { e: e, share: 100 * e.t.weight * (e.exposure || 0) / weight }; })
+          .sort(function (a, b) { return b.share - a.share; }).slice(0, 12);
+        add(body, el("h3", "", T("assess.why.index_top")));
+        body.appendChild(techniqueRows(top, [
+          { label: T("assess.why.col_technique"), cell: function (x) { return techCell(x.e); } },
+          { label: T("assess.why.col_status"), cell: function (x) { return pill(x.e.status); } },
+          { label: T("assess.why.col_level"), cell: function (x) { return fmtLevel(x.e.level); } },
+          { label: T("assess.why.col_weight"), cls: "num", cell: function (x) { return fmtLevel(x.e.t.weight); } },
+          { label: T("assess.why.col_points"), cls: "num", cell: function (x) { return fmtLevel(x.share); } }
+        ]));
+      }
+      return {
+        eyebrow: T("assess.why.eyebrow", { what: r.fw.label }),
+        title: r.index === null ? T("assess.why.index_title_none") : T("assess.why.index_title", { n: r.index }), body: body, wide: true
+      };
+    });
+  }
+
+  // Why a control comes first in what to raise.
+  function openWhyPriority(p, rank) {
+    showDrawer(function () {
+      var r = state.result, c = p.control, body = el("div", "whybox");
+      var lead = el("div", "verdict");
+      add(lead, el("p", "lead", T("assess.why.priority_lead", { id: c.id, title: controlTitle(c), from: fmtLevel(c.maturity), to: p.target, n: p.relieved.length, rank: rank })));
+      body.appendChild(lead);
+      body.appendChild(questionnaireCell(c));
+      var rule = el("div", "rule-box");
+      add(rule, el("span", "k", T("assess.why.priority_how_k")),
+        el("p", "", T("assess.why.priority_how") + (state.rule === "weakest" ? " " + T("assess.why.priority_weakest") : "")),
+        el("p", "calc", T("assess.why.priority_total", { total: fmtLevel(p.gain) })));
+      body.appendChild(rule);
+      var onPath = {};
+      r.frameworks.forEach(function (fr) { fr.path.forEach(function (st) { if (st.step) { onPath[st.step.t.id] = true; } }); });
+      var rows = p.relieved.filter(function (id) { return r.byId[id]; }).map(function (id) {
+        var e = r.byId[id], f = [];
+        var factor = 1;
+        if (onPath[id]) { factor *= 2; f.push(T("assess.why.factor_path")); }
+        if (e.observed) { factor *= 3; f.push(T("assess.why.factor_logs")); }
+        if (e.t.stages.every(function (st) { return PRE_COMPROMISE.indexOf(st) >= 0; })) { factor *= 0.5; f.push(T("assess.why.factor_pre")); }
+        return { e: e, factors: f.join(", ") || T("assess.why.factor_none"), gain: e.t.weight * factor };
+      }).sort(function (a, b) { return b.gain - a.gain; });
+      add(body, el("h3", "", T("assess.why.relieves")));
+      body.appendChild(techniqueRows(rows, [
+        { label: T("assess.why.col_technique"), cell: function (x) { return techCell(x.e); } },
+        { label: T("assess.why.col_now"), cell: function (x) { return pill(x.e.status); } },
+        { label: T("assess.why.col_weight"), cls: "num", cell: function (x) { return fmtLevel(x.e.t.weight); } },
+        { label: T("assess.why.col_factors"), cell: function (x) { return x.factors; } },
+        { label: T("assess.why.col_counts"), cls: "num", cell: function (x) { return fmtLevel(x.gain); } }
+      ]));
+      return { eyebrow: T("assess.why.eyebrow", { what: T("assess.prio.title") }), title: c.id + " " + controlTitle(c), titleLang: controlLang(c), body: body, wide: true };
+    });
+  }
+
+  // Why a control is linked to MITRE as it is, and what it counters.
+  function openWhyControl(c) {
+    showDrawer(function () {
+      var body = el("div", "whybox");
+      body.appendChild(questionnaireCell(c));
+      var links = c.links.concat(c.standby.filter(function (l) { return c.links.indexOf(l) < 0; }));
+      add(body, el("h3", "", T("assess.why.control_links")));
+      if (!links.length) { body.appendChild(el("p", "muted", T("assess.why.control_no_link"))); }
+      links.forEach(function (l) {
+        var info = DATA.mitigations[l.target], t = info ? null : techniqueById(l.target);
+        var row = el("div", "mit" + (l.role === "context" ? " context" : ""));
+        var head = el("div", "mit-head");
+        var name = link(info ? info.url : (t ? t.url : ""), "", "mit-name");
+        add(name, el("b", "", l.target), " ", info ? mitigationNameEl(l.target) : (t ? techNameEl(t) : el("span", "", T("assess.map.unknown"))));
+        add(head, el("span", "k", T(l.role === "context" ? "assess.link.context" : info ? "assess.why.k_mitigation" : "assess.why.k_technique")), name);
+        if (c.standby.indexOf(l) >= 0) { head.appendChild(el("span", "lvl-tag", T("assess.why.set_aside"))); }
+        row.appendChild(head);
+        row.appendChild(linkBadge(l, c));
+        body.appendChild(row);
+      });
+      var reached = [];
+      state.result.frameworks.forEach(function (fr) { fr.evaluated.forEach(function (e) { if (e.controls.indexOf(c.id) >= 0) { reached.push(e); } }); });
+      reached.sort(function (a, b) { return STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || b.t.weight - a.t.weight; });
+      add(body, el("h3", "", T("assess.why.control_counters", { n: reached.length })));
+      if (!reached.length) { body.appendChild(el("p", "muted", T("assess.why.control_none"))); }
+      else {
+        body.appendChild(techniqueRows(reached.slice(0, 40), [
+          { label: T("assess.why.col_technique"), cell: function (e) { return techCell(e); } },
+          { label: T("assess.why.col_status"), cell: function (e) { return pill(e.status); } },
+          { label: T("assess.why.col_level"), cell: function (e) { return fmtLevel(e.level); } }
+        ]));
+        if (reached.length > 40) { body.appendChild(el("p", "muted small", T("assess.why.control_more", { n: reached.length - 40 }))); }
+      }
+      return { eyebrow: T("assess.why.eyebrow", { what: T("assess.why.eyebrow_control") }), title: c.id + " " + controlTitle(c), titleLang: controlLang(c), body: body, wide: true };
+    });
+  }
+
+  // The techniques behind a line of the comparison with a baseline: key names the line
+  // (assess.since.improved…), fw the knowledge base.
+  function openWhyChange(key, fw, ids, before) {
+    showDrawer(function () {
+      var since = (state.baseline && state.baseline.title) || T("assess.since.previous");
+      var body = el("div", "whybox");
+      body.appendChild(el("p", "lead", T("assess.why.change_sub", { fw: fw, title: since })));
+      var rows = ids.map(function (id) { return state.result.byId[id]; }).filter(Boolean);
+      body.appendChild(techniqueRows(rows, [
+        { label: T("assess.why.col_technique"), cell: function (e) { return techCell(e); } },
+        { label: T("assess.why.col_before"), cell: function (e) { return before[e.t.id] ? pill(before[e.t.id]) : "–"; } },
+        { label: T("assess.why.col_now"), cell: function (e) { return pill(e.status); } }
+      ]));
+      return { eyebrow: T("assess.why.eyebrow", { what: T("assess.since.title", { title: since }) }), title: T(key, { n: ids.length }), body: body, wide: true };
+    });
   }
 
   // ---------------------------------------------------------------- questionnaire
 
   function domainsOf() {
-    var order = [], groups = {};
+    var order = [], groups = Object.create(null);
     state.controls.forEach(function (c) {
       var d = domainOf(c);
       if (!(d in groups)) { groups[d] = []; order.push(d); }
@@ -1043,7 +1880,7 @@
 
   function setMaturity(control, value, quiet) {
     control.maturity = value;
-    state.dirty = true;
+    state.dirty = state.edited = true;
     var row = document.querySelector('.control[data-id="' + cssEscape(control.id) + '"]');
     if (row) {
       var input = row.querySelector('input[value="' + (value === null ? "" : value) + '"]');
@@ -1129,32 +1966,75 @@
     mappingNote();
   }
 
-  // The MITRE ids of a control; those Vigie proposed from its wording are dashed and
-  // removable, and the mapping can be typed in.
+  // The MITRE ids of a control, each with who linked it and where its review stands:
+  // proposed links (to validate) are dashed, rejected ones struck out and left out of the
+  // results; automatic links set aside by a person's mapping are shown faint, to use.
+  // The links an official mapping gives (often dozens for one cited control) show as one
+  // chip per cited control, reviewed together.
+  function referenceGroups(c) {
+    var groups = Object.create(null), order = [];
+    c.links.forEach(function (l) {
+      if (l.source !== "reference") { return; }
+      var key = (l.basis || "").split(":")[0] || "official mapping";
+      if (!groups[key]) { groups[key] = []; order.push(key); }
+      groups[key].push(l);
+    });
+    return order.map(function (k) { return { key: k, links: groups[k] }; });
+  }
+  function referenceChip(c, g) {
+    var active = g.links.filter(function (l) { return l.status !== "rejected"; });
+    var status = !active.length ? "rejected" : active.every(function (l) { return l.status === "validated"; }) ? "validated" : "proposed";
+    var chip = el("span", "chip lk lk-" + status + " from-reference");
+    // The cited control ("NIST SP 800-53 AC-2"), as the questionnaire cites it.
+    var cited = g.key === "official mapping" ? T("assess.link.official") : g.key.replace(/^cites /, "");
+    add(chip, el("b", "", cited), T("assess.link.reference_chip", { n: g.links.length }));
+    chip.title = g.links[0].ref + ". " + g.links.slice(0, 12).map(function (l) { return l.target; }).join(", ") + (g.links.length > 12 ? "…" : "");
+    var done = { proposed: "assess.toast.links_proposed", validated: "assess.toast.links_validated", rejected: "assess.toast.links_rejected" };
+    function act(text, to, icon) {
+      var x = el("button", "chip-x"); x.type = "button"; x.title = text;
+      x.setAttribute("aria-label", T("assess.link.group_aria", { action: text, group: cited, control: c.id }));
+      x.appendChild(svgUse(icon, "icon"));
+      x.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var before = g.links.map(function (l) { return l.status; });
+        g.links.forEach(function (l) { l.status = to; });
+        syncLinks(c); state.dirty = state.edited = true; renderQuestionnaire(); renderResults();
+        toast(T(done[to], { id: c.id, n: g.links.length }), { run: function () {
+          g.links.forEach(function (l, i) { l.status = before[i]; }); syncLinks(c); renderQuestionnaire(); renderResults();
+        } });
+      });
+      return x;
+    }
+    if (status === "rejected") { chip.appendChild(act(T("assess.link.restore"), "proposed", "i-up")); }
+    else { chip.appendChild(act(T("assess.link.reject_all"), "rejected", "i-x")); if (status === "proposed") { chip.appendChild(act(T("assess.link.validate_all"), "validated", "i-check")); } }
+    return chip;
+  }
   function mappingChips(c) {
     var chips = el("div", "chips");
-    var proposed = {};
-    (c.suggested || []).forEach(function (s) { proposed[s.mitigation] = s; });
-    c.mitigations.forEach(function (m) {
-      var info = DATA.mitigations[m];
-      if (m === c.id && info && info.name === c.title) { return; }
-      var s = proposed[m];
-      var chip = link(info ? info.url : "", "", "chip" + (s ? " proposed" : ""));
-      add(chip, el("b", "", m), info ? mitigationNameEl(m) : T("assess.map.unknown"));
-      if (s) {
-        chip.title = T("assess.map.proposed", { confidence: T("assess.map." + (s.confidence === "likely" ? "likely" : "possible")), terms: s.terms.join(", ") });
-        var x = el("button", "chip-x"); x.type = "button"; x.setAttribute("aria-label", T("assess.map.remove", { id: m })); x.appendChild(svgUse("i-x", "icon"));
-        x.addEventListener("click", function (e) {
-          e.preventDefault(); e.stopPropagation();
-          c.mitigations = c.mitigations.filter(function (y) { return y !== m; });
-          c.suggested = c.suggested.filter(function (y) { return y.mitigation !== m; });
-          state.dirty = true; chips.replaceWith(mappingChips(c)); mappingNote(); refresh();
-        });
-        chip.appendChild(x);
-      }
+    referenceGroups(c).forEach(function (g) { chips.appendChild(referenceChip(c, g)); });
+    c.links.forEach(function (l) {
+      if (l.source === "reference") { return; }
+      var info = DATA.mitigations[l.target];
+      if (l.target === c.id && info && info.name === c.title) { return; }
+      var t = !info ? techniqueById(l.target) : null;
+      var context = l.role === "context";
+      var chip = link(info ? info.url : (t ? t.url : ""), "", "chip lk lk-" + l.status + " from-" + l.source + (context ? " context" : ""));
+      add(chip, el("b", "", l.target), info ? mitigationNameEl(l.target) : (t ? techName(t) : T("assess.map.unknown")));
+      if (context) { chip.appendChild(el("span", "ctx-tag", T("assess.link.context_tag"))); }
+      chip.title = linkTitle(l);
+      if (l.status === "validated" && AUTOMATIC.indexOf(l.source) >= 0) { chip.appendChild(el("span", "tick", "✓")); }
+      chip.appendChild(chipAction(c, l, l.status === "rejected" ? "proposed" : "rejected", l.status === "rejected" ? "restore" : "reject", l.status === "rejected" ? "i-up" : "i-x"));
+      if (l.status === "proposed") { chip.appendChild(chipAction(c, l, "validated", "validate", "i-check")); }
       chips.appendChild(chip);
     });
-    c.techniques.forEach(function (t) { var chip = el("span", "chip"); add(chip, el("b", "", t)); chips.appendChild(chip); });
+    c.standby.filter(function (l) { return c.mitigations.indexOf(l.target) < 0; }).forEach(function (l) {
+      var info = DATA.mitigations[l.target];
+      var chip = el("span", "chip lk standby");
+      add(chip, el("b", "", l.target), info ? mitigationNameEl(l.target) : "");
+      chip.title = T("assess.link.standby_title", { source: srcLabel(l.source) }) + (l.basis ? " · " + basisText(l.basis) : "");
+      chip.appendChild(chipAction(c, l, "validated", "use", "i-check"));
+      chips.appendChild(chip);
+    });
     if (!c.mitigations.length && !c.techniques.length) { chips.appendChild(el("span", "chip gap", T("assess.map.none"))); }
     var edit = el("button", "chip-edit", T("assess.map.edit")); edit.type = "button";
     edit.setAttribute("aria-label", T("assess.map.edit_label", { control: controlTitle(c) }));
@@ -1162,9 +2042,15 @@
       var input = el("input", "ids-input"); input.type = "text"; input.value = c.mitigations.concat(c.techniques).join(" ");
       input.setAttribute("aria-label", T("assess.map.ids_of", { control: controlTitle(c) })); input.placeholder = "M1032 AML.M0020 T1078";
       var done = function () {
-        c.mitigations = idsIn(MITIGATION_ID, input.value); c.techniques = idsIn(TECHNIQUE_ID, input.value);
-        c.suggested = (c.suggested || []).filter(function (s) { return c.mitigations.indexOf(s.mitigation) >= 0; });
-        state.dirty = true; input.parentNode.replaceWith(mappingChips(c)); mappingNote(); refresh();
+        var typed = idsIn(MITIGATION_ID, input.value).concat(idsIn(TECHNIQUE_ID, input.value));
+        c.links.forEach(function (l) { if (l.role !== "context" && typed.indexOf(l.target) < 0 && l.status !== "rejected") { l.status = "rejected"; } });
+        typed.forEach(function (id) {
+          var l = c.links.filter(function (x) { return x.target === id && x.role !== "context"; })[0];
+          if (l) { l.status = "validated"; }
+          else { c.links.push({ target: id, source: "expert", status: "validated", confidence: 0.95, basis: "typed in the page", ref: "this page" }); }
+        });
+        c.suggested = (c.suggested || []).filter(function (sg) { return typed.indexOf(sg.mitigation) >= 0; });
+        syncLinks(c); state.dirty = state.edited = true; input.parentNode.replaceWith(mappingChips(c)); mappingNote(); refresh();
       };
       input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); done(); } if (e.key === "Escape") { input.parentNode.replaceWith(mappingChips(c)); } });
       input.addEventListener("blur", done);
@@ -1173,15 +2059,71 @@
     chips.appendChild(edit);
     return chips;
   }
+  // The buttons of a link's chip, by their verb.
+  var CHIP_ACTIONS = { restore: "assess.link.restore", reject: "assess.link.reject", validate: "assess.link.validate", use: "assess.link.use" };
+  function chipAction(c, l, status, verb, icon) {
+    var text = T(CHIP_ACTIONS[verb]);
+    var x = el("button", "chip-x"); x.type = "button";
+    x.setAttribute("aria-label", T("assess.link.action_aria", { action: text, target: l.target, control: c.id }));
+    x.title = text;
+    x.appendChild(svgUse(icon, "icon"));
+    x.addEventListener("click", function (e) {
+      e.preventDefault(); e.stopPropagation();
+      var before = l.status, standby = c.standby.indexOf(l) >= 0;
+      l.status = status;
+      if (standby && status === "validated") { c.standby.splice(c.standby.indexOf(l), 1); c.links.push(l); }
+      syncLinks(c); state.dirty = state.edited = true;
+      var row = document.querySelector('.control[data-id="' + cssEscape(c.id) + '"] .chips');
+      if (row) { row.replaceWith(mappingChips(c)); }
+      mappingNote(); refresh();
+      toast(T("assess.toast.link_status", { id: c.id, target: l.target, status: lower(reviewWord(status)) }), { run: function () {
+        l.status = before;
+        if (standby && c.links.indexOf(l) >= 0) { c.links.splice(c.links.indexOf(l), 1); c.standby.push(l); }
+        syncLinks(c); renderQuestionnaire(); renderResults();
+      } });
+    });
+    return x;
+  }
+  function techniqueById(id) {
+    var key = parentId(id), found = null;
+    DATA.frameworks.forEach(function (f) { f.techniques.forEach(function (t) { if (t.id === key) { found = t; } }); });
+    return found;
+  }
 
   function mappingNote() {
-    var n = state.controls.filter(function (c) { return c.suggested && c.suggested.length; }).length;
     var none = state.controls.filter(function (c) { return !c.mitigations.length && !c.techniques.length; }).length;
+    var tally = { proposed: 0, validated: 0, rejected: 0 }, auto = 0;
+    state.controls.forEach(function (c) {
+      c.links.forEach(function (l) { tally[l.status] = (tally[l.status] || 0) + 1; if (AUTOMATIC.indexOf(l.source) >= 0) { auto += 1; } });
+    });
     var note = $("mapping-note"); note.textContent = "";
-    if (!n && !none) { note.hidden = true; return; }
+    var acc = accuracyOf(state.controls);
+    if (!auto && !none && !tally.rejected) { note.hidden = true; return; }
     note.hidden = false;
-    if (n) { add(note, prose("span", "", "assess.map.note_html", { n: n }), " "); }
-    if (none) { add(note, T("assess.map.unmapped", { n: none })); }
+    var head = el("p");
+    add(head, el("b", "", T("assess.review.title")), " ", T("assess.review.tally", { n: tally.proposed || 0, validated: tally.validated || 0, rejected: tally.rejected || 0 }), " ");
+    if (tally.proposed) { add(head, T("assess.review.dashed"), " "); }
+    if (none) { add(head, T("assess.map.unmapped", { n: none })); }
+    note.appendChild(head);
+    var lines = el("ul", "acc");
+    acc.sources.forEach(function (x) {
+      if (!x.proposed) { return; }
+      var what = T(x.source === "wording" ? "assess.acc.wording" : "assess.acc.reference");
+      lines.appendChild(el("li", "", x.reviewed ?
+        T("assess.acc.reviewed", { what: what, n: x.proposed, kept: x.kept, reviewed: x.reviewed, pct: Math.round(100 * x.precision) }) :
+        T("assess.acc.unreviewed", { what: what, n: x.proposed })));
+    });
+    if (acc.agreement.controls) {
+      lines.appendChild(el("li", "", T("assess.acc.agreement", { n: acc.agreement.controls, found: acc.agreement.found, expected: acc.agreement.expected, pct: Math.round(100 * acc.agreement.recall), one: acc.agreement.controls_with_one })));
+    }
+    if (lines.childNodes.length) { note.appendChild(lines); }
+    var actions = el("p", "acc-actions");
+    var toggle = el("button", "btn btn-sm" + (state.review ? " on" : ""), T(state.review ? "assess.review.show_all" : "assess.review.show_pending")); toggle.type = "button";
+    toggle.addEventListener("click", function () { state.review = !state.review; mappingNote(); filterControls(); });
+    var lib = el("button", "btn btn-sm", T("assess.review.export_library")); lib.type = "button";
+    lib.addEventListener("click", function () { exportLibrary("json"); });
+    add(actions, toggle, " ", lib);
+    note.appendChild(actions);
   }
 
   function updateDomainCounts() {
@@ -1197,7 +2139,7 @@
   }
 
   function renderImpacts() {
-    var per = {};
+    var per = Object.create(null);
     state.result.frameworks.forEach(function (r) {
       r.evaluated.forEach(function (e) {
         e.controls.forEach(function (id) {
@@ -1211,6 +2153,8 @@
       var box = row.querySelector(".impact"); box.textContent = "";
       add(box, T("assess.q.counters", { n: p.total }));
       if (p.fac) { add(box, " · ", el("b", "", T("assess.q.facilitated_now", { n: p.fac }))); }
+      var c = byControlId(row.getAttribute("data-id"));
+      if (c) { add(box, " ", whyButton(T("assess.why.control_aria", { id: c.id }), function () { openWhyControl(c); }, true)); }
     });
   }
 
@@ -1220,8 +2164,9 @@
       var name = det.getAttribute("data-domain"), visible = 0;
       det.querySelectorAll(".control").forEach(function (row) {
         var c = byControlId(row.getAttribute("data-id"));
+        var pending = c.links.some(function (l) { return l.status === "proposed"; }) || c.standby.some(function (l) { return c.mitigations.indexOf(l.target) < 0; });
         var ok = (!q || fold([c.id, c.title, controlTitle(c), c.description, c.mitigations.join(" "), c.techniques.join(" "), c.notes, domainName(name)].join(" ")).indexOf(q) >= 0) &&
-          (!domain || name === domain) && (!open || c.maturity === null || c.maturity === undefined);
+          (!domain || name === domain) && (!open || c.maturity === null || c.maturity === undefined) && (!state.review || pending);
         row.hidden = !ok; if (ok) { visible += 1; }
       });
       det.hidden = visible === 0;
@@ -1279,7 +2224,9 @@
         setMaturity(p.control, p.target);
         toast(T("assess.toast.set", { control: controlTitle(p.control), level: p.target }), { run: function () { setMaturity(p.control, before); } });
       });
-      add(right, lift, apply);
+      var whyP = whyButton(T("assess.why.priority_aria", { control: controlTitle(p.control) }), function () { openWhyPriority(p, i + 1); });
+      whyP.style.marginLeft = "8px";
+      add(right, lift, apply, whyP);
       var det = el("details"); add(det, el("summary", "", T("assess.prio.which")));
       var chips = el("div", "chips");
       p.relieved.forEach(function (id) {
@@ -1312,7 +2259,7 @@
       var tr = el("tr");
       var td = el("td"); add(td, techNameEl(e.t, "div", "nm"), link(e.t.url, e.t.id, "id"));
       var ctrls = el("td"); ctrls.textContent = e.controls.length ? e.controls.map(function (id) { var c = byControlId(id); return id + " (" + fmtLevel(c.maturity) + ")"; }).join(", ") : T("assess.observed.no_control");
-      var st = el("td"); st.appendChild(pill(e.status));
+      var st = el("td"); add(st, pill(e.status), " ", whyButton(whyLabel(e), function () { openWhy(e); }, true));
       add(tr, td, el("td", "", num(e.observed)), st, ctrls);
       tbody.appendChild(tr);
     });
@@ -1345,9 +2292,9 @@
         var x = stageOf(FW[state.fw], s);
         add(stages, k ? ", " : "", x ? stageNameEl(x) : s);
       });
-      var stat = el("td"); stat.appendChild(pill(e.status));
+      var stat = el("td"); add(stat, pill(e.status), " ", whyButton(whyLabel(e), function () { openWhy(e); }, true));
       var mits = el("td"); var chips = el("div", "chips"); chips.style.marginTop = "0";
-      e.t.mitigations.slice(0, 6).forEach(function (m) { chips.appendChild(mitigationChip(m, lv)); });
+      e.t.mitigations.slice(0, 6).forEach(function (m) { chips.appendChild(mitigationChip(m, lv, e.t)); });
       if (e.t.mitigations.length > 6) { chips.appendChild(el("span", "chip", "+" + num(e.t.mitigations.length - 6))); }
       if (!e.t.mitigations.length) { chips.appendChild(el("span", "muted", T("assess.tech.none_preventive"))); }
       mits.appendChild(chips);
@@ -1386,20 +2333,30 @@
     return t.split(/\s+/).filter(Boolean).join(" ");
   }
 
+  // Exact names first, then the longest known prefix (vigie/assess/questionnaire.py: _columns).
   function columnsOf(header) {
-    var keys = header.map(normalize), found = {}, used = {};
-    [true, false].forEach(function (exact) {
-      keys.forEach(function (key, index) {
-        if (!key || used[index]) { return; }
-        var names = Object.keys(META.columns);
-        for (var i = 0; i < names.length; i++) {
-          var col = names[i]; if (col in found) { continue; }
-          var aliases = META.columns[col];
-          var hit = exact ? aliases.indexOf(key) >= 0 : aliases.some(function (a) { return key.indexOf(a + " ") === 0; });
-          if (hit) { found[col] = index; used[index] = true; break; }
-        }
-      });
+    var keys = header.map(normalize), found = {}, used = {}, names = Object.keys(META.columns);
+    keys.forEach(function (key, index) {
+      if (!key) { return; }
+      for (var i = 0; i < names.length; i++) {
+        var col = names[i];
+        if (!(col in found) && META.columns[col].indexOf(key) >= 0) { found[col] = index; used[index] = true; break; }
+      }
     });
+    var best = {};
+    keys.forEach(function (key, index) {
+      if (!key || used[index]) { return; }
+      var match = null;
+      names.forEach(function (col) {
+        META.columns[col].forEach(function (a) {
+          if ((META.exact_only || []).indexOf(a) >= 0 || key.indexOf(a + " ") !== 0) { return; }
+          if (!match || a.length > match.len) { match = { col: col, len: a.length }; }
+        });
+      });
+      if (!match || match.col in found) { return; }
+      if (!best[match.col] || match.len > best[match.col].len) { best[match.col] = { len: match.len, index: index }; }
+    });
+    names.forEach(function (col) { if (best[col] && !used[best[col].index]) { found[col] = best[col].index; used[best[col].index] = true; } });
     return found;
   }
 
@@ -1417,12 +2374,19 @@
   }
 
   function parseNumber(text) {
+    var f = parseFraction(text);
+    return f === null || f === undefined ? f : f.value;
+  }
+  // "4/10" gives {value: 4, of: 10} (vigie/assess/questionnaire.py: _fraction).
+  function parseFraction(text) {
     var v = String(text === undefined || text === null ? "" : text).trim().replace(",", ".");
     if (NOT_ASSESSED.indexOf(v.toLowerCase()) >= 0) { return null; }
-    var m = /^(-?\d+(?:\.\d+)?)\s*(?:\/\s*\d+)?$/.exec(v);
+    var m = /^(-?\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?$/.exec(v);
     if (!m) { return undefined; }
+    var of = m[2] ? parseFloat(m[2]) : null;
+    if (of !== null && of <= 0) { return undefined; }
     var n = parseFloat(m[1]);
-    return Number.isInteger(n) ? n : Math.round(n * 100) / 100;
+    return { value: Number.isInteger(n) ? n : Math.round(n * 100) / 100, of: of };
   }
 
   function findHeader(rows) {
@@ -1446,6 +2410,30 @@
       if (aliases.indexOf(key) >= 0 || aliases.some(function (a) { return key.indexOf(a + " ") === 0; })) { extra.push(index); }
     });
     return extra;
+  }
+
+  // The question and comment columns (vigie/assess/questionnaire.py: _question_column, _comment_columns).
+  function questionColumn(headerRow, cols) {
+    var used = {}; if ("title" in cols) { used[cols.title] = true; } if ("id" in cols) { used[cols.id] = true; }
+    var aliases = META.question_columns || [];
+    for (var pass = 0; pass < 2; pass++) {
+      for (var i = 0; i < headerRow.length; i++) {
+        var key = normalize(headerRow[i]);
+        if (!key || used[i]) { continue; }
+        if (pass === 0 ? aliases.indexOf(key) >= 0 : aliases.some(function (a) { return key.indexOf(a + " ") === 0; })) { return i; }
+      }
+    }
+    return null;
+  }
+  function commentColumns(headerRow, cols) {
+    var used = {}; Object.keys(cols).forEach(function (k) { used[cols[k]] = true; });
+    var aliases = META.comment_columns || [], found = [];
+    headerRow.forEach(function (name, i) {
+      var key = normalize(name);
+      if (!key || used[i]) { return; }
+      if (aliases.indexOf(key) >= 0 || aliases.some(function (a) { return key.indexOf(a + " ") === 0; })) { found.push(i); }
+    });
+    return found;
   }
 
   function carriesAnswer(row, c) {
@@ -1473,26 +2461,45 @@
     var best = findHeader(rows);
     var c = best.cols;
     var extra = moreDescriptions(rows[best.index] || [], c);
+    var header = {}; Object.keys(c).forEach(function (k) { header[k] = (rows[best.index] || [])[c[k]]; });
+    var questionCol = questionColumn(rows[best.index] || [], c), commentCols = commentColumns(rows[best.index] || [], c);
     if (!("id" in c) && !("title" in c)) { throw failure("assess.err.no_control_column"); }
-    var controls = [], warnings = [], ids = {}, ratings = {};
+    var controls = [], warnings = [], ids = Object.create(null), ratings = Object.create(null);
     rows.slice(best.index + 1).forEach(function (row, k) {
       if (!row.some(Boolean)) { return; }
       var get = function (key) { return key in c ? (row[c[key]] || "") : ""; };
       var description = [get("description")].concat(extra.map(function (i) { return row[i] || ""; })).filter(Boolean).join(" ");
       var id = get("id") || "C" + (controls.length + 1);
       if (ids[id]) { id = id + "-" + (best.index + k + 2); } ids[id] = true;
-      var raw = get("maturity"), m = parseNumber(raw), notes = get("notes");
+      var raw = get("maturity"), frac = parseFraction(raw), notes = get("notes");
+      var m = frac === null || frac === undefined ? frac : frac.value;
+      if (frac && frac.of !== null && frac.of !== SCALE) { m = round(frac.value / frac.of * SCALE, 2); if (!(raw in ratings)) { ratings[raw] = m; } }
       if (m === undefined) {
         var share = ratingOf(raw);
         if (share !== null) { m = round(share * SCALE, 2); if (!(raw in ratings)) { ratings[raw] = m; } notes = notes || raw; }
         else { warnings.push({ key: "assess.warn.rating", args: { row: String(best.index + k + 2), value: raw } }); m = null; }
       }
-      if (m !== null && (m < 0 || m > SCALE)) { throw failure("assess.err.out_of_scale", { value: m, scale: SCALE }); }
-      controls.push({
+      if (m !== null && (m < 0 || m > SCALE)) {
+        warnings.push({ key: "assess.warn.outside", args: { row: String(best.index + k + 2), value: String(m), scale: String(SCALE) } });
+        m = null;
+      }
+      var where = "row " + (best.index + k + 2);
+      var cells = get("mitigations") + " " + get("techniques");
+      var given = idsIn(MITIGATION_ID, cells).concat(idsIn(TECHNIQUE_ID, cells));
+      var comments = [];
+      if (get("notes")) { comments.push([header["notes"] || T("assess.why.notes"), get("notes").slice(0, 2000)]); }
+      commentCols.forEach(function (i) { if (row[i]) { comments.push([rows[best.index][i], row[i].slice(0, 2000)]); } });
+      var control = {
         id: id, title: get("title") || description || id, domain: get("domain"), description: description,
-        mitigations: idsIn(MITIGATION_ID, get("mitigations")), techniques: idsIn(TECHNIQUE_ID, get("techniques")),
-        maturity: m, notes: notes
-      });
+        maturity: m, notes: notes, question: questionCol === null ? "" : (row[questionCol] || ""), rating: raw,
+        comments: comments, location: where, standby: [],
+        links: given.map(function (x) { return { target: x, source: "questionnaire", status: "validated", confidence: 1, basis: "given in the questionnaire", ref: where }; })
+      };
+      syncLinks(control);
+      if (!control.mitigations.length && !control.techniques.length && ("mitigations" in c || "techniques" in c)) {
+        warnings.push({ key: "assess.warn.unmapped", args: { row: String(best.index + k + 2), id: id } });
+      }
+      controls.push(control);
     });
     if (!controls.length) { throw failure("assess.err.no_control"); }
     return { controls: controls, warnings: warnings, ratings: ratings, hasMapping: ("mitigations" in c) || ("techniques" in c) };
@@ -1529,13 +2536,14 @@
     }));
   }
 
+  var XLSX_PART_LIMIT = 64 * 1024 * 1024;
   function readXlsx(buffer) {
     var bytes = new Uint8Array(buffer), view = new DataView(buffer), eocd = -1;
     for (var i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
       if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) { return Promise.reject(failure("assess.err.not_xlsx")); }
-    var count = view.getUint16(eocd + 10, true), p = view.getUint32(eocd + 16, true), files = {};
+    var count = view.getUint16(eocd + 10, true), p = view.getUint32(eocd + 16, true), files = Object.create(null);
     var dec = new TextDecoder();
     for (var n = 0; n < count && view.getUint32(p, true) === 0x02014b50; n++) {
       var nameLen = view.getUint16(p + 28, true), extra = view.getUint16(p + 30, true), comment = view.getUint16(p + 32, true);
@@ -1551,15 +2559,34 @@
       var data = bytes.subarray(start, start + f.size);
       if (f.method === 0) { return Promise.resolve(dec.decode(data)); }
       if (f.method !== 8 || typeof DecompressionStream === "undefined") { return Promise.reject(failure("assess.err.browser_xlsx")); }
-      var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-      return new Response(stream).arrayBuffer().then(function (b) { return dec.decode(b); });
+      // Inflated within a limit, as Vigie does (vigie/safeio.py): a tiny part must not
+      // fill the tab's memory.
+      var reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+      var chunks = [], total = 0;
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) {
+            var all = new Uint8Array(total), at = 0;
+            chunks.forEach(function (c) { all.set(c, at); at += c.length; });
+            return dec.decode(all);
+          }
+          total += r.value.length;
+          if (total > XLSX_PART_LIMIT || total > 200 * Math.max(f.size, 1)) {
+            reader.cancel();
+            throw failure("assess.err.xlsx_too_large");
+          }
+          chunks.push(r.value);
+          return pump();
+        });
+      }
+      return pump();
     }
     function xml(text) { return new DOMParser().parseFromString(text, "application/xml"); }
     var paths = [], shared = [];
     function rowsOf(text) {
       var rows = [];
       Array.prototype.forEach.call(xml(text).getElementsByTagName("row"), function (row) {
-        var cells = {}, max = -1;
+        var cells = Object.create(null), max = -1;
         Array.prototype.forEach.call(row.getElementsByTagName("c"), function (cell, k) {
           var ref = (cell.getAttribute("r") || "").replace(/\d+/g, ""), col = k;
           if (ref) {
@@ -1579,7 +2606,7 @@
     }
     return Promise.all([read("xl/workbook.xml"), read("xl/_rels/workbook.xml.rels"), read("xl/sharedStrings.xml")]).then(function (parts) {
       if (parts[0] && parts[1]) {
-        var targets = {};
+        var targets = Object.create(null);
         Array.prototype.forEach.call(xml(parts[1]).getElementsByTagName("Relationship"), function (rel) {
           var t = (rel.getAttribute("Target") || "").replace(/^\//, "");
           targets[rel.getAttribute("Id")] = t.indexOf("xl/") === 0 ? t : "xl/" + t;
@@ -1611,9 +2638,34 @@
   }
 
   function importFile(file) {
-    readRows(file).then(function (rows) {
+    var failed = function (err) { problem(T("assess.toast.read_failed", { name: file.name, reason: errorText(err) })); };
+    if (/\.json$/i.test(file.name)) {
+      // The same size limit as readRows, for a mapping library too.
+      if (file.size > 20 * 1024 * 1024) { failed(failure("assess.err.too_large")); return; }
+      file.text().then(function (text) {
+        var data = JSON.parse(text);
+        if (data && data.format === "vigie-links") { importLibrary(data, file.name); return; }
+        importRows(jsonRows(data), file);
+      }).catch(failed);
+      return;
+    }
+    readRows(file).then(function (rows) { importRows(rows, file); }).catch(failed);
+  }
+  function importLibrary(data, name) {
+    var previous = state.controls.map(function (c) { return JSON.parse(JSON.stringify(c)); });
+    var report = applyLibrary(data, state.controls);
+    state.dirty = state.edited = true;
+    renderQuestionnaire(); renderResults();
+    var message = T("assess.lib.applied", { name: name, n: report.reviewed }) + T("assess.lib.added", { n: report.added });
+    if (report.unmatched) { message += T("assess.lib.unmatched", { n: report.unmatched }); }
+    if (report.ignored) { message += T("assess.lib.ignored", { n: report.ignored }); }
+    if (report.unknown) { message += T("assess.lib.unknown", { n: report.unknown }); }
+    toast(message + ".", { run: function () { state.controls = previous; renderQuestionnaire(); renderResults(); } });
+  }
+  function importRows(rows, file) {
+    Promise.resolve(rows).then(function (rows) {
       var parsed = fromRows(rows);
-      var known = {}; state.controls.forEach(function (c) { known[c.id] = c; });
+      var known = Object.create(null); state.controls.forEach(function (c) { known[c.id] = c; });
       var matching = parsed.controls.filter(function (c) { return c.id in known; });
       var previous = state.controls.map(function (c) { return Object.assign({}, c); }), previousTitle = state.title, previousKey = state.titleKey;
       var message;
@@ -1631,7 +2683,7 @@
       var words = Object.keys(parsed.ratings);
       if (words.length) { message += " " + T("assess.toast.ratings", { list: words.map(function (w) { return w + " = " + num(parsed.ratings[w]); }).join(", ") }); }
       if (parsed.warnings.length) { message += " " + T("assess.toast.warnings", { n: parsed.warnings.length, first: warningText(parsed.warnings[0]) }); }
-      state.dirty = true;
+      state.dirty = state.edited = true;
       renderQuestionnaire();
       renderResults();
       toast(message, { run: function () { state.controls = previous; state.title = previousTitle; state.titleKey = previousKey; renderQuestionnaire(); renderResults(); } });
@@ -1649,7 +2701,37 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
     state.dirty = false;
   }
-  function csvCell(v) { v = v === null || v === undefined ? "" : String(v); return /[",\n\r;]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  // A cell a spreadsheet will not run as a formula (vigie/safeio.py: safe_csv_cell, csv_text).
+  function csvCell(v) {
+    v = v === null || v === undefined ? "" : String(v);
+    if (/^[ \t\r\n\u00a0]*[=+\-@\t\r\uff1d\uff0b\uff0d\uff20]/.test(v)) { v = "'" + v; }
+    return /[",\n\r;\t]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function libraryOf() {
+    var rows = [];
+    state.controls.forEach(function (c) {
+      c.links.map(function (l) { return [l, false]; }).concat(c.standby.map(function (l) { return [l, true]; })).forEach(function (pair) {
+        var l = pair[0];
+        var role = l.role || "counter";
+        rows.push({ control: c.id, title: c.title, target: l.target, status: l.status, source: l.source, confidence: l.confidence,
+          basis: l.basis, ref: l.ref, role: role, counts: l.status !== "rejected" && role === "counter" && !pair[1] });
+      });
+    });
+    var q = META.trace && (META.trace.inputs || []).filter(function (i) { return i.role === "questionnaire"; })[0];
+    return { format: "vigie-links", version: 1, generated_by: "Vigie " + META.vigie_version, exported_at: new Date().toISOString(),
+      questionnaire: state.title, questionnaire_sha256: q ? q.sha256 : "", links: rows };
+  }
+  function exportLibrary(kind) {
+    var lib = libraryOf();
+    if (kind === "csv") {
+      var cols = ["control", "title", "target", "status", "source", "confidence", "basis", "ref", "role"];
+      var text = [cols].concat(lib.links.map(function (r) { return cols.map(function (k) { return r[k]; }); }))
+        .map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n";
+      download(fileStem() + "-mapping.csv", "text/csv;charset=utf-8", "\ufeff" + text);
+    } else {
+      download(fileStem() + "-mapping.json", "application/json", JSON.stringify(lib, null, 2));
+    }
+  }
   function exportCsv() {
     var rows = [["id", "domain", "control", "description", "mitigations", "techniques", "maturity", "notes"]];
     state.controls.forEach(function (c) {
@@ -1663,6 +2745,8 @@
       title: state.title, scale: SCALE, generated_by: "Vigie " + META.vigie_version, exported_at: new Date().toISOString(),
       profile: state.profile ? { label: profileLabel(state.profile), sector: state.profile.sector, groups: state.profile.groups } : null,
       rule: state.rule, ai_offense: !!META.ai_offense,
+      trace: META.trace, edited_in_page: editedInPage(), convictions: state.convictions && META.convictions ? META.convictions : null,
+      accuracy: accuracyOf(state.controls),
       controls: state.controls,
       frameworks: r.frameworks.map(function (f) {
         return {
@@ -1678,15 +2762,25 @@
       })
     };
   }
+  // A value for one Markdown line or table cell (vigie/report/render.py: md).
+  function md(value) { return String(value === null || value === undefined ? "" : value).split(/\s+/).filter(Boolean).join(" ").replace(/([\\`*_{}\[\]<>|#])/g, "\\$1"); }
   // The same summary as vigie assess --format md (vigie/assess/render.py), from the page.
   function exportMarkdown() {
-    var r = state.result, lines = ["# " + titleText(), ""];
-    lines.push(T("assess.md.answered", { answered: answeredCount(), n: state.controls.length, scale: SCALE }) + " Vigie " + META.vigie_version + ".", "");
+    var r = state.result, lines = ["# " + md(titleText()), ""];
+    lines.push(T("assess.md.answered", { n: answeredCount(), total: state.controls.length, scale: SCALE }) + " Vigie " + META.vigie_version + ".", "");
+    if (META.trace) {
+      var tq = (META.trace.inputs || []).filter(function (i) { return i.role === "questionnaire"; })[0];
+      var sep = T("assess.list_sep");
+      lines.push(T("assess.md.page_trace", { attack: META.trace.attack, atlas: META.trace.atlas }) +
+        (tq ? sep + T("assess.md.page_trace_file", { name: md(tq.name), sha: tq.sha256 }) : "") + sep +
+        (editedInPage() ? T("assess.md.page_edited") : T("assess.md.page_fingerprint", { fp: META.trace.fingerprint })) + ".", "");
+    }
+    if (state.convictions && META.convictions) { lines.push(T("assess.md.page_convictions", { name: md(META.convictions.name + " " + META.convictions.version) }), ""); }
     if (state.rule === "weakest") { lines.push(T("assess.md.rule_weakest"), ""); }
     if (META.ai_offense) { lines.push(T("assess.md.ai_offense"), ""); }
     if (state.profile) { lines.push(T("assess.md.profile", { who: profileLabel(state.profile, true), n: profileGroupCount(state.profile) }), ""); }
     if (state.base) {
-      lines.push("## " + T("assess.since.title", { title: state.baseline.title || T("assess.since.previous") }), "");
+      lines.push("## " + T("assess.since.title", { title: md(state.baseline.title || T("assess.since.previous")) }), "");
       r.frameworks.forEach(function (f) {
         var ch = compareFw(state.base.frameworks.filter(function (x) { return x.fw.key === f.fw.key; })[0], f);
         lines.push(T("assess.md.since_line", {
@@ -1705,13 +2799,13 @@
       }), "");
       lines.push(f.blockedAt ? T("assess.md.blocked", { stage: stageName(stageOf(f.fw, f.blockedAt)) }) : T("assess.md.open"), "");
       lines.push(T("assess.md.path_head"), "|---|---|---|");
-      f.path.forEach(function (s) { lines.push("| " + stageName(s.stage) + " | " + (s.step ? s.step.t.id + " " + techName(s.step.t) : "-") + " | " + label(s.status) + " |"); });
+      f.path.forEach(function (s) { lines.push("| " + md(stageName(s.stage)) + " | " + (s.step ? s.step.t.id + " " + md(techName(s.step.t)) : "-") + " | " + label(s.status) + " |"); });
       lines.push("");
     });
     if (r.priorities.length) {
       lines.push("## " + T("assess.prio.title"), "");
       r.priorities.forEach(function (p, i) {
-        lines.push(T("assess.md.priority", { rank: i + 1, id: p.control.id, title: controlTitle(p.control), current: fmtLevel(p.control.maturity), target: p.target, n: p.relieved.length }) +
+        lines.push(T("assess.md.priority", { rank: i + 1, id: md(p.control.id), title: md(controlTitle(p.control)), current: fmtLevel(p.control.maturity), target: p.target, n: p.relieved.length }) +
           (p.onPath ? T("assess.md.on_path", { n: p.onPath }) : "") + (p.observed ? T("assess.md.seen", { n: p.observed }) : "") + ".");
       });
       lines.push("");
@@ -1779,7 +2873,7 @@
       state.controls.forEach(function (c) { if (c.maturity === null || c.maturity === undefined) { changed.push(c); c.maturity = level; } });
       $("q-bulk").value = "";
       if (!changed.length) { toast(T("assess.toast.bulk_none")); return; }
-      renderQuestionnaire(true); renderResults(); state.dirty = true;
+      renderQuestionnaire(true); renderResults(); state.dirty = state.edited = true;
       toast(T("assess.toast.bulk", { n: changed.length, level: levelName(level) }), { run: function () { changed.forEach(function (c) { c.maturity = null; }); renderQuestionnaire(true); renderResults(); } });
     });
     ["t-search", "t-status", "t-stage"].forEach(function (id) {
@@ -1787,6 +2881,12 @@
     });
     $("import").addEventListener("change", function (e) { var f = e.target.files[0]; if (f) { importFile(f); } e.target.value = ""; });
     $("profile-btn").addEventListener("click", openProfile);
+    $("conv-btn").addEventListener("click", function () {
+      state.convictions = !state.convictions;
+      renderResults();
+      toast(T(state.convictions ? "assess.toast.conv_on" : "assess.toast.conv_off"),
+        { run: function () { state.convictions = !state.convictions; renderResults(); } });
+    });
     $("rule-btn").addEventListener("click", function () {
       var previous = state.rule;
       state.rule = previous === "weakest" ? "strongest" : "weakest";
@@ -1818,6 +2918,8 @@
       var kind = item.getAttribute("data-export");
       closeMenu(false);
       if (kind === "csv") { exportCsv(); }
+      else if (kind === "library") { exportLibrary("json"); }
+      else if (kind === "library-csv") { exportLibrary("csv"); }
       else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
       else if (kind === "summary") { printSummary(); }
       else { exportMarkdown(); }

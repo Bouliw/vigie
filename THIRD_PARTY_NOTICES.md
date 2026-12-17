@@ -65,6 +65,25 @@ Copyright 2021-2026 MITRE. Licensed under the Apache License, Version 2.0,
 reproduced in [`src/vigie/atlas/data/LICENSE-ATLAS.txt`](src/vigie/atlas/data/LICENSE-ATLAS.txt).
 MITRE ATLAS™ is a trademark of The MITRE Corporation.
 
+## Center for Threat-Informed Defense, Mappings Explorer
+
+`src/vigie/assess/data/ctid_mappings.json` is a modified extract of the
+mappings of security control frameworks to MITRE ATT&CK published by the
+Center for Threat-Informed Defense in
+[center-for-threat-informed-defense/mappings-explorer](https://github.com/center-for-threat-informed-defense/mappings-explorer)
+at commit `69c2e8e00661c965a757d59428b7cf2de5a74523`: NIST SP 800-53 rev 5
+(ATT&CK 16.1), the CRI Profile v2.1 (ATT&CK 16.1), the CIS Controls v8.1.2
+(ATT&CK 19.1) and the CSA Cloud Controls Matrix v4.1 (ATT&CK 17.1), Enterprise
+domain. Kept: the control ids and names, the ATT&CK technique ids and the
+mapping types. Modified by Vigie: the other fields are left out, control ids
+are normalized, and technique ids are brought to ATT&CK 19.2 (revoked ids
+replaced, unknown ids dropped). Source files and counts are listed in
+[`src/vigie/assess/data/README-ctid.md`](src/vigie/assess/data/README-ctid.md).
+
+© 2024 MITRE. Approved for public release. Document number(s) CT0104. Licensed
+under the Apache License, Version 2.0, reproduced with this notice in
+[`src/vigie/assess/data/LICENSE-CTID.txt`](src/vigie/assess/data/LICENSE-CTID.txt).
+
 ## OWASP Top 10 for LLM and Agentic Applications
 
 `src/vigie/owasp/mapping.py` lists the ids, names and links of the entries of

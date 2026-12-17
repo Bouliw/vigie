@@ -629,3 +629,15 @@ def test_a_damaged_compressed_answer_is_refused(stub, monkeypatch):
     monkeypatch.setattr(gzip, "compress", lambda raw: real(raw)[:-12])
     with pytest.raises(agent.AgentError, match="damaged"):
         ask("mitre", {"VIGIE_MITRE_AGENT_URL": stub})
+
+
+def test_a_missing_key_is_not_reported_as_an_old_sdk():
+    from vigie.atlas.agent import _type_error
+
+    missing = TypeError(
+        "Could not resolve authentication method. Expected either api_key or auth_token to be set."
+    )
+    assert _type_error(missing) == "no Anthropic credentials: set ANTHROPIC_API_KEY"
+    old = TypeError("create() got an unexpected keyword argument 'fallbacks'")
+    assert _type_error(old) == "the anthropic package is too old: upgrade it"
+    assert _type_error(TypeError("other")).startswith("the anthropic package failed")

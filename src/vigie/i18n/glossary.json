@@ -54,8 +54,8 @@
     "partial.def": "Its counter-measures exist, but are not fully in place.",
     "hindered.term": "hindered",
     "hindered.def": "A mature control makes the technique hard to use.",
-    "unpreventable.term": "no preventive control",
-    "unpreventable.def": "MITRE lists no measure that prevents this technique, as for most of reconnaissance, which happens outside your network: only detection and awareness help.",
+    "unpreventable.term": "no prevention possible",
+    "unpreventable.def": "MITRE lists no measure that prevents this technique, as for most of reconnaissance, which happens outside your network: only detection and awareness help. It says nothing about your controls.",
     "unassessed.term": "not assessed",
     "unassessed.def": "None of the controls that counter this technique has been rated yet.",
     "easiest_path.term": "easiest path",
@@ -89,7 +89,9 @@
     "watch.term": "live watch",
     "watch.def": "Vigie follows a log as it is written and raises alerts as they happen.",
     "offline.term": "offline",
-    "offline.def": "Everything runs on this computer: no log, answer or result is sent anywhere."
+    "offline.def": "Everything runs on this computer: no log, answer or result is sent anywhere.",
+    "uncovered.term": "no control in place",
+    "uncovered.def": "MITRE lists measures that prevent this technique, but no control of your questionnaire implements any of them: a gap to close."
   },
   "fr": {
     "log.term": "journal",
@@ -146,8 +148,8 @@
     "partial.def": "Ses contre-mesures existent, mais ne sont pas complètement en place.",
     "hindered.term": "freinée",
     "hindered.def": "Un contrôle mature rend la technique difficile à utiliser.",
-    "unpreventable.term": "sans contrôle préventif",
-    "unpreventable.def": "MITRE ne liste aucune mesure qui empêche cette technique, comme pour l'essentiel de la reconnaissance, qui se passe hors de votre réseau : seules la détection et la sensibilisation aident.",
+    "unpreventable.term": "aucune prévention possible",
+    "unpreventable.def": "MITRE ne liste aucune mesure qui empêche cette technique, comme pour l'essentiel de la reconnaissance, qui se passe hors de votre réseau : seules la détection et la sensibilisation aident. Cela ne dit rien de vos contrôles.",
     "unassessed.term": "non évaluée",
     "unassessed.def": "Aucun des contrôles qui contrent cette technique n'a encore été noté.",
     "easiest_path.term": "chemin le plus facile",
@@ -181,6 +183,8 @@
     "watch.term": "surveillance en direct",
     "watch.def": "Vigie suit un journal au fil de l'écriture et lève les alertes au moment où elles se produisent.",
     "offline.term": "hors ligne",
-    "offline.def": "Tout se passe sur cet ordinateur : aucun journal, aucune réponse, aucun résultat n'est envoyé nulle part."
+    "offline.def": "Tout se passe sur cet ordinateur : aucun journal, aucune réponse, aucun résultat n'est envoyé nulle part.",
+    "uncovered.term": "aucun contrôle en place",
+    "uncovered.def": "MITRE liste des mesures qui empêchent cette technique, mais aucun contrôle de votre questionnaire n'en met une en place : un manque à combler."
   }
 }

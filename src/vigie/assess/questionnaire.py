@@ -19,6 +19,15 @@ requirement, a security measure) and these columns, in any order:
   counts as hindered;
 * ``notes`` (optional): evidence, comments.
 
+Other columns are kept for the explanation of the results, when the table has
+them: the question asked (``Question de contrôle``, ``Control question``), the
+rating as written, and the comments of the assessor (findings, limits,
+justification of the rating). Each control also keeps where it was read (sheet
+and row), and every MITRE id it maps to as a :class:`Link` that says who made
+it: the questionnaire itself, an expert, a validated library, an official
+mapping of a framework the control cites, or Vigie's reading of its wording
+(see :mod:`vigie.assess.links`).
+
 Column names are matched loosely (``Maturity level``, ``Niveau``, ``MITRE``,
 ``Appréciation``...). CSV, Excel (.xlsx) and JSON files are read with the
 standard library only; in a workbook, the sheet that reads best as a
@@ -31,7 +40,6 @@ works the same way.
 from __future__ import annotations
 
 import csv
-import io
 import json
 import re
 import unicodedata
@@ -138,6 +146,10 @@ COLUMNS: dict[str, tuple[str, ...]] = {
         "mapping",
         "mitre mapping",
         "mesures mitre",
+        "mitre att&ck",
+        "mitre atlas",
+        "att&ck",
+        "atlas",
     ),
     "techniques": ("techniques", "technique", "mitre techniques", "attack", "attack techniques"),
     "maturity": (
@@ -169,6 +181,35 @@ COLUMNS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Aliases that name a column only when they are its whole header: "note" is a
+# maturity column, "Note de l'auditeur" is not.
+EXACT_ONLY = frozenset({"note"})
+
+
+# Columns read for the explanation only (they do not change the results): the
+# question asked, when the table has its own column for it, and the assessor's
+# comments besides ``notes``. Matched like COLUMNS, exactly or as a prefix.
+QUESTION_COLUMNS = ("question de controle", "control question", "question", "questions")
+COMMENT_COLUMNS = (
+    "limites insuffisances",
+    "limites",
+    "insuffisances",
+    "points de maitrise",
+    "points forts",
+    "justification de l appreciation",
+    "justification",
+    "rationale",
+    "observations",
+    "observation",
+    "remarques",
+    "remarks",
+    "gaps",
+    "strengths",
+    "weaknesses",
+    "commentaires",
+)
+MAX_COMMENT = 2000  # characters kept per comment, for the page
+
 # An audit's rating in words, as a share of the scale. Matched on the whole cell,
 # lowercase and without accents; the first pattern that matches wins.
 RATINGS: tuple[tuple[str, float], ...] = (
@@ -190,6 +231,66 @@ class QuestionnaireError(ValueError):
     """A questionnaire that cannot be read."""
 
 
+# Who made a link between a control and a MITRE id, most trusted first.
+LINK_SOURCES = ("questionnaire", "expert", "library", "reference", "wording")
+# Links made by people: when a control has one, the automatic ones only stand by.
+HUMAN_SOURCES = frozenset({"questionnaire", "expert", "library"})
+LINK_ROLES = ("counter", "context")
+LINK_STATUSES = ("proposed", "validated", "rejected")
+
+
+@dataclass(frozen=True)
+class Link:
+    """A control implements a MITRE mitigation, or counters a technique directly.
+
+    ``status`` says where the link stands in a review: *proposed* (to validate),
+    *validated* or *rejected*; a rejected link does not count. ``confidence``
+    (0 to 1) says how much the link can be trusted before anyone checks it, and
+    ``basis`` why it was made, in words. ``role`` is *counter* for a link that
+    counts, or *context* for an expert who relates the control to a threat without
+    saying it prevents it: shown with the technique, never counted.
+    """
+
+    target: str  # M1017, AML.M0034, T1598 or AML.T0052
+    source: str = "questionnaire"
+    status: str = "validated"
+    confidence: float = 1.0
+    basis: str = ""
+    ref: str = ""  # where it comes from: a file and row, a framework control, a conviction
+    role: str = "counter"  # or "context"
+
+    @property
+    def kind(self) -> str:
+        return "mitigation" if MITIGATION_ID.fullmatch(self.target) else "technique"
+
+    @property
+    def active(self) -> bool:
+        """The link counts: a counter-measure nobody rejected."""
+        return self.status != "rejected" and self.role == "counter"
+
+    @property
+    def relates(self) -> bool:
+        """An expert relates the control to this threat, as context only."""
+        return self.status != "rejected" and self.role == "context"
+
+    @property
+    def human(self) -> bool:
+        return self.source in HUMAN_SOURCES
+
+    @property
+    def confidence_label(self) -> str:
+        return confidence_label(self.confidence)
+
+
+def confidence_label(value: float) -> str:
+    """High from 0.75, medium from 0.5, low below."""
+    if value >= 0.75:
+        return "high"
+    if value >= 0.5:
+        return "medium"
+    return "low"
+
+
 @dataclass(frozen=True)
 class Control:
     id: str
@@ -200,10 +301,54 @@ class Control:
     techniques: tuple[str, ...] = ()
     maturity: float | None = None
     notes: str = ""
+    question: str = ""  # the question asked, when the table has its own column for it
+    rating: str = ""  # the maturity as written: "Maîtrisée", "3/5"
+    comments: tuple[tuple[str, str], ...] = ()  # (column name, text): findings, limits...
+    location: str = ""  # where the control was read: "Consolidated, row 12"
+    links: tuple[Link, ...] = ()  # every link to MITRE, rejected ones included
+    named: tuple[str, ...] = ()  # MITRE techniques named in words, to resolve
+    standby: tuple[Link, ...] = ()  # automatic links set aside by a human one
+
+    def __post_init__(self) -> None:
+        # The links are the source of truth; a control built from ids alone gets
+        # links that say the questionnaire gave them.
+        if not self.links and (self.mitigations or self.techniques):
+            given = tuple(
+                Link(target, "questionnaire", "validated", 1.0, "given with the control")
+                for target in (*self.mitigations, *self.techniques)
+            )
+            object.__setattr__(self, "links", given)
+        elif self.links:
+            mitigations, techniques = _effective(self.links)
+            object.__setattr__(self, "mitigations", mitigations)
+            object.__setattr__(self, "techniques", techniques)
 
     @property
     def maps_to_something(self) -> bool:
         return bool(self.mitigations or self.techniques)
+
+    def with_links(self, links: tuple[Link, ...] | list[Link]) -> Control:
+        """A copy with these links (the mitigations and techniques follow them)."""
+        mitigations, techniques = _effective(tuple(links))
+        return replace(self, links=tuple(links), mitigations=mitigations, techniques=techniques)
+
+    def link(self, target: str, role: str = "counter") -> Link | None:
+        return next(
+            (link for link in self.links if link.target == target and link.role == role), None
+        )
+
+
+def _effective(links: tuple[Link, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The mitigations and techniques of the links that count, in order, without repeats."""
+    mitigations: list[str] = []
+    techniques: list[str] = []
+    for link in links:
+        if not link.active:
+            continue
+        bucket = mitigations if link.kind == "mitigation" else techniques
+        if link.target not in bucket:
+            bucket.append(link.target)
+    return tuple(mitigations), tuple(techniques)
 
 
 @dataclass
@@ -260,8 +405,10 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         raise QuestionnaireError(f"{path.name}: the file is larger than 20 MB")
     suffix = path.suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        rows = best_sheet(read_xlsx_sheets(path.read_bytes()))
-        questionnaire = from_rows(rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok)
+        sheet, rows = best_named_sheet(read_xlsx_sheets(path.read_bytes()))
+        questionnaire = from_rows(
+            rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok, sheet=sheet
+        )
     elif suffix == ".json":
         questionnaire = parse_json(
             _decode(path.read_bytes()), scale, path.name, unmapped_ok=unmapped_ok
@@ -342,11 +489,15 @@ def from_rows(
     scale: int | None = None,
     source: str = "",
     unmapped_ok: bool = False,
+    sheet: str = "",
 ) -> Questionnaire:
     """Build a questionnaire from table rows, the first recognizable one being the header."""
     rows = [[str(cell).strip() for cell in row] for row in rows]
     header_index, columns = _find_header(rows)
-    extra = _more_descriptions(rows[header_index] if rows else [], columns)
+    header = rows[header_index] if rows else []
+    extra = _more_descriptions(header, columns)
+    question_column = _question_column(header, columns)
+    comment_columns = _comment_columns(header, columns)
     if "title" not in columns and "id" not in columns:
         raise QuestionnaireError(
             f"{source or 'the table'}: no column names a control (expected a column such as "
@@ -359,21 +510,35 @@ def from_rows(
             '"mitigations" column, such as M1032 or AML.M0020, or a "techniques" column)'
         )
     warnings: list[str] = []
-    raw: list[dict[str, str]] = []
+    raw: list[dict[str, Any]] = []
     for number, row in enumerate(rows[header_index + 1 :], start=header_index + 2):
         if not any(row):
             continue
-        values = {key: row[index] if index < len(row) else "" for key, index in columns.items()}
+        values: dict[str, Any] = {
+            key: row[index] if index < len(row) else "" for key, index in columns.items()
+        }
         if extra:
             parts = [values.get("description", ""), *(row[i] for i in extra if i < len(row))]
             values["description"] = " ".join(part for part in parts if part)
         values["_row"] = str(number)
+        if question_column is not None and question_column < len(row):
+            values["_question"] = row[question_column]
+        values["_comments"] = [
+            (header[index], row[index][:MAX_COMMENT])
+            for index in comment_columns
+            if index < len(row) and row[index]
+        ]
         raw.append(values)
         if len(raw) > MAX_CONTROLS:
             raise QuestionnaireError(f"{source}: more than {MAX_CONTROLS} controls")
 
-    values_seen = [_number(item.get("maturity", "")) for item in raw]
-    highest = max((value for value in values_seen if value is not None), default=0)
+    # Fractions ("4/10") give their own scale; only plain numbers can reveal another one.
+    values_seen = [
+        found[0]
+        for item in raw
+        if (found := _fraction(item.get("maturity", ""))) is not None and found[1] is None
+    ]
+    highest = max(values_seen, default=0)
     if scale is None:
         scale = DEFAULT_SCALE
         if highest > DEFAULT_SCALE:
@@ -391,8 +556,13 @@ def from_rows(
             warnings.append(f"row {row}: control id {control_id} appears twice, renamed")
             control_id = f"{control_id}-{row}"
         seen_ids.add(control_id)
-        maturity = _number(item.get("maturity", ""))
         text = item.get("maturity", "").strip()
+        fraction = _fraction(text)
+        maturity = None if fraction is None else fraction[0]
+        if fraction is not None and fraction[1] is not None and fraction[1] != scale:
+            # "4/10" on a 0-5 scale is 2: the share of its own scale.
+            maturity = _rounded(fraction[0] / fraction[1] * scale)
+            ratings.setdefault(text, maturity)
         notes = item.get("notes", "")
         share = None if maturity is not None else rating(text)
         if share is not None:
@@ -409,8 +579,20 @@ def from_rows(
                 f"row {row}: maturity {maturity:g} is outside 0-{scale}, left unassessed"
             )
             maturity = None
-        mitigations = _ids(MITIGATION_ID, item.get("mitigations", ""))
-        techniques = _ids(TECHNIQUE_ID, item.get("techniques", ""))
+        # Ids are read by their form, whatever MITRE column holds them: audits often
+        # put technique ids in a "MITRE" column.
+        cells = f"{item.get('mitigations', '')} {item.get('techniques', '')}"
+        mitigations = _ids(MITIGATION_ID, cells)
+        techniques = _ids(TECHNIQUE_ID, cells)
+        location = f"{sheet}, row {row}" if sheet else f"row {row}"
+        links = tuple(
+            Link(target, "questionnaire", "validated", 1.0, "given in the questionnaire", location)
+            for target in (*mitigations, *techniques)
+        )
+        comments = list(item.get("_comments", []))
+        if item.get("notes"):
+            notes_header = header[columns["notes"]] if "notes" in columns else "Notes"
+            comments.insert(0, (notes_header, item["notes"][:MAX_COMMENT]))
         control = Control(
             id=control_id,
             title=item.get("title") or item.get("description") or control_id,
@@ -420,6 +602,12 @@ def from_rows(
             techniques=techniques,
             maturity=maturity,
             notes=notes,
+            question=item.get("_question", ""),
+            rating=text,
+            comments=tuple(comments),
+            location=location,
+            links=links,
+            named=_names(item.get("techniques", "")) + _names(item.get("mitigations", "")),
         )
         if not control.maps_to_something and mapped_columns:
             warnings.append(
@@ -455,10 +643,10 @@ def to_rows(questionnaire: Questionnaire) -> list[list[str]]:
 
 
 def to_csv(questionnaire: Questionnaire) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerows(to_rows(questionnaire))
-    return buffer.getvalue()
+    """The questionnaire as CSV, cells a spreadsheet would run as formulas neutralized."""
+    from vigie import safeio
+
+    return safeio.csv_text(to_rows(questionnaire))
 
 
 def read_xlsx(data: bytes) -> list[list[str]]:
@@ -467,21 +655,28 @@ def read_xlsx(data: bytes) -> list[list[str]]:
 
 
 def best_sheet(sheets: list[tuple[str, list[list[str]]]]) -> list[list[str]]:
-    """The rows of the sheet that reads best as a questionnaire.
+    """The rows of the sheet that reads best as a questionnaire (see ``best_named_sheet``)."""
+    return best_named_sheet(sheets)[1]
+
+
+def best_named_sheet(
+    sheets: list[tuple[str, list[list[str]]]],
+) -> tuple[str, list[list[str]]]:
+    """The name and rows of the sheet that reads best as a questionnaire.
 
     Each sheet is read like a questionnaire, and counts the rows under its header
     that carry a maturity (a number or a rating in words) or MITRE ids: the sheet
     with the most wins, the first one on a tie or when none has any.
     """
-    best, best_count = sheets[0][1], 0
-    for _name, rows in sheets:
+    best, best_count = sheets[0], 0
+    for name, rows in sheets:
         clean = [[str(cell).strip() for cell in row] for row in rows]
         index, columns = _find_header(clean)
         if "id" not in columns and "title" not in columns:
             continue
         count = sum(1 for row in clean[index + 1 :] if _carries_answer(row, columns))
         if count > best_count:
-            best, best_count = rows, count
+            best, best_count = (name, rows), count
     return best
 
 
@@ -694,21 +889,45 @@ def _find_header(rows: list[list[str]]) -> tuple[int, dict[str, int]]:
     return best
 
 
+def normalized_columns() -> dict[str, tuple[str, ...]]:
+    """COLUMNS with each alias written as a header is compared: ``_normalize`` turns
+    "note de l'auditeur" into "note de l auditeur"."""
+    return {column: tuple(_normalize(a) for a in aliases) for column, aliases in COLUMNS.items()}
+
+
 def _columns(header: list[str]) -> dict[str, int]:
     """Which column of a header row holds what: exact names first, then names that start
-    with a known one ("Maturity level (0-5)")."""
+    with a known one ("Maturity level (0-5)"), the longest known name winning, so that
+    "Note de l'auditeur" stays a notes column and never becomes the maturity one."""
     keys = [_normalize(name) for name in header]
+    aliases = normalized_columns()
     found: dict[str, int] = {}
-    for exact in (True, False):
-        for index, key in enumerate(keys):
-            if not key or index in found.values():
-                continue
-            for column, aliases in COLUMNS.items():
-                if column in found:
+    for index, key in enumerate(keys):
+        if not key:
+            continue
+        for column, names in aliases.items():
+            if column not in found and key in names:
+                found[column] = index
+                break
+    best: dict[str, tuple[int, int]] = {}  # column -> (alias length, index)
+    for index, key in enumerate(keys):
+        if not key or index in found.values():
+            continue
+        match = None
+        for column, names in aliases.items():
+            for name in names:
+                if name in EXACT_ONLY or not key.startswith(name + " "):
                     continue
-                if (key in aliases) if exact else any(key.startswith(a + " ") for a in aliases):
-                    found[column] = index
-                    break
+                if match is None or len(name) > match[1]:
+                    match = (column, len(name))
+        if match is None or match[0] in found:
+            continue
+        column, length = match
+        if column not in best or length > best[column][0]:
+            best[column] = (length, index)
+    for column in COLUMNS:
+        if column in best and best[column][1] not in found.values():
+            found[column] = best[column][1]
     return found
 
 
@@ -717,7 +936,7 @@ def _more_descriptions(header: list[str], columns: dict[str, int]) -> list[int]:
     text is added to the description."""
     if "description" not in columns:
         return []
-    aliases = COLUMNS["description"]
+    aliases = normalized_columns()["description"]
     used = set(columns.values())
     extra = []
     for index, name in enumerate(header):
@@ -727,6 +946,52 @@ def _more_descriptions(header: list[str], columns: dict[str, int]) -> list[int]:
         if key in aliases or any(key.startswith(alias + " ") for alias in aliases):
             extra.append(index)
     return extra
+
+
+def _question_column(header: list[str], columns: dict[str, int]) -> int | None:
+    """The column that holds the question asked, when it is not the control's own column."""
+    used = {columns.get("title"), columns.get("id")}
+    for exact in (True, False):
+        for index, name in enumerate(header):
+            key = _normalize(name)
+            if not key or index in used:
+                continue
+            if (
+                (key in QUESTION_COLUMNS)
+                if exact
+                else any(key.startswith(alias + " ") for alias in QUESTION_COLUMNS)
+            ):
+                return index
+    return None
+
+
+def _comment_columns(header: list[str], columns: dict[str, int]) -> list[int]:
+    """The columns of the assessor's comments, besides ``notes``, in table order."""
+    used = set(columns.values())
+    found = []
+    for index, name in enumerate(header):
+        key = _normalize(name)
+        if not key or index in used:
+            continue
+        if key in COMMENT_COLUMNS or any(key.startswith(alias + " ") for alias in COMMENT_COLUMNS):
+            found.append(index)
+    return found
+
+
+def _names(text: str) -> tuple[str, ...]:
+    """MITRE techniques or mitigations named in words in a mapping cell ("Phishing for
+    Information; Valid Accounts"): they are resolved later against the MITRE data. A cell
+    that gives ids names nothing more: words beside ids are their labels ("M1032
+    Multi-factor Authentication")."""
+    if TECHNIQUE_ID.search(text) or MITIGATION_ID.search(text):
+        return ()
+    rest = text
+    found: list[str] = []
+    for part in re.split(r"[;\n|]+", rest):
+        name = " ".join(part.replace("\u2019", "'").split()).strip(" ,.-\u2013")
+        if len(name) >= 4 and re.search(r"[A-Za-z]{3}", name) and name not in found:
+            found.append(name)
+    return tuple(found)
 
 
 def _normalize(name: str) -> str:
@@ -745,13 +1010,23 @@ def _ids(pattern: re.Pattern[str], text: str) -> tuple[str, ...]:
 
 
 def _number(text: str) -> float | None:
+    """The number of a maturity cell; for a fraction ("3/5"), its numerator."""
+    found = _fraction(text)
+    return None if found is None else found[0]
+
+
+def _fraction(text: str) -> tuple[float, float | None] | None:
+    """A maturity cell as (number, denominator): "4/10" gives (4, 10), "3" gives (3, None)."""
     value = text.strip().replace(",", ".")
     if value.lower() in NOT_ASSESSED:
         return None
-    match = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(?:/\s*\d+)?", value)
+    match = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*(?:/\s*(\d+(?:\.\d+)?))?", value)
     if not match:
         return None
-    return _rounded(float(match.group(1)))
+    denominator = float(match.group(2)) if match.group(2) else None
+    if denominator is not None and denominator <= 0:
+        return None
+    return _rounded(float(match.group(1))), denominator
 
 
 def _rounded(number: float) -> float:
@@ -771,8 +1046,12 @@ def rating(text: str) -> float | None:
 
 def _scale(value: Any) -> int:
     try:
+        if isinstance(value, bool):
+            raise TypeError(value)
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError(value)  # 5.9 is no scale, rather than 5
         scale = int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise QuestionnaireError(f"the scale must be a whole number, not {value!r}") from exc
     if not 1 <= scale <= MAX_SCALE:
         raise QuestionnaireError(f"the scale must be between 1 and {MAX_SCALE}")

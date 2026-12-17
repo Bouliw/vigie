@@ -72,6 +72,10 @@ def test_first_launch_offers_the_tour_then_never_again(session):
     assert page.evaluate("document.activeElement.id") == "welcome-tour"
     page.click("#welcome-skip")
     assert not welcome.evaluate("d => d.open")
+    for _ in range(30):  # the dialog's close event comes a moment later
+        if page.evaluate("document.activeElement && document.activeElement.id") == "tour-start":
+            break
+        page.wait_for_timeout(50)
     assert page.evaluate("document.activeElement.id") == "tour-start"
     page.reload()
     page.wait_for_timeout(600)

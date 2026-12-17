@@ -16,7 +16,7 @@ from vigie.assess.engine import (
     status_of,
     target_level,
 )
-from vigie.assess.knowledge import default_knowledge, parent_id
+from vigie.assess.knowledge import NOT_PREVENTIVE, default_knowledge, parent_id
 from vigie.assess.questionnaire import Control, Questionnaire, QuestionnaireError
 from vigie.assess.render import payload, render_html, render_json, render_markdown, to_dict
 from vigie.cli import main
@@ -69,7 +69,7 @@ def test_generic_questionnaire_has_one_control_per_preventive_mitigation():
     generic = q.generic()
     kb = default_knowledge()
     ids = {control.id for control in generic.controls}
-    assert ids == set(kb.mitigations) - {"M1055", "M1056"}
+    assert ids == set(kb.mitigations) - NOT_PREVENTIVE
     assert all(control.mitigations == (control.id,) for control in generic.controls)
     assert generic.answered == 0 and not generic.warnings
     assert len({control.domain for control in generic.controls}) == 10
@@ -261,8 +261,8 @@ def test_the_strongest_mitigation_decides():
     assert valid_accounts.level == 4 and valid_accounts.status == "hindered"
     assert set(valid_accounts.controls) == {"a", "b"}
     assert "M1032" not in valid_accounts.uncovered
-    untouched = _technique(result, "T1566")  # Phishing, none of its mitigations rated
-    assert untouched.status == "unassessed" and untouched.exposure is None
+    untouched = _technique(result, "T1566")  # Phishing: no control implements its mitigations
+    assert untouched.status == "uncovered" and untouched.exposure is None
 
 
 def test_a_control_can_counter_a_technique_directly():
@@ -352,7 +352,10 @@ def test_observed_techniques_from_report_alerts():
     report = build_report(analyze(fixture, year=2024), generated_at=datetime.now(UTC))
     counts = observed_techniques(report.alerts)
     assert counts and all(isinstance(v, int) and v > 0 for v in counts.values())
-    assert "T1110.001" in counts
+    # Counted once per technique, sub-techniques under their parent.
+    assert "T1110" in counts and "T1110.001" not in counts
+    brute = [a for a in report.alerts if any(t.id.startswith("T1110") for t in a.attack.techniques)]
+    assert counts["T1110"] == len(brute)
 
 
 # --- Rendering --------------------------------------------------------------------------
@@ -367,7 +370,7 @@ def demo_assessment():
 def test_html_embeds_what_the_page_computes_from(demo_assessment):
     html = render_html(demo_assessment)
     data = json.loads(html.split('id="vigie-data">')[1].split("</script>")[0])
-    assert data["meta"]["scale"] == 5 and len(data["controls"]) == 86
+    assert data["meta"]["scale"] == 5 and len(data["controls"]) == 84
     assert {f["key"] for f in data["frameworks"]} == {"attack", "atlas"}
     assert data["observed"] == {"AML.T0051": 2, "T1110": 3, "T1129": 1}
     assert 'http-equiv="Content-Security-Policy"' in html
@@ -379,7 +382,7 @@ def test_markdown_and_json(demo_assessment):
     assert "## MITRE ATT&CK 19.2 (Enterprise)" in md and "## What to raise first" in md
     assert "Seen in the logs and left open" in md
     data = json.loads(render_json(demo_assessment))
-    assert data["controls"] == {"total": 86, "answered": 86}
+    assert data["controls"] == {"total": 84, "answered": 84}
     assert [f["key"] for f in data["frameworks"]] == ["attack", "atlas"]
     assert data["frameworks"][0]["path"][0]["stage"] == "Reconnaissance"
 
@@ -470,14 +473,14 @@ def test_cli_template_then_assessment(tmp_path, capsys):
         "assessment.md",
     ]
     stdout = capsys.readouterr().out
-    assert "1 of 86 controls answered" in stdout and "MITRE ATT&CK: exposure" in stdout
+    assert "1 of 84 controls answered" in stdout and "MITRE ATT&CK: exposure" in stdout
 
 
 def test_cli_json_template(tmp_path):
     template = tmp_path / "answers.json"
     assert main(["assess", "--template", str(template)]) == 0
     loaded = q.load(template)
-    assert len(loaded.controls) == 86 and loaded.answered == 0
+    assert len(loaded.controls) == 84 and loaded.answered == 0
 
 
 def test_cli_demo_crosses_the_sample_logs(tmp_path, capsys):
@@ -494,7 +497,7 @@ def test_cli_reports_a_bad_questionnaire(tmp_path, capsys):
     bad = tmp_path / "bad.csv"
     bad.write_text("Control,Maturity\nMFA,1\n", encoding="utf-8")
     assert main(["assess", str(bad), "-o", str(tmp_path / "o"), "--no-open"]) == 2
-    assert "no column maps the controls to MITRE" in capsys.readouterr().err
+    assert "no control maps to a MITRE mitigation or technique" in capsys.readouterr().err
 
 
 def test_cli_rejects_a_bad_scale(tmp_path, capsys):

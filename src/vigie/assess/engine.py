@@ -9,15 +9,20 @@ The reasoning, kept simple enough to be explained to the people assessed:
    *facilitated*, below 0.8 = *partly hindered*, and from 0.8 = *hindered*.
    With the *weakest link* rule (``rule="weakest"``), a technique is as hard as
    the weakest of its assessed mitigations instead: one mature counter-measure
-   (user training) no longer hides an immature one (MFA). A
-   technique none of whose mitigations was assessed is *not assessed*, and one
-   MITRE lists no preventive mitigation for (most of Reconnaissance, many
-   Discovery techniques) *cannot be prevented by controls*.
+   (user training) no longer hides an immature one (MFA). Two cases have no
+   level, and must not be confused: a technique MITRE lists no preventive
+   mitigation for (most of Reconnaissance, which happens outside the
+   organization) has *no prevention possible*: only detection counts, whatever
+   the questionnaire says. A technique MITRE does list mitigations for, none of
+   which a control of the questionnaire implements, has *no control in place*;
+   and one whose controls were left unrated is *not assessed*.
 3. An attacker goes through the stages of an attack (the tactics, from
    Reconnaissance to Impact) and at each one picks the easiest technique. The
    *easiest path* shows that technique stage by stage: a facilitated one first,
    then one no control can prevent, then the least hindered. It is *blocked* at
-   the first stage where even the easiest technique is hindered.
+   the first stage where even the easiest technique is hindered and every
+   technique of the stage is assessed: a technique with no control in place, or
+   whose controls are not rated, stops nothing, and the path goes through it.
 4. The *exposure index* (0 to 100) is the mean of ``1 - m / s`` over the
    assessed techniques that controls can prevent, weighted by how common each
    technique is in real attacks.
@@ -65,17 +70,34 @@ from vigie.assess.knowledge import (
     parent_id,
 )
 from vigie.assess.questionnaire import Control, Questionnaire
-from vigie.timeutils import UTC
+from vigie.assess.trace import generated_at
 
 FACILITATED_BELOW = 0.4
 HINDERED_FROM = 0.8
-STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "unassessed")
+EPSILON = 1e-9  # floating point slack on the thresholds
+STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed")
 STATUS_LABELS = {
     "facilitated": "Facilitated",
-    "unpreventable": "No preventive control",
+    "unpreventable": "No prevention possible",
     "partial": "Partly hindered",
     "hindered": "Hindered",
+    "uncovered": "No control in place",
     "unassessed": "Not assessed",
+}
+# What each status means, in one sentence (the page and the reports say the same).
+STATUS_HINTS = {
+    "facilitated": "A control gap leaves the technique without its main counter-measure.",
+    "unpreventable": (
+        "MITRE lists no preventive mitigation for it (it happens outside the organization, "
+        "or cannot be stopped by a control): only detection counts."
+    ),
+    "partial": "Its counter-measures are in place, but not fully.",
+    "hindered": "A mature control counters it.",
+    "uncovered": (
+        "MITRE lists mitigations against it, but no control of the questionnaire "
+        "implements any of them."
+    ),
+    "unassessed": "Controls implement its mitigations, but none of them is rated.",
 }
 PRIORITY_LIMIT = 12
 RULES = ("strongest", "weakest")  # how a technique's level follows from its mitigations
@@ -106,6 +128,10 @@ class StageResult:
     step: TechniqueResult | None  # what the easiest path takes at this stage
     status: str  # the step's status
     observed: int
+    # The techniques of the stage that the controls hinder, fully or partly, most
+    # hindered first: what the questionnaire does at a stage, even when the easiest
+    # path goes through a technique no control can prevent.
+    countered: tuple[TechniqueResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -147,7 +173,7 @@ class Assessment:
     priorities: list[Priority]
     observed: dict[str, int]  # alerts per technique id (techniques, not sub-techniques)
     unknown_ids: list[str] = field(default_factory=list)
-    generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    generated_at: datetime = field(default_factory=generated_at)
     vigie_version: str = __version__
     profile: Profile | None = None
     detection: dict[str, int] | None = None  # rules per technique id; None: not checked
@@ -158,6 +184,8 @@ class Assessment:
     suggested: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     rule: str = "strongest"  # "weakest": a technique is as hard as its weakest mitigation
     knowledge: KnowledgeBase | None = None  # the MITRE knowledge it was computed with
+    convictions: Any = None  # the expert convictions applied (vigie.assess.convictions)
+    trace: Any = None  # what it was made from (vigie.assess.trace.Trace)
 
     @property
     def scale(self) -> int:
@@ -213,6 +241,7 @@ class Assessment:
 
 
 STATUS_RANK = {"facilitated": 0, "partial": 1, "hindered": 2}
+NO_LEVEL = frozenset({"uncovered", "unassessed"})
 
 
 @dataclass(frozen=True)
@@ -227,6 +256,9 @@ class FrameworkChange:
     blocked_after: str | None
     improved: tuple[str, ...]  # technique ids now harder for an attacker
     worsened: tuple[str, ...]  # technique ids now easier
+    # Techniques that gained or lost a level: a control rated or added, blanked or removed.
+    newly_assessed: tuple[str, ...] = ()
+    no_longer_assessed: tuple[str, ...] = ()
 
     @property
     def index_change(self) -> int | None:
@@ -238,14 +270,19 @@ class FrameworkChange:
 def compare(before: FrameworkResult, after: FrameworkResult) -> FrameworkChange:
     """The change from ``before`` to ``after``, two results of the same framework."""
     old = {t.technique.id: t.status for t in _unique(before)}
-    improved, worsened = [], []
+    improved, worsened, gained, lost = [], [], [], []
     for technique in _unique(after):
         was = old.get(technique.technique.id)
-        if was in STATUS_RANK and technique.status in STATUS_RANK:
-            if STATUS_RANK[technique.status] > STATUS_RANK[was]:
+        now = technique.status
+        if was in STATUS_RANK and now in STATUS_RANK:
+            if STATUS_RANK[now] > STATUS_RANK[was]:
                 improved.append(technique.technique.id)
-            elif STATUS_RANK[technique.status] < STATUS_RANK[was]:
+            elif STATUS_RANK[now] < STATUS_RANK[was]:
                 worsened.append(technique.technique.id)
+        elif was in STATUS_RANK and now in NO_LEVEL:
+            lost.append(technique.technique.id)
+        elif was in NO_LEVEL and now in STATUS_RANK:
+            gained.append(technique.technique.id)
     return FrameworkChange(
         key=after.framework.key,
         label=after.framework.label,
@@ -257,6 +294,8 @@ def compare(before: FrameworkResult, after: FrameworkResult) -> FrameworkChange:
         blocked_after=after.blocked_at,
         improved=tuple(sorted(improved)),
         worsened=tuple(sorted(worsened)),
+        newly_assessed=tuple(sorted(gained)),
+        no_longer_assessed=tuple(sorted(lost)),
     )
 
 
@@ -279,6 +318,8 @@ def assess(
     detection_source: str = "",
     baseline: Questionnaire | None = None,
     rule: str = "strongest",
+    convictions: Any = None,
+    trace: Any = None,
 ) -> Assessment:
     """Run the assessment of ``questionnaire``.
 
@@ -295,7 +336,13 @@ def assess(
     seen = _by_parent(observed or {})
     detected = None if detection is None else _by_parent(detection)
 
-    known_techniques = {t.id for f in knowledge.frameworks for t in f.techniques}
+    # Ids are checked against all of MITRE, not against a profile that keeps a few.
+    known_techniques = {
+        t.id
+        for base in (knowledge, default_knowledge())
+        for f in base.frameworks
+        for t in f.techniques
+    }
     unknown: list[str] = []
     for control in questionnaire.controls:
         for mitigation_id in control.mitigations:
@@ -336,6 +383,8 @@ def assess(
         baseline=previous,
         rule=rule,
         knowledge=knowledge,
+        convictions=convictions,
+        trace=trace,
     )
 
 
@@ -372,22 +421,31 @@ def detection_of(rules: Iterable[Any], frameworks: Iterable[Any]) -> dict[str, i
 
 
 def observed_techniques(alerts: Iterable[Any]) -> dict[str, int]:
-    """Alerts per ATT&CK or ATLAS technique id, from the alerts of a report."""
+    """Alerts per ATT&CK or ATLAS technique, from the alerts of a report: an alert counts
+    once per technique, even when it names several of its sub-techniques."""
     counts: dict[str, int] = {}
     for alert in alerts:
-        for mapping in (alert.attack, alert.atlas):
-            for technique in mapping.techniques:
-                counts[technique.id] = counts.get(technique.id, 0) + 1
-    return counts
+        ids = {
+            parent_id(technique.id)
+            for mapping in (alert.attack, alert.atlas)
+            for technique in mapping.techniques
+        }
+        for technique_id in ids:
+            counts[technique_id] = counts.get(technique_id, 0) + 1
+    return dict(sorted(counts.items()))  # in id order: the same report on every run
 
 
-def status_of(level: float | None, scale: int) -> str:
+def status_of(level: float | None, scale: int, mapped: bool = True) -> str:
+    """The status a level gives; without a level, ``uncovered`` when no control maps to
+    the technique and ``unassessed`` when its controls are not rated."""
     if level is None:
-        return "unassessed"
+        return "unassessed" if mapped else "uncovered"
+    # A small tolerance: 2.4 on a 0-3 scale is 80% (hindered), even though 2.4 / 3 is
+    # 0.7999999999999999 in floating point.
     ratio = level / scale
-    if ratio < FACILITATED_BELOW:
+    if ratio < FACILITATED_BELOW - EPSILON:
         return "facilitated"
-    if ratio < HINDERED_FROM:
+    if ratio < HINDERED_FROM - EPSILON:
         return "partial"
     return "hindered"
 
@@ -460,11 +518,21 @@ def _evaluate(
     implemented = {m for control in mapped for m in control.mitigations}
     uncovered = tuple(m for m in technique.mitigations if m not in implemented)
     level = _technique_level(technique, levels, rule)
-    direct = any(parent_id(t) == technique.id for c in mapped for t in c.techniques)
+    # A rated control that a person links to the technique makes it assessable even when
+    # MITRE lists no preventive mitigation; an unrated one does not, nor does an automatic
+    # link nobody validated.
+    direct = any(
+        parent_id(link.target) == technique.id
+        and link.active
+        and (link.human or link.status == "validated")
+        for c in mapped
+        if c.maturity is not None
+        for link in c.links
+    )
     if not technique.preventable and not direct:
         status, exposure = "unpreventable", 1.0
     else:
-        status = status_of(level, scale)
+        status = status_of(level, scale, mapped=bool(mapped))
         exposure = None if level is None else round(1 - level / scale, 4)
     return TechniqueResult(
         technique=technique,
@@ -511,6 +579,12 @@ def _framework(
             counts[member.status] += 1
         step = _step(members)
         status = step.status if step else "unassessed"
+        countered = tuple(
+            sorted(
+                (m for m in members if m.status in ("hindered", "partial")),
+                key=lambda m: (-(m.level or 0), -m.technique.weight, m.technique.id),
+            )
+        )
         if status == "hindered" and blocked_at is None:
             blocked_at = stage.shortname
         stages.append(
@@ -522,6 +596,7 @@ def _framework(
                 step=step,
                 status=status,
                 observed=sum(member.observed for member in members),
+                countered=countered,
             )
         )
     counts = {status: 0 for status in STATUSES}
@@ -550,9 +625,22 @@ def _framework(
 
 
 def _step(members: list[TechniqueResult]) -> TechniqueResult | None:
+    """What the easiest path takes at a stage (``members`` easiest first).
+
+    A facilitated technique first, then one no control can prevent, then the least
+    hindered. A stage is never shown as blocked while a technique of it has no control
+    in place or unrated controls: nothing is known to stop the attacker there, so the
+    path goes through that technique instead of the hindered one.
+    """
     for wanted in (("facilitated",), ("unpreventable",), ("partial", "hindered")):
         for member in members:
             if member.status in wanted:
+                if member.status == "hindered":
+                    unknown = next(
+                        (m for m in members if m.status in ("uncovered", "unassessed")), None
+                    )
+                    if unknown is not None:
+                        return unknown
                 return member
     return members[0] if members else None
 
@@ -592,8 +680,6 @@ def _priorities(
         for technique_id in sorted(techniques):
             technique = techniques[technique_id]
             if technique.status != "facilitated" or control.id not in technique.controls:
-                continue
-            if status_of(target, scale) == "facilitated":
                 continue
             if rule == "weakest" and (
                 status_of(_technique_level(technique.technique, raised, rule), scale)

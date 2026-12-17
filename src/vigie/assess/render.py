@@ -19,28 +19,39 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
 from vigie.assess.engine import (
+    EPSILON,
     FACILITATED_BELOW,
     HINDERED_FROM,
+    STATUS_HINTS,
     STATUS_LABELS,
     STATUSES,
     Assessment,
     FrameworkResult,
 )
+from vigie.assess.explain import RULE_LABELS, explain_stage
 from vigie.assess.knowledge import KnowledgeBase, Profile, default_knowledge
+from vigie.assess.links import CONFIDENCE as LINK_CONFIDENCE
+from vigie.assess.links import accuracy
 from vigie.assess.offense import SCOPE as AI_OFFENSE_SCOPE
 from vigie.assess.offense import is_ai_offense
 from vigie.assess.questionnaire import (
-    COLUMNS,
+    COMMENT_COLUMNS,
     DEFAULT_SCALE,
+    EXACT_ONLY,
+    QUESTION_COLUMNS,
     RATINGS,
     Control,
+    Link,
     Questionnaire,
     level_names,
+    normalized_columns,
 )
 from vigie.assess.suggest import raw_keywords
+from vigie.assess.trace import SHORT, fingerprint
 from vigie.demo import DEMOS
 from vigie.i18n import DEFAULT_LANG, Texts, format_number, namespace, normalize_lang, text
 from vigie.packs import Pack, template_values
+from vigie.report.render import md
 
 OPEN_STATUSES = ("facilitated", "unpreventable")
 NAMESPACES = ("common", "glossary", "assess")
@@ -125,6 +136,8 @@ def payload(
     baseline: Questionnaire | None = None,
     suggested: dict[str, list[dict[str, Any]]] | None = None,
     rule: str = "strongest",
+    convictions: Any = None,
+    trace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Everything the interactive page needs; it computes the assessment itself."""
     from vigie import __version__
@@ -144,7 +157,16 @@ def payload(
             "facilitated_below": FACILITATED_BELOW,
             "hindered_from": HINDERED_FROM,
             "status_labels": STATUS_LABELS,
-            "columns": {key: list(aliases) for key, aliases in COLUMNS.items()},
+            "status_hints": STATUS_HINTS,
+            "rule_labels": RULE_LABELS,
+            "confidence": dict(LINK_CONFIDENCE),
+            "columns": {key: list(aliases) for key, aliases in normalized_columns().items()},
+            "exact_only": sorted(EXACT_ONLY),
+            "question_columns": list(QUESTION_COLUMNS),
+            "comment_columns": list(COMMENT_COLUMNS),
+            "trace": trace,
+            "convictions": None if convictions is None else convictions.to_dict(),
+            "accuracy": accuracy(questionnaire, knowledge).to_dict(),
             "copyright": [framework.copyright for framework in knowledge.frameworks],
             "detection_source": detection_source,
             "detection_text": _detection_text(detection_source),
@@ -183,6 +205,12 @@ def payload(
                         "prevalence": technique.prevalence,
                         "prev": _prevalence(technique.prevalence),
                         "preventable": technique.preventable,
+                        # Without the expert convictions: MITRE's own view.
+                        "preventable_mitre": bool(
+                            set(technique.mitigations) - set(technique.extra)
+                        ),
+                        "extra": list(technique.extra),
+                        "via": list(technique.via),
                     }
                     for technique in framework.techniques
                 ],
@@ -229,6 +257,7 @@ def payload(
             else {
                 "title": baseline.title,
                 "source": baseline.source,
+                "scale": baseline.scale,
                 "controls": [_control(control) for control in baseline.controls],
             }
         ),
@@ -248,6 +277,12 @@ def _control(
         "techniques": list(control.techniques),
         "maturity": control.maturity,
         "notes": control.notes,
+        "question": control.question,
+        "rating": control.rating,
+        "comments": [[label, text] for label, text in control.comments],
+        "location": control.location,
+        "links": [_link(link) for link in control.links],
+        "standby": [_link(link) for link in control.standby],
     }
     if suggested and control.id in suggested:
         data["suggested"] = suggested[control.id]
@@ -348,6 +383,79 @@ def _use_sources(texts: Texts, data: dict[str, Any]) -> None:
         texts.use_source(f"domain:{domain}", "name")
 
 
+def _link(link: Link) -> dict[str, Any]:
+    return {
+        "target": link.target,
+        "source": link.source,
+        "status": link.status,
+        "confidence": link.confidence,
+        "basis": link.basis,
+        "ref": link.ref,
+        "role": link.role,
+    }
+
+
+def trace_of(assessment: Assessment) -> dict[str, Any]:
+    """What the assessment was made from, and the fingerprint of its results."""
+    knowledge = assessment.knowledge or default_knowledge()
+    base = (
+        assessment.trace.to_dict() if assessment.trace is not None else {"inputs": [], "rules": {}}
+    )
+    versions = {f.key: f.version for f in knowledge.frameworks}
+    return {
+        "vigie": assessment.vigie_version,
+        "attack": versions.get("attack", ""),
+        "atlas": versions.get("atlas", ""),
+        "rule": assessment.rule,
+        "ai_offense": is_ai_offense(knowledge),
+        "profile": assessment.profile.label if assessment.profile else None,
+        "inputs": base["inputs"],
+        "rules": base["rules"],
+        "convictions": (
+            None
+            if assessment.convictions is None
+            else {
+                "name": assessment.convictions.name,
+                "version": assessment.convictions.version,
+                "sha256": assessment.convictions.sha256,
+            }
+        ),
+        "fingerprint": fingerprint(_results(assessment)),
+        "short": SHORT,
+    }
+
+
+def _results(assessment: Assessment) -> dict[str, Any]:
+    """The results alone, for the fingerprint: no title, no date, no free text."""
+    return {
+        "scale": assessment.scale,
+        "rule": assessment.rule,
+        "frameworks": [
+            {
+                "key": r.framework.key,
+                "version": r.framework.version,
+                "index": r.exposure_index,
+                "counts": r.counts,
+                "blocked_at": r.blocked_at,
+                "path": [
+                    [s.stage.shortname, s.step.technique.id if s.step else None] for s in r.path
+                ],
+                "techniques": {
+                    t.technique.id: [t.status, t.level, list(t.controls)]
+                    for stage in r.stages
+                    for t in stage.techniques
+                },
+            }
+            for r in assessment.frameworks
+        ],
+        "priorities": [[p.control.id, p.target, list(p.relieved)] for p in assessment.priorities],
+        "controls": [
+            [c.id, c.maturity, list(c.mitigations), list(c.techniques)]
+            for c in assessment.questionnaire.controls
+        ],
+    }
+
+
 def render_html(
     assessment: Assessment,
     knowledge: KnowledgeBase | None = None,
@@ -365,6 +473,8 @@ def render_html(
         keep_trailing_newline=True,
     )
     texts = Texts(lang, NAMESPACES)
+    # A NaN or an infinity would make the page's data unreadable: refuse it here instead.
+    env.policies["json.dumps_kwargs"] = {"sort_keys": True, "allow_nan": False}
     data = payload(
         assessment.questionnaire,
         knowledge or assessment.knowledge,
@@ -376,6 +486,8 @@ def render_html(
         baseline=assessment.baseline.questionnaire if assessment.baseline else None,
         suggested=assessment.suggested,
         rule=assessment.rule,
+        convictions=assessment.convictions,
+        trace=trace_of(assessment),
     )
     _use_sources(texts, data)
     meta = data["meta"]
@@ -415,11 +527,17 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
         "scale": questionnaire.scale,
         "generated_at": assessment.generated_at.isoformat(timespec="seconds"),
         "generated_by": f"Vigie {assessment.vigie_version}",
+        "trace": trace_of(assessment),
         "controls": {"total": len(questionnaire.controls), "answered": questionnaire.answered},
+        "statuses": {status: STATUS_HINTS[status] for status in STATUSES},
+        "convictions": (
+            None if assessment.convictions is None else assessment.convictions.to_dict()
+        ),
+        "accuracy": accuracy(questionnaire, assessment.knowledge or default_knowledge()).to_dict(),
         "ratings": dict(questionnaire.ratings),
         "rule": assessment.rule,
         "ai_offense": is_ai_offense(assessment.knowledge),
-        "frameworks": [_framework_dict(result) for result in assessment.frameworks],
+        "frameworks": [_framework_dict(result, assessment) for result in assessment.frameworks],
         "priorities": [
             {
                 "control": priority.control.id,
@@ -429,10 +547,11 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
                 "relieved": list(priority.relieved),
                 "on_path": priority.on_path,
                 "observed": priority.observed,
+                "gain": priority.gain,
             }
             for priority in assessment.priorities
         ],
-        "observed": assessment.observed,
+        "observed": dict(sorted(assessment.observed.items())),
         "observed_open": [t.technique.id for t in assessment.observed_open],
         "warnings": questionnaire.warnings,
         "unknown_ids": assessment.unknown_ids,
@@ -469,6 +588,8 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
                         "blocked_at": [change.blocked_before, change.blocked_after],
                         "improved": list(change.improved),
                         "worsened": list(change.worsened),
+                        "newly_assessed": list(change.newly_assessed),
+                        "no_longer_assessed": list(change.no_longer_assessed),
                     }
                     for change in assessment.comparison()
                 ],
@@ -481,7 +602,7 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
     }
 
 
-def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
+def _framework_dict(result: FrameworkResult, assessment: Assessment) -> dict[str, Any]:
     framework = result.framework
     return {
         "key": framework.key,
@@ -497,6 +618,7 @@ def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
                 "technique": stage.step.technique.id if stage.step else None,
                 "name": stage.step.technique.name if stage.step else None,
                 "status": stage.status,
+                "why": explain_stage(assessment, stage),
             }
             for stage in result.path
         ],
@@ -515,7 +637,10 @@ def _framework_dict(result: FrameworkResult) -> dict[str, Any]:
 
 
 def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
-    """A summary in Markdown, in ``lang`` ("en" or "fr"); MITRE's texts stay in English."""
+    """A summary in Markdown, in ``lang`` ("en" or "fr"); MITRE's texts stay in English.
+
+    Text that comes from the questionnaire or a file (titles, ids, ratings, warnings) is
+    escaped with :func:`md`, so it cannot open a link, an image or a table of its own."""
     lang = normalize_lang(lang) or DEFAULT_LANG
 
     def tr(key: str, **args: Any) -> str:
@@ -524,7 +649,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
     q = assessment.questionnaire
     title = q.title or DEFAULT_TITLE
     title = text(TITLE_KEYS[title], lang) if title in TITLE_KEYS else title
-    lines = [f"# {title}", ""]
+    lines = [f"# {md(title)}", ""]
     lines.append(
         tr("md.answered", n=q.answered, total=len(q.controls), scale=q.scale)
         + " "
@@ -535,8 +660,9 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
         )
     )
     lines.append("")
+    lines.extend(_trace_lines(trace_of(assessment), lang))
     if q.ratings:
-        read = ", ".join(f"{word} = {_level(level, lang)}" for word, level in q.ratings.items())
+        read = ", ".join(f"{md(word)} = {_level(level, lang)}" for word, level in q.ratings.items())
         lines.append(tr("md.ratings", list=read))
         lines.append("")
     if assessment.rule == "weakest":
@@ -548,7 +674,17 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
     if assessment.profile:
         profile = assessment.profile
         who = _profile_who(assessment, lang)
-        lines.append(tr("md.profile", who=who, n=len(profile.groups)))
+        lines.append(tr("md.profile", who=md(who), n=len(profile.groups)))
+        lines.append("")
+    if assessment.convictions is not None:
+        conv = assessment.convictions
+        lines.append(
+            tr(
+                "md.convictions",
+                name=md(f"{conv.name} {conv.version}".strip()),
+                n=len([c for c in conv.items if c.enabled]),
+            )
+        )
         lines.append("")
     lines.extend(_comparison_lines(assessment, lang))
     for result in assessment.frameworks:
@@ -573,23 +709,32 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
         else:
             lines.append(tr("md.open"))
         lines.append("")
-        lines.append(tr("md.path_head"))
-        lines.append("|---|---|---|")
+        lines.append(tr("md.path_head_also"))
+        lines.append("|---|---|---|---|")
         for stage in result.path:
             step = stage.step
-            technique = f"{step.technique.id} {step.technique.name}" if step else "-"
-            lines.append(f"| {stage.stage.name} | {technique} | {tr(f'status.{stage.status}')} |")
+            technique = f"{step.technique.id} {md(step.technique.name)}" if step else "-"
+            also = ", ".join(
+                f"{t.technique.id} ({tr(f'status.{t.status}').lower()})"
+                for t in stage.countered[:4]
+                if t is not step
+            )
+            status = tr(f"status.{stage.status}")
+            lines.append(f"| {md(stage.stage.name)} | {technique} | {status} | {also or '-'} |")
         lines.append("")
+        lines.extend(_why_lines(assessment, result, lang))
     if assessment.priorities:
         lines.append(f"## {tr('prio.title')}")
+        lines.append("")
+        lines.append(tr("md.prio_why_weakest" if assessment.rule == "weakest" else "md.prio_why"))
         lines.append("")
         for number, priority in enumerate(assessment.priorities, start=1):
             control = priority.control
             line = tr(
                 "md.priority",
                 rank=number,
-                id=control.id,
-                title=control.title,
+                id=md(control.id),
+                title=md(control.title),
                 current=_level(control.maturity, lang),
                 target=_level(priority.target, lang),
                 n=len(priority.relieved),
@@ -598,6 +743,11 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
                 line += tr("md.on_path", n=priority.on_path)
             if priority.observed:
                 line += tr("md.seen", n=priority.observed)
+            line += tr(
+                "md.priority_weight",
+                weight=_level(priority.gain, lang),
+                ids=", ".join(priority.relieved),
+            )
             lines.append(line + ".")
         lines.append("")
     open_seen = assessment.observed_open
@@ -609,7 +759,7 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
                 tr(
                     "md.seen_item",
                     id=technique.technique.id,
-                    name=technique.technique.name,
+                    name=md(technique.technique.name),
                     n=technique.observed,
                     status=tr(f"status.{technique.status}").lower(),
                 )
@@ -622,10 +772,14 @@ def render_markdown(assessment: Assessment, lang: str = DEFAULT_LANG) -> str:
         lines.append("")
         for warning in q.warnings:
             known = _warning_text(warning)
-            lines.append("- " + (text(known["t"], lang, **known["a"]) if known else warning))
+            lines.append("- " + md(text(known["t"], lang, **known["a"]) if known else warning))
         if assessment.unknown_ids:
-            lines.append(tr("md.unknown_ids", ids=", ".join(assessment.unknown_ids)))
+            lines.append(tr("md.unknown_ids", ids=", ".join(md(i) for i in assessment.unknown_ids)))
         lines.append("")
+    lines.append(f"## {tr('md.statuses_title')}")
+    lines.append("")
+    lines.extend(f"- **{tr(f'status.{s}')}**: {tr(f'hint.{s}')}" for s in STATUSES)
+    lines.append("")
     lines.append(tr("md.note"))
     return "\n".join(lines) + "\n"
 
@@ -646,14 +800,191 @@ def _profile_who(assessment: Assessment, lang: str) -> str:
     return text("assess.profile.and_more", lang, names=", ".join(names[:4]), n=len(names) - 4)
 
 
+# The names of the rule sets and data in the trace, as the summary says them.
+TRACE_RULE_KEYS = {
+    "generic questionnaire": "generic",
+    "AI-augmented attacks profile": "ai_offense",
+    "framework mappings": "references",
+    "wording rules": "wording",
+    "detection rules": "detection",
+}
+_RULES_COUNT = re.compile(r"(\d+) rules, (.+)")
+
+
+def _trace_lines(trace: dict[str, Any], lang: str = DEFAULT_LANG) -> list[str]:
+    def tr(key: str, **args: Any) -> str:
+        return text(f"assess.{key}", lang, **args)
+
+    lines = [f"## {tr('md.trace_title')}", ""]
+    lines.append(
+        tr("md.trace_versions", vigie=trace["vigie"], attack=trace["attack"], atlas=trace["atlas"])
+    )
+    lines.append(tr("md.trace_rule", rule=tr(f"md.rule_label_{trace['rule']}")))
+    for item in trace["inputs"]:
+        role = tr(f"md.trace_role_{item['role']}")
+        lines.append(tr("md.trace_input", role=role, name=md(item["name"]), sha=item["sha256"]))
+    for name, value in trace["rules"].items():
+        key = TRACE_RULE_KEYS.get(name)
+        label = tr(f"md.trace_rules_{key}") if key else name[:1].upper() + name[1:]
+        count = _RULES_COUNT.fullmatch(value) if key == "detection" else None
+        shown = (
+            tr("md.trace_rules_count", n=int(count.group(1)), digest=count.group(2))
+            if count
+            else value
+        )
+        lines.append(tr("md.trace_rules_line", label=label, value=shown))
+    if trace["convictions"]:
+        conv = trace["convictions"]
+        lines.append(
+            tr(
+                "md.trace_convictions",
+                name=md(f"{conv['name']} {conv['version']}".strip()),
+                sha=conv["sha256"],
+            )
+        )
+    lines.append(tr("md.trace_fingerprint", fp=trace["fingerprint"]))
+    lines.append("")
+    return lines
+
+
+def _computation_text(why: dict[str, Any], lang: str) -> str:
+    """The sentence of explain()'s computation, in ``lang``."""
+
+    def tr(key: str, **args: Any) -> str:
+        return text(f"assess.{key}", lang, **args)
+
+    status = why["status"]
+    if status == "unpreventable":
+        return tr("md.calc_unpreventable")
+    level = why["level"]
+    if level is None:
+        return tr("md.calc_uncovered" if status == "uncovered" else "md.calc_unrated")
+    levels = [m["level"] for m in why["mitigations"] if m["level"] is not None]
+    levels += [d["maturity"] for d in why["direct"] if d["maturity"] is not None]
+    scale = why["scale"]
+    ratio = level / scale
+    pct = lambda value: _percent(value, lang)  # noqa: E731
+    band = (
+        tr("md.band_below", pct=pct(FACILITATED_BELOW))
+        if ratio < FACILITATED_BELOW - EPSILON
+        else tr("md.band_from", pct=pct(HINDERED_FROM))
+        if ratio >= HINDERED_FROM - EPSILON
+        else tr("md.band_between", low=pct(FACILITATED_BELOW), high=pct(HINDERED_FROM))
+    )
+    return tr(
+        "md.calc",
+        pick="min" if why["rule"] == "weakest" else "max",
+        levels=", ".join(_level(v, lang) for v in sorted(levels, reverse=True)),
+        level=_level(level, lang),
+        scale=scale,
+        pct=pct(ratio),
+        band=band,
+        status=tr(f"status.{status}").lower(),
+    )
+
+
+def _percent(value: float, lang: str) -> str:
+    return text("assess.md.pct", lang, n=round(100 * value))
+
+
+def _why_lines(
+    assessment: Assessment, result: FrameworkResult, lang: str = DEFAULT_LANG
+) -> list[str]:
+    """Why each stage of the path takes its technique: from the questionnaire to the status."""
+
+    def tr(key: str, **args: Any) -> str:
+        return text(f"assess.{key}", lang, **args)
+
+    lines = [f"### {tr('md.why_title', fw=result.framework.label)}", ""]
+    for stage in result.path:
+        step = stage.step
+        if step is None:
+            continue
+        why = explain_stage(assessment, stage)["step"]
+        lines.append(
+            tr(
+                "md.why_stage",
+                stage=md(stage.stage.name),
+                id=step.technique.id,
+                name=md(step.technique.name),
+                status=tr(f"status.{why['status']}").lower(),
+                computation=_computation_text(why, lang),
+            )
+        )
+        for mitigation in why["mitigations"]:
+            if not mitigation["controls"]:
+                continue
+            origin = (
+                tr("md.origin_conviction", id=md(mitigation["conviction"]["id"]))
+                if mitigation["source"] == "conviction" and mitigation["conviction"]
+                else "MITRE"
+            )
+            level = (
+                tr("md.level_not_rated")
+                if mitigation["level"] is None
+                else tr("md.level_n", n=_level(mitigation["level"], lang))
+            )
+            lines.append(
+                tr(
+                    "md.why_mitigation",
+                    id=mitigation["id"],
+                    name=md(mitigation["name"]),
+                    origin=origin,
+                    level=level,
+                )
+            )
+            for control in mitigation["controls"]:
+                link = control["link"] or {}
+                rated = (
+                    tr("md.level_not_rated")
+                    if control["maturity"] is None
+                    else tr(
+                        "md.rated",
+                        rating=md(control["rating"] or _level(control["maturity"], lang)),
+                        n=_level(control["maturity"], lang),
+                    )
+                )
+                source = link.get("source", "questionnaire")
+                lines.append(
+                    tr(
+                        "md.why_control",
+                        id=md(control["id"]),
+                        title=md(control["title"]),
+                        rated=rated,
+                        made=tr(f"md.made_{source}") if source in SOURCE_KEYS else md(source),
+                        review=tr(f"md.review_{link.get('status', 'validated')}"),
+                        pct=round(100 * link.get("confidence", 1)),
+                    )
+                )
+        uncovered = [m["id"] for m in why["mitigations"] if not m["controls"]]
+        if uncovered and step.status != "unpreventable":
+            lines.append(tr("md.why_uncovered", ids=", ".join(uncovered)))
+        if why["context"]:
+            related = ", ".join(sorted({md(c["id"]) for c in why["context"]}))
+            lines.append(tr("md.why_context", ids=related))
+        countered = [t for t in stage.countered if t is not step][:4]
+        if countered:
+            shown = ", ".join(
+                f"{t.technique.id} {md(t.technique.name)} ({tr(f'status.{t.status}').lower()})"
+                for t in countered
+            )
+            lines.append(tr("md.why_hinder", list=shown))
+        lines.append("")
+    return lines
+
+
+SOURCE_KEYS = ("questionnaire", "expert", "library", "reference", "wording")
 BLIND_SPOT_LIMIT = 25
 
 
 def _source_text(assessment: Assessment, lang: str) -> str:
     known = _detection_text(assessment.detection_source)
     if known:
-        return text(known["t"], lang, **known["a"])
-    return assessment.detection_source or text("assess.source.default", lang)
+        args = dict(known["a"])
+        if "paths" in args:
+            args["paths"] = md(args["paths"])
+        return text(known["t"], lang, **args)
+    return md(assessment.detection_source) or text("assess.source.default", lang)
 
 
 def _blind_spot_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[str]:
@@ -673,7 +1004,7 @@ def _blind_spot_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
                 "assess.md.blind_item",
                 lang,
                 id=technique.technique.id,
-                name=technique.technique.name,
+                name=md(technique.technique.name),
                 status=status,
             )
         )
@@ -687,7 +1018,7 @@ def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
     if assessment.baseline is None:
         return []
     title = assessment.baseline.questionnaire.title or text("assess.since.previous", lang)
-    lines = [f"## {text('assess.since.title', lang, title=title)}", ""]
+    lines = [f"## {text('assess.since.title', lang, title=md(title))}", ""]
     for change in assessment.comparison():
         delta = change.index_change
         index = (
@@ -701,18 +1032,24 @@ def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
                 delta=f"{delta:+d}",
             )
         )
-        lines.append(
-            text(
-                "assess.md.since_line",
-                lang,
-                fw=change.label,
-                index=index,
-                before=change.counts_before["facilitated"],
-                after=change.counts_after["facilitated"],
-                improved=len(change.improved),
-                worsened=len(change.worsened),
-            )
+        line = text(
+            "assess.md.since_line",
+            lang,
+            fw=change.label,
+            index=index,
+            before=change.counts_before["facilitated"],
+            after=change.counts_after["facilitated"],
+            improved=len(change.improved),
+            worsened=len(change.worsened),
         )
+        if change.newly_assessed or change.no_longer_assessed:
+            line += text(
+                "assess.md.since_moved",
+                lang,
+                newly=len(change.newly_assessed),
+                gone=len(change.no_longer_assessed),
+            )
+        lines.append(line)
     changed = assessment.changed_controls()
     if changed:
         lines.append("")
@@ -720,7 +1057,8 @@ def _comparison_lines(assessment: Assessment, lang: str = DEFAULT_LANG) -> list[
         lines.append("|---|---|---|")
         for control, before, after in changed:
             lines.append(
-                f"| {control.id} {control.title} | {_level(before, lang)} | {_level(after, lang)} |"
+                f"| {md(control.id)} {md(control.title)} "
+                f"| {_level(before, lang)} | {_level(after, lang)} |"
             )
     lines.append("")
     return lines
