@@ -481,6 +481,12 @@ class TestWorkflows:
         assert steps[-1]["if"] == "always()"
         assert steps[-1]["name"].startswith("Remove the signing")
 
+    def test_no_quiet_grep_reads_a_pipe(self, workflows):
+        # Under pipefail, grep -q can stop reading before the writer is done, and the writer's
+        # broken pipe then fails the test it was for (shellcheck SC2337).
+        for name, text in workflows.items():
+            assert not re.search(r"\|\s*grep\s+-[A-Za-z]*[qmL]", text), name
+
     def test_the_macos_private_key_cannot_be_exported(self, workflows):
         script = step(workflows["apps.yml"], "macos", "Import the signing identity")["run"]
         imports = shell_commands(script, "security import")

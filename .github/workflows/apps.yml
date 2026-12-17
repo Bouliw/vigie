@@ -741,7 +741,7 @@ jobs:
           # The pack (vigie_pack) is data from its authors: PyInstaller would have signed a Mach-O
           # file of it with the app, which packaging/build_support.py refuses to bundle.
           while IFS= read -r -d '' file; do
-            if file -b "$file" | grep -q Mach-O; then
+            if grep -q Mach-O <<< "$(file -b "$file")"; then
               echo "::error::$file is a program of the pack"
               exit 1
             fi
@@ -759,7 +759,7 @@ jobs:
             fi
             count=0
             while IFS= read -r -d '' file; do
-              file -b "$file" | grep -q Mach-O || continue
+              grep -q Mach-O <<< "$(file -b "$file")" || continue
               details=$(codesign --display --verbose=2 "$file" 2>&1)
               if ! grep -Eq "flags=0x[0-9a-f]+\([^)]*runtime" <<< "$details" \
                 || ! grep -q "^Timestamp=" <<< "$details" \
@@ -788,7 +788,7 @@ jobs:
             security delete-keychain "$keychain"
           fi
           rm -rf "$RUNNER_TEMP/signing"
-          if security list-keychains -d user | grep -qF "$keychain"; then
+          if grep -qF "$keychain" <<< "$(security list-keychains -d user)"; then
             echo "::error::The signing keychain is still in the search list."
             exit 1
           fi
