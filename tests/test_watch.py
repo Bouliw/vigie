@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import flood_logs
 import vigie.watch as watch
 from vigie.cli import main
 from vigie.collect import collect
@@ -283,6 +284,44 @@ def test_alert_line_lists_attack_and_atlas_techniques(tmp_path, auth_log):
     assert "Failed Password Seen As A Tool Call  [T1110, AML.T0053]  " in watcher.format_alert(
         alert
     )
+
+
+def test_live_report_lists_every_source_and_says_where_every_alert_is(tmp_path):
+    """The live page groups a flooded rule's alerts like vigie analyze, lists every
+    source, and sends its reader to the terminal, which prints every alert."""
+    path = tmp_path / "auth.log"
+    path.write_text("", encoding="utf-8")
+    watcher, _ = make_watcher(tmp_path, [FileSource(path, "authlog")])
+    append(path, flood_logs.lost_in_the_middle())
+    assert len(watcher.step()) == 62
+    watcher.write_report(live=False)
+    html = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    assert f"<code>src_ip = {flood_logs.ATTACKER}</code>" in html
+    assert "Every alert is printed in the terminal where <code>vigie watch</code> runs" in html
+    assert "<code>vigie watch --all-alerts</code>" in html
+    assert "report.json" not in html.split('id="alerts"')[1].split('id="timeline"')[0]
+    assert watcher.out.getvalue().count(" SSH Brute Force ") == 62
+
+
+def test_watch_all_alerts(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "auth.log"
+    path.write_text("", encoding="utf-8")
+
+    def flood_then_stop(_seconds):
+        if path.stat().st_size:
+            raise KeyboardInterrupt
+        append(path, flood_logs.lost_in_the_middle())
+
+    monkeypatch.setattr(watch.time, "sleep", flood_then_stop)
+    for option, cards, listings in (([], 25, 1), (["--all-alerts"], 62, 0)):
+        out = tmp_path / f"out{len(option)}"
+        path.write_text("", encoding="utf-8")
+        argv = ["watch", str(path), "-o", str(out), "--notify-level", "off", *option]
+        assert main(argv) == 0
+        html = (out / "report.html").read_text(encoding="utf-8")
+        assert html.count('<article class="card sev-') == cards
+        assert html.count('<article class="card sources-card ') == listings
+    capsys.readouterr()
 
 
 # --- AI agent logs -------------------------------------------------------------------

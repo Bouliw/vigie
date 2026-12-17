@@ -1,4 +1,5 @@
 {% set r = report %}
+{% macro every_alert(elsewhere) %}{% if elsewhere == "json" %}report.json, written next to this file, lists every alert with its evidence; `vigie analyze LOGS --all-alerts` gives each one its own card in this file, which can then get very large.{% elif elsewhere == "watch" %}Every alert is printed in the terminal where `vigie watch` runs; `vigie watch --all-alerts` gives each one its own card.{% elif elsewhere == "app" %}The app has no way to show every alert of these rules. To see them all with their evidence, analyze the same logs with `vigie analyze LOGS --all-alerts`, which gives each one its own card, or with `--format html,json`, which writes a report.json that lists them all.{% else %}No JSON report was written with this file. To see every alert with its evidence, run `vigie analyze LOGS --all-alerts`, which gives each one its own card in this file (it can then get very large), or add json to `--format` (for example `--format html,md,json`) for a report.json that lists them all.{% endif %}{% endmacro %}
 # Vigie report
 
 Generated on {{ r.generated_at | ts }} by Vigie {{ r.vigie_version | md }}. Alerts are mapped to MITRE ATT&CK {{ r.attack_version | md }}{% if r.atlas_tactics %} and MITRE ATLAS {{ r.atlas_version | md }}{% endif %}{% if r.owasp %}, and to the {{ r.owasp | map(attribute="list.title") | join(" and the ") }}{% endif %}. All times are UTC.
@@ -102,12 +103,14 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 ## Alerts
 
 {% if r.grouped_rules %}
-{% if r.omitted_alerts %}This file shows {{ r.alert_count - r.omitted_alerts }} of the {{ r.alert_count }} alerts, in {{ r.cards | length }} card{{ "s" if r.cards | length != 1 }}; the other {{ r.omitted_alerts }} are in the JSON report.{% else %}This file shows the {{ r.alert_count }} alerts in {{ r.cards | length }} card{{ "s" if r.cards | length != 1 }}.{% endif %} When a rule raised more than {{ r.cards_per_rule }} alerts, its alerts are grouped into one card per key: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). A grouped card gives the number of alerts, their time range and events, and the evidence of the first ones and the last one. At most {{ r.cards_per_rule }} cards are shown per rule, those with the most alerts. To see every alert: the JSON report lists them all (`vigie analyze LOGS --format md,json`), and `vigie analyze LOGS --all-alerts` gives each one its own card here. Card numbers are the numbers of their first alert in the JSON report.
+**{{ r.grouped_rules | length }} rule{{ "s" if r.grouped_rules | length != 1 }} raised more than {{ r.cards_per_rule }} alerts: {{ "their" if r.grouped_rules | length != 1 else "its" }} alerts are grouped by source, and every source is listed{% if r.unlisted_sources %} up to {{ sources_per_rule }} per rule{% endif %}, even those without a card.** A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a list of all its sources, with their alerts and when they were seen. At most {{ r.cards_per_rule }} sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts. A grouped card gives the number of its alerts, their time range and events, and the evidence of the first ones and the last one. Cards are numbered by their first alert, counting every alert, most severe first.
 
-| Rule | Alerts | Cards shown | Alerts in them | Not in this file |
-|---|---|---|---|---|
+{{ every_alert(r.elsewhere) }}
+
+| Rule | Alerts | Sources | Cards | Alerts in the cards | Alerts of the sources without a card |
+|---|---|---|---|---|---|
 {% for g in r.grouped_rules %}
-| {{ g.rule.title | md }} ({{ g.rule.level }}) | {{ g.alert_count }} | {{ g.card_count }} of {{ g.group_count }} | {{ g.shown_alerts }} | {{ g.omitted_alerts }} |
+| {{ g.rule.title | md }} ({{ g.rule.level }}) | {{ g.alert_count }} | {{ g.group_count }} | {{ g.card_count }} | {{ g.shown_alerts }} | {{ g.omitted_alerts }} |
 {% endfor %}
 
 {% endif %}
@@ -119,6 +122,22 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% endfor %}
 
 {% for a in r.cards %}
+{% for g in r.grouped_rules if g.first_card == a.number %}
+### {{ g.rule.title | md }} ({{ g.rule.level }}): every source
+
+The {{ g.group_count }} source{{ "s" if g.group_count != 1 }} of this rule's {{ g.alert_count }} alerts{% if g.unlisted %} (the first {{ g.sources | length }}){% endif %}, in time order; {{ g.card_count }} of them have a card, below.
+
+| Source | Alerts | Events | First seen | Last seen | Card |
+|---|---|---|---|---|---|
+{% for s in g.sources %}
+| {% for name, value in s.key %}{{ name | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% else %}no key{% endfor %} | {{ s.alert_count }} | {{ s.event_count }} | {{ s.first_seen | ts }} | {{ s.last_seen | ts }} | {{ ("#" ~ s.card) if s.card else "none" }} |
+{% endfor %}
+{% if g.unlisted %}
+
+The {{ g.unlisted }} later source{{ "s" if g.unlisted != 1 }} of this rule {{ "are" if g.unlisted != 1 else "is" }} not listed: past {{ g.sources | length }}, the list stops. {{ every_alert(r.elsewhere) }}
+{% endif %}
+
+{% endfor %}
 ### {{ a.number }}. {{ a.rule.title | md }} ({{ a.rule.level }}){% if a.grouped %}, {{ a.alert_count }} alerts{% endif %}
 
 
@@ -168,7 +187,7 @@ Alert {{ a.alert_count if loop.last else loop.index }} of {{ a.alert_count }}: {
 
 {% endfor %}
 {% if a.alert_count > a.examples | length %}
-The other {{ a.alert_count - a.examples | length }} alerts of this card are in the JSON report.
+The evidence of the other {{ a.alert_count - a.examples | length }} alerts of this card is {% if r.elsewhere == "json" %}in report.json, next to this file{% else %}not in this file: the note at the top of the alerts says how to see it{% endif %}.
 {% endif %}
 {% else %}
 | Time | Host | Origin | Event |

@@ -38,7 +38,7 @@ from vigie.collect import Collection, FileReport
 from vigie.models import LEVELS, Alert, Event
 from vigie.packs import Pack
 from vigie.parsers import agentlog, authlog, journald, unifiedlog, winxml
-from vigie.report.builder import build_report, summarize
+from vigie.report.builder import CARDS_PER_RULE, build_report, summarize
 from vigie.report.render import render_html, timestamp
 from vigie.sigma.engine import Evaluation, Stream, sort_alerts
 from vigie.sigma.loader import RuleSet
@@ -611,6 +611,8 @@ class Watcher:
         console: Console | None = None,
         lang: str = "en",
         pack: Pack | None = None,
+        cards_per_rule: int | None = CARDS_PER_RULE,
+        elsewhere: str = "watch",
     ) -> None:
         self.sources = list(sources)
         self.lang = lang  # language the HTML report is written in
@@ -626,6 +628,9 @@ class Watcher:
         self.clock = clock
         self.attack = attack or default_attack_data()
         self.atlas = atlas or default_atlas_data()
+        # The report's cards (see build_report), and where it says the alerts they leave
+        # out are: the terminal of vigie watch, or nowhere in the app.
+        self.cards_per_rule, self.elsewhere = cards_per_rule, elsewhere
         self.stream = Stream(ruleset)
         self.started = clock()
         self.alerts: list[Alert] = []
@@ -745,6 +750,8 @@ class Watcher:
             Analysis(collection, self.ruleset, evaluation),
             generated_at=self.clock(),
             min_level=self.min_level,
+            cards_per_rule=self.cards_per_rule,
+            elsewhere=self.elsewhere,
             attack=self.attack,
             atlas=self.atlas,
         )

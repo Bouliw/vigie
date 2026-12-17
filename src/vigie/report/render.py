@@ -40,7 +40,14 @@ from vigie.i18n.sources import related_fr
 from vigie.models import LEVELS, RuleMeta
 from vigie.owasp import OwaspMapping
 from vigie.packs import Pack, template_values
-from vigie.report.builder import AlertCard, AlertView, EventView, Report
+from vigie.report.builder import (
+    SOURCES_PER_RULE,
+    AlertCard,
+    AlertView,
+    EventView,
+    GroupedRule,
+    Report,
+)
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
 
@@ -119,6 +126,7 @@ def _environment(autoescape: bool, lang: str = "en") -> Environment:
     env.globals["LEVELS"] = LEVELS
     env.globals["rule_path"] = rule_path
     env.globals["safe_url"] = safe_url
+    env.globals["sources_per_rule"] = SOURCES_PER_RULE
     return env
 
 
@@ -313,8 +321,21 @@ def html_view(report: Report) -> dict[str, Any]:
         }
         for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
+    # The card that lists every source of a grouped rule goes before the rule's first card.
+    links = {card.number: view["anchor"] for card, view in zip(report.cards, cards, strict=True)}
+    first = {card.number: view for card, view in zip(report.cards, cards, strict=True)}
+    sources = {
+        group.first_card: {
+            **first[group.first_card],
+            "group": group,
+            "anchor": source_anchor(group),
+            "links": links,
+        }
+        for group in report.grouped_rules
+    }
     return {
         "cards": cards,
+        "sources": sources,
         "strips": strips,
         "summary": lambda object_id: attack.summary(object_id) or atlas.summary(object_id),
         "context": {context.technique.id: context for context in report.atlas_context},
@@ -342,6 +363,11 @@ def _heat(count: int, peak: int) -> int:
 def card_anchors(cards: list[AlertCard]) -> list[str]:
     """The anchor of each card: that of its (first) alert."""
     return alert_anchors([card.alert for card in cards])
+
+
+def source_anchor(group: GroupedRule) -> str:
+    """The anchor of the card that lists the sources of a grouped rule: one per rule."""
+    return "s-" + hashlib.sha1(group.rule.id.encode("utf-8", "backslashreplace")).hexdigest()[:12]
 
 
 def alert_anchors(alerts: list[AlertView]) -> list[str]:
@@ -396,7 +422,7 @@ def safe_url(value: str) -> str | None:
 
 
 # Report fields only the HTML and Markdown reports use: the JSON output lists every alert.
-JSON_EXCLUDED = frozenset({"cards", "cards_per_rule", "grouped_rules"})
+JSON_EXCLUDED = frozenset({"cards", "cards_per_rule", "grouped_rules", "elsewhere"})
 # Lists written one item at a time, so a large report is never held as one string.
 _STREAMED = frozenset({"alerts", "timeline"})
 

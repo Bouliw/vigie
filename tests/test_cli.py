@@ -2,12 +2,14 @@ import gc
 import io
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
 
+import flood_logs
 from vigie import __version__, cli
 from vigie.cli import main
 
@@ -454,17 +456,81 @@ def test_all_alerts(tmp_path, capsys):
     grouped, every = tmp_path / "grouped", tmp_path / "every"
     argv = ["analyze", str(logs), "--year", "2024", "--format", "html,md,json", "-o"]
     assert main([*argv, str(grouped)]) == 0
-    assert "Cards: 30 alerts grouped into 1 card in HTML and Markdown, 0 of them in JSON only" in (
-        capsys.readouterr().out
-    )
+    assert (
+        "Cards: 30 alerts in 1 card in the HTML and Markdown reports, which list the 1 source "
+        "of the grouped rule (--all-alerts gives each alert a card)."
+    ) in capsys.readouterr().out
     assert main([*argv, str(every), "--all-alerts"]) == 0
     assert "Cards:" not in capsys.readouterr().out
     html = (grouped / "report.html").read_text(encoding="utf-8")
-    assert html.count('<article class="card ') == 1 and 'data-alerts="30"' in html
+    # One card for the address, and the list of the rule's sources before it.
+    assert html.count('<article class="card ') == 2 and 'data-alerts="30"' in html
+    assert html.count('<article class="card sources-card ') == 1
     assert (every / "report.html").read_text(encoding="utf-8").count('<article class="card ') == 30
     for folder in (grouped, every):
         data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
         assert data["alert_count"] == len(data["alerts"]) == 30
+
+
+@pytest.fixture
+def flooded(tmp_path):
+    """The flood of the review (tests/flood_logs.py): one alert of the attacker under 750."""
+    folder = tmp_path / "flooded"
+    folder.mkdir()
+    (folder / "auth.log").write_text(flood_logs.buried(), encoding="utf-8")
+    return folder
+
+
+def test_no_source_drops_out_of_the_default_reports(flooded, tmp_path, capsys):
+    out = tmp_path / "out"
+    assert main(["analyze", str(flooded), "-o", str(out), "--year", "2024"]) == 0
+    assert sorted(p.name for p in out.iterdir()) == ["report.html", "report.md"]
+    html = (out / "report.html").read_text(encoding="utf-8")
+    markdown = (out / "report.md").read_text(encoding="utf-8")
+    for page in (html, markdown):
+        assert flood_logs.ATTACKER in page
+        # Each of the 26 addresses, in the list of the rule's sources at least.
+        assert all(flood_logs.decoy(index) in page for index in range(25))
+    # No report.json was written: neither page nor the summary sends the reader to one.
+    assert "No JSON report was written with this page" in html
+    assert "No JSON report was written with this file" in markdown
+    # The page also holds every text of its catalog, for its script: leave those out.
+    page = re.sub(r'<script type="application/json" id="vigie-i18n">.*?</script>', "", html)
+    assert "JSON report." not in page + markdown and "next to this" not in page + markdown
+    printed = capsys.readouterr().out
+    assert (
+        "Cards: 751 alerts in 25 cards in the HTML and Markdown reports, which list the 26 "
+        "sources of the grouped rule; the evidence of 30 alerts, from sources without a card, "
+        "is not shown (--all-alerts gives each alert a card)."
+    ) in printed
+    assert "json" not in printed.split("Cards:")[1].split("\n")[0]
+
+
+def test_reports_name_report_json_only_when_it_is_written(flooded, tmp_path, capsys):
+    out = tmp_path / "out"
+    argv = ["analyze", str(flooded), "-o", str(out), "--year", "2024", "--format", "md,json"]
+    assert main(argv) == 0
+    markdown = (out / "report.md").read_text(encoding="utf-8")
+    assert "report.json, written next to this file, lists every alert" in markdown
+    assert "No JSON report was written" not in markdown
+    printed = capsys.readouterr().out
+    assert "Cards: 751 alerts in 25 cards in the Markdown report, which list the 26" in printed
+    assert "from sources without a card, is in report.json" in printed
+    # A JSON report alone has no cards: the summary does not speak of any.
+    assert main([*argv[:-1], "json"]) == 0
+    assert "Cards:" not in capsys.readouterr().out
+
+
+def test_terminal_summary_names_what_the_cards_leave_out(flooded, tmp_path, monkeypatch):
+    terminal = use_terminal(monkeypatch)
+    argv = ["analyze", str(flooded), "-o", str(tmp_path / "out"), "--year", "2024"]
+    assert main(argv) == 0
+    assert "751 alerts in 25 cards, the 26 sources listed (--all-alerts: a card each)" in (
+        terminal.getvalue()
+    )
+    terminal.truncate(0)
+    assert main([*argv, "--format", "html,json"]) == 0
+    assert "the 26 sources listed; report.json has every alert" in terminal.getvalue()
 
 
 def test_analyze_pauses_the_garbage_collector(logs, tmp_path, monkeypatch):

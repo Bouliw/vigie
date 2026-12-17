@@ -266,6 +266,20 @@
     }
     return true;
   }
+  // In the list of every source of a grouped rule, the rows the search words are in,
+  // when some are (a search for the rule's title keeps every row).
+  function narrowSources() {
+    var terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+    $$(".sources-card").forEach(function (card) {
+      var rows = $$("table.sources tbody tr", card);
+      var hits = rows.map(function (row) {
+        var text = row.textContent.toLowerCase();
+        return terms.length > 0 && terms.every(function (term) { return text.indexOf(term) >= 0; });
+      });
+      var any = hits.indexOf(true) >= 0;
+      rows.forEach(function (row, i) { row.hidden = any && !hits[i]; });
+    });
+  }
   function filtering() { return state.levels.length > 0 || state.q !== "" || state.fw !== "all" || !!state.facet; }
 
   function rectsOf(items) {
@@ -317,6 +331,7 @@
       card.hidden = !ok;
       if (ok) { shown++; }
     });
+    narrowSources();
     syncCount(shown);
     emptyEl.hidden = shown > 0;
     clearBtn.hidden = !filtering();
@@ -483,7 +498,12 @@
         frag.appendChild(el("p", "p-sub", T("report.pop.tactics", { n: names.length, list: VigieI18n.list(names) })));
       }
       if (item.summary) { frag.appendChild(sourced(el("p", "", source(technique, "summary", item.summary)), technique, "summary")); }
-      var n = cards.filter(function (c) { return has(c.getAttribute("data-techniques"), technique); }).length;
+      var n = 0;  // alerts, not cards: a grouped card stands for several, a list of sources for none
+      cards.forEach(function (c) {
+        if (has(c.getAttribute("data-techniques"), technique) && !c.classList.contains("sources-card")) {
+          n += Number(c.getAttribute("data-alerts") || 1);
+        }
+      });
       var filter = el("button", "btn", T("report.pop.show_alerts", { n: n }));
       filter.type = "button";
       filter.addEventListener("click", function () { closePop(false); setFacet("technique", technique); });

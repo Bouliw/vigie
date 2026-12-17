@@ -260,7 +260,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="give every alert its own card in the HTML and Markdown reports; by default, "
         f"a rule with more than {CARDS_PER_RULE} alerts gets at most {CARDS_PER_RULE} cards, "
-        "its alerts grouped by source (the JSON report always lists every alert)",
+        "its alerts grouped by source, and a list of all its sources (the JSON report always "
+        "lists every alert)",
     )
     _rules_argument(run)
     run.add_argument(
@@ -353,6 +354,13 @@ def _parser() -> argparse.ArgumentParser:
         help="folder of the live report.html (default: ./vigie-report)",
     )
     _min_level_argument(watch, shown="printed and shown in the report")
+    watch.add_argument(
+        "--all-alerts",
+        action="store_true",
+        help="give every alert its own card in the live report; by default, a rule with more "
+        f"than {CARDS_PER_RULE} alerts gets at most {CARDS_PER_RULE} cards and a list of all "
+        "its sources (every alert is printed either way)",
+    )
     watch.add_argument(
         "--notify-level",
         choices=[*LEVELS, "off"],
@@ -775,6 +783,8 @@ def _analyze(args: argparse.Namespace) -> int:
             full_timeline=args.full_timeline,
             timeline_limit=args.timeline_limit,
             cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
+            # The pages send their reader to report.json only when it is written with them.
+            elsewhere="json" if "json" in formats else "analyze",
         )
         written = _write(report, args.output, formats, lang, pack)
     _summary(
@@ -879,6 +889,7 @@ def _run(
     full_timeline: bool,
     timeline_limit: int,
     cards_per_rule: int | None = CARDS_PER_RULE,
+    elsewhere: str = "analyze",
 ) -> tuple[Report, float]:
     """Analyze and build the report, with a progress line on a terminal."""
     started = time.monotonic()
@@ -895,6 +906,7 @@ def _run(
         full_timeline=full_timeline,
         timeline_limit=timeline_limit,
         cards_per_rule=cards_per_rule,
+        elsewhere=elsewhere,
     )
     return report, time.monotonic() - started
 
@@ -954,12 +966,9 @@ def _summary(
             + (f" ({hidden} below {min_level} not shown)" if hidden else "")
             + "."
         )
-        if report.grouped_rules:
-            print(
-                f"Cards: {report.alert_count} alerts grouped into {len(report.cards)} "
-                f"card{'s' if len(report.cards) != 1 else ''} in HTML and Markdown, "
-                f"{report.omitted_alerts} of them in JSON only (see --all-alerts)."
-            )
+        cards = _cards_line(report, written)
+        if cards:
+            print(f"Cards: {cards}.")
         if report.timeline_omitted:
             tail = len(report.timeline) - report.timeline_head
             where = (
@@ -984,11 +993,9 @@ def _summary(
         notes.append(f"{warnings} parser warning(s), listed in the report")
     if report.skipped:
         notes.append(f"{len(report.skipped)} file(s) skipped, listed in the report")
-    if report.grouped_rules:
-        notes.append(
-            f"{report.alert_count:,} alerts grouped into {len(report.cards):,} "
-            f"card{'s' if len(report.cards) != 1 else ''} (--all-alerts shows each one)"
-        )
+    cards = _cards_line(report, written, short=True)
+    if cards:
+        notes.append(cards)
     if report.timeline_omitted:
         notes.append(
             f"timeline: {report.timeline_omitted} event(s) in the middle left out "
@@ -1009,6 +1016,47 @@ def _summary(
     elif tip:
         console.print(console.dim(f"Tip: {tip}."))
     console.print(f"{console.bold('Report:')} " + ", ".join(str(path) for path in written))
+
+
+def _cards_line(report: Report, written: list[Path], *, short: bool = False) -> str | None:
+    """What the cards of the HTML and Markdown files written hold, when some rule's
+    alerts were grouped; None otherwise (a JSON report alone has no cards)."""
+    pages = [
+        name for name, suffix in (("HTML", ".html"), ("Markdown", ".md")) if _has(written, suffix)
+    ]
+    if not report.grouped_rules or not pages:
+        return None
+    json_written = _has(written, ".json")
+    cards, sources = len(report.cards), report.source_count
+    listed = (
+        f"{sources - report.unlisted_sources:,} of the {sources:,} sources"
+        if report.unlisted_sources
+        else f"the {sources:,} source{'s' if sources != 1 else ''}"
+    )
+    if short:
+        return (
+            f"{report.alert_count:,} alerts in {cards:,} card{'s' if cards != 1 else ''}, "
+            f"{listed} listed"
+            + ("; report.json has every alert" if json_written else "")
+            + " (--all-alerts: a card each)"
+        )
+    rules = len(report.grouped_rules)
+    text = (
+        f"{report.alert_count:,} alerts in {cards:,} card{'s' if cards != 1 else ''} "
+        f"in the {' and '.join(pages)} report{'s' if len(pages) > 1 else ''}, "
+        f"which list {listed} of the grouped rule{'s' if rules != 1 else ''}"
+    )
+    omitted = report.omitted_alerts
+    if omitted:
+        text += (
+            f"; the evidence of {omitted:,} alert{'s' if omitted != 1 else ''}, from sources "
+            "without a card, is " + ("in report.json" if json_written else "not shown")
+        )
+    return text + " (--all-alerts gives each alert a card)"
+
+
+def _has(written: list[Path], suffix: str) -> bool:
+    return any(path.suffix == suffix for path in written)
 
 
 def _top_alerts(report: Report, limit: int = 3) -> list[TopAlert]:
@@ -1518,6 +1566,7 @@ def _watch(args: argparse.Namespace) -> int:
         console=console,
         lang=_lang(args.lang, watch_pack),
         pack=watch_pack,
+        cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
     )
     names = [str(path) for path in args.files]
     if args.windows:

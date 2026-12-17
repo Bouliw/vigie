@@ -17,6 +17,7 @@ from urllib.request import url2pathname
 
 import pytest
 
+import flood_logs
 from vigie.ui import server as ui
 from vigie.ui.server import App, Recent, make_server
 
@@ -1050,6 +1051,36 @@ def test_local_path_analysis(app):
     job = json.loads(body)["id"]
     entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
     assert entry["kind"] == "path" and entry["events"] == 29
+
+
+def test_the_app_says_what_its_cards_leave_out(app, tmp_path):
+    """The app writes no report.json and has no --all-alerts: its pages list every source
+    of a flooded rule, and say how to see every alert, outside the app."""
+    folder = tmp_path / "flooded"
+    folder.mkdir()
+    (folder / "auth.log").write_text(flood_logs.lost_in_the_middle(), encoding="utf-8")
+    _, body = request(app, "POST", "/api/analyses", {"source": "path", "path": str(folder)})
+    job = json.loads(body)["id"]
+    entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
+    assert entry["alerts"] == 62
+    html = (app.reports_dir / entry["id"] / "report.html").read_text(encoding="utf-8")
+    assert f"<code>src_ip = {flood_logs.ATTACKER}</code>" in html
+    assert "The app has no way to show every alert of these rules" in html
+    assert "<code>vigie analyze LOGS --all-alerts</code>" in html
+    alerts = html.split('id="alerts"')[1].split('id="timeline"')[0]
+    assert "written next to this page" not in alerts and "No JSON report was" not in alerts
+    # The live page of the app's Watch tab says the same.
+    log = tmp_path / "followed" / "auth.log"
+    log.parent.mkdir()
+    log.write_text("", encoding="utf-8")
+    session = ui.WatchSession(app, [log], "followed")
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(flood_logs.lost_in_the_middle())
+    assert len(session.watcher.step()) == 62
+    session.watcher.write_report(live=False)
+    live = session.report_path.read_text(encoding="utf-8")
+    assert "The app has no way to show every alert of these rules" in live
+    assert f"<code>src_ip = {flood_logs.ATTACKER}</code>" in live
 
 
 def test_watch_streams_alerts(app, tmp_path):
