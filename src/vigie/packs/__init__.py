@@ -47,12 +47,17 @@ Every entry but ``pack_format``, ``id`` and ``name`` is optional:
 
 A pack holds no code: Vigie reads JSON, CSV, Excel, PNG, SVG, JPEG and PowerPoint
 files from it, checks each one, and never runs anything. Paths are relative to the
-root and stay inside it; a .zip may not hold links, absolute paths or ``..``, and
-the sizes of the pack, of each file and of what a .zip expands to are capped. Each
-file is read once, and what the pack uses counts against one budget, a file named
-twice counting twice: what a pack puts in a page stays within the same cap.
+root and stay inside it, with names every system reads the same way (no drive, no
+``:``, no device name such as ``NUL``); a folder pack may not hold links or junctions,
+a .zip may not hold links, absolute paths or ``..``, and the sizes of the pack, of each
+file and of what a .zip expands to are capped, as are the entries of a .zip, counted
+before it is opened, and the links of its mapping libraries. Each file is read and
+parsed once, and what the pack uses counts against one budget, a file named twice
+counting twice: what a pack puts in a page stays within the same cap. A mapping
+library may be named once only.
 
-Vigie uses the pack given with ``--pack``, else the one named by the
+Vigie uses the pack given with ``--pack`` (a folder or a .zip, or the
+``vigie-pack.json`` of a folder), else the one named by the
 ``VIGIE_PACK`` environment variable, else a ``pack`` folder (or ``pack.zip``) in
 its data folder, else the one bundled in an app (the ``vigie_pack`` folder next to
 the program). A pack in the data folder that cannot be used is left aside with a
@@ -63,7 +68,6 @@ reason.
 from __future__ import annotations
 
 import base64
-import io
 import json
 import os
 import re
@@ -77,10 +81,17 @@ from typing import Any
 
 from markupsafe import Markup
 
-from vigie import i18n
+from vigie import i18n, safeio
 from vigie.assess import questionnaire as questionnaires
 from vigie.assess.knowledge import default_knowledge, sector_key
-from vigie.assess.links import LinkRecord, LinksError, records_from_rows
+from vigie.assess.links import (
+    LinkRecord,
+    LinksError,
+    read_rows,
+    records_from_json,
+    records_from_rows,
+    records_from_workbook,
+)
 from vigie.assess.questionnaire import ZIP_ERRORS
 from vigie.packs.theme import (
     ThemeError,
@@ -108,6 +119,7 @@ MAX_RATIO = 200  # how much a file of a .zip may expand: more is a zip bomb
 MAX_MESSAGES = 10000
 MAX_MESSAGE = 4000
 MAX_ITEMS = 100  # questionnaires, presets, downloads, mapping files, locales
+MAX_LINKS = 100_000  # the links of all the mapping libraries of a pack, which every page embeds
 MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 DOWNLOAD_TYPES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -190,6 +202,9 @@ class Pack:
     presets: tuple[Preset, ...] = ()
     downloads: tuple[Download, ...] = ()
     warnings: tuple[str, ...] = ()
+    # The files of the pack Vigie read, by their path in it, the manifest included: all
+    # that a copy of the pack needs (an app bundles these and no other).
+    files: tuple[str, ...] = ()
 
     @property
     def lang(self) -> str | None:
@@ -312,6 +327,7 @@ class _Files:
 
     def __init__(self) -> None:
         self._read: dict[str, bytes] = {}
+        self._parsed: dict[str, Any] = {}
         self._spent = 0
 
     def read(self, name: str, limit: int = MAX_FILE_BYTES) -> bytes:
@@ -331,27 +347,72 @@ class _Files:
             )
         return data
 
+    def json(self, name: str, limit: int = MAX_FILE_BYTES) -> Any:
+        """The JSON of ``name``, parsed once within :func:`vigie.safeio.load_json`'s limits
+        (its size, nesting and number of values), and counted as :meth:`read` counts it."""
+        data = self.read(name, limit)  # a PackError of its own, kept as it is
+        if name not in self._parsed:
+            try:
+                self._parsed[name] = safeio.load_json(data.decode("utf-8-sig"), max_chars=limit)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise PackError(f"{name}: not valid JSON ({exc})") from exc
+            except safeio.LimitError as exc:
+                raise PackError(f"{name}: {exc}") from exc
+        return self._parsed[name]
+
     def _load(self, name: str, limit: int) -> bytes:
         """The bytes of ``name``, at most ``limit`` of them, else a PackError."""
         raise NotImplementedError
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The files read so far, by their path in the pack."""
+        return tuple(sorted(self._read))
 
 
 def _megabytes(limit: int) -> int:
     return limit // (1024 * 1024) or 1
 
 
+# What Windows reads in a path as something else than a name of the folder: a drive or a
+# stream (":"), the characters it reserves, and the names of its devices, with or without an
+# extension (``NUL``, ``con.csv``, ``COM1``); a name that ends with a dot or a space, which it
+# drops, names another file.
+_RESERVED_CHARACTERS = re.compile(r'[\x00-\x1f<>"|?*]')
+_DEVICE = re.compile(
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])(?:\..*)?", re.I
+)
+
+
 def _relative(name: object, where: str) -> str:
-    """``name`` as a safe relative path inside the pack, or a PackError."""
+    """``name`` as a safe relative path inside the pack, or a PackError: the same file of the
+    pack on every system."""
     if not isinstance(name, str) or not name or len(name) > 255:
         raise PackError(f"{where}: expected a relative path to a file of the pack")
     if "\\" in name or "\x00" in name:
         raise PackError(f"{where}: {name!r} is not a valid path (use / between folders)")
     path = PurePosixPath(name)
-    if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+    if path.is_absolute() or any(part in ("", ".", "..") or ":" in part for part in path.parts):
         raise PackError(f"{where}: {name!r} must stay inside the pack")
-    if re.match(r"^[A-Za-z]:", path.parts[0]):
-        raise PackError(f"{where}: {name!r} must stay inside the pack")
+    for part in path.parts:
+        if _RESERVED_CHARACTERS.search(part) or _DEVICE.fullmatch(part) or part[-1] in ". ":
+            raise PackError(
+                f'{where}: {name!r} is not a valid path (no < > " | ? * or control '
+                "characters, no device name such as NUL, no name ending with a dot or a space)"
+            )
     return str(path)
+
+
+# A reparse point that names another file or folder (a symbolic link, a junction, a mount
+# point): the bit Windows sets in their tags ("name surrogate"). Files that a sync client
+# keeps in the cloud have other tags, and are files of the pack like any other.
+_NAME_SURROGATE = 0x20000000
+
+
+def is_link(info: os.stat_result) -> bool:
+    """Whether :func:`os.lstat` found a link: a symbolic link, or on Windows a junction or any
+    other reparse point that leads elsewhere."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & _NAME_SURROGATE)
 
 
 class _Folder(_Files):
@@ -361,20 +422,26 @@ class _Folder(_Files):
         self.label = str(root)
 
     def _path(self, name: str) -> Path:
-        path = self.root.joinpath(*PurePosixPath(name).parts)
-        # Every component is checked: a link anywhere on the way could lead out.
+        # Every component is checked: a link or a junction anywhere on the way could lead out.
         current = self.root
         for part in PurePosixPath(name).parts:
             current = current / part
             try:
                 info = current.lstat()
-            except FileNotFoundError as exc:
+            except OSError as exc:
                 raise PackError(f"{name}: no such file in the pack") from exc
-            if stat.S_ISLNK(info.st_mode):
+            if is_link(info):
                 raise PackError(f"{name}: links are not allowed in a pack")
-        if not stat.S_ISREG(path.lstat().st_mode):
+        if not stat.S_ISREG(info.st_mode):
             raise PackError(f"{name}: not a regular file")
-        return path
+        # And what the walk cannot see (a link of a kind it does not know): where the file is.
+        try:
+            inside = current.resolve(strict=True).is_relative_to(self.root)
+        except OSError as exc:
+            raise PackError(f"{name}: no such file in the pack") from exc
+        if not inside:
+            raise PackError(f"{name}: leads outside the pack, which links may not do")
+        return current
 
     def _load(self, name: str, limit: int) -> bytes:
         path = self._path(name)
@@ -394,7 +461,11 @@ class _Zip(_Files):
         if path.stat().st_size > MAX_PACK_BYTES:
             raise PackError(f"{path.name}: the pack is larger than {MAX_PACK_BYTES >> 20} MB")
         try:
-            self.zip = zipfile.ZipFile(io.BytesIO(path.read_bytes()))
+            # Its entries are counted before zipfile reads its index, which costs memory for
+            # each one.
+            self.zip = safeio.open_zip(path.read_bytes(), max_entries=MAX_FILES)
+        except safeio.LimitError as exc:
+            raise PackError(f"{path.name}: {exc}") from exc
         except ZIP_ERRORS as exc:
             raise PackError(f"{path.name}: not a zip file, or a damaged one") from exc
         infos = self.zip.infolist()
@@ -456,13 +527,17 @@ class _Zip(_Files):
 
 
 def _finder_extra(name: str) -> bool:
-    """What the Finder of macOS adds to a .zip it makes: not part of the pack."""
-    return name.startswith("__MACOSX/") or PurePosixPath(name).name.startswith("._")
+    """What the Finder of macOS adds to a .zip it makes: not part of the pack (the ``Icon``
+    file of a folder with an icon of its own included, whose name ends with a return)."""
+    base = PurePosixPath(name).name
+    return name.startswith("__MACOSX/") or base.startswith("._") or base == "Icon\r"
 
 
 def load_pack(path: str | Path) -> Pack:
     """Read and check the pack at ``path`` (a folder or a .zip)."""
     path = Path(path).expanduser()
+    if path.name in (MANIFEST, OLD_MANIFEST) and path.is_file():
+        path = path.parent  # the manifest names its folder
     if path.is_dir():
         if not (path / MANIFEST).exists() and (path / OLD_MANIFEST).is_file():
             raise PackError(
@@ -479,7 +554,7 @@ def load_pack(path: str | Path) -> Pack:
     else:
         raise PackError(f"{path}: no such pack (a folder or a .zip with {MANIFEST})")
     try:
-        manifest = _json(files, MANIFEST, MAX_MANIFEST_BYTES)
+        manifest = files.json(MANIFEST, MAX_MANIFEST_BYTES)
     except PackError as exc:
         raise PackError(f"{files.label}: {exc}") from exc
     if not isinstance(manifest, dict):
@@ -545,6 +620,8 @@ class _Reader:
                 f"{MANIFEST}: default_locale {default_locale!r} is neither a language of Vigie "
                 f"({', '.join(i18n.LANGS)}) nor one of the pack's locales"
             )
+        library = self._library(m.get("mappings", []))
+        keywords = self._keywords(m.get("keywords"))
         return Pack(
             id=pack_id,
             name=name,
@@ -555,11 +632,12 @@ class _Reader:
             locale_names=names,
             theme=theme,
             questionnaires=questionnaires_,
-            library=self._library(m.get("mappings", [])),
-            keywords=self._keywords(m.get("keywords")),
+            library=library,
+            keywords=keywords,
             presets=presets,
             downloads=downloads,
             warnings=tuple(self.warnings),
+            files=self.files.names,
         )
 
     # -- pieces
@@ -606,7 +684,7 @@ class _Reader:
         locales: dict[str, dict[str, Any]] = {}
         names: dict[str, str] = {}
         for lang, name in value.items():
-            data = _json(self.files, _relative(name, f"locales.{lang}"))
+            data = self.files.json(_relative(name, f"locales.{lang}"))
             if not isinstance(data, dict):
                 raise PackError(f"{name}: expected a JSON object of text key -> text")
             label = data.get("_name")
@@ -644,7 +722,7 @@ class _Reader:
             where = f"{MANIFEST}: theme"
         else:
             name = _relative(value, "theme")
-            raw = _json(self.files, name)
+            raw = self.files.json(name)
             where = name
         try:
             return check_theme(
@@ -683,31 +761,41 @@ class _Reader:
         return tuple(found)
 
     def _library(self, value: object) -> tuple[LinkRecord, ...]:
-        """The links of the pack's mapping libraries, in the format ``--links`` reads (the
-        wide format of a library, one row per control wording, too)."""
+        """The links of the pack's mapping libraries, read as ``--links`` reads them (JSON,
+        Excel, else CSV; the wide format of a library, one row per control wording, too),
+        each link that does not say who made it coming from the library. Each file is named
+        once, and the links of all of them are at most MAX_LINKS: every page carries them."""
         names = [value] if isinstance(value, str) else self._list(value, "mappings")
         records: list[LinkRecord] = []
+        seen: set[str] = set()
         for index, name in enumerate(names):
             name = _relative(name, f"mappings[{index}]")
-            data = self.files.read(name)
+            if name in seen:
+                raise PackError(f"{MANIFEST}: mappings names {name} twice")
+            seen.add(name)
+            suffix = PurePosixPath(name).suffix.lower()
             try:
-                if name.lower().endswith(".json"):
-                    from vigie.assess.links import records_from_json
-
-                    records.extend(records_from_json(_json(self.files, name), name))
+                if suffix == ".json":
+                    found = records_from_json(self.files.json(name), name, library=True)
+                elif suffix in (".xlsx", ".xlsm"):
+                    found = records_from_workbook(self.files.read(name), name, library=True)
                 else:
-                    from vigie.assess.links import read_rows
-
-                    records.extend(records_from_rows(read_rows(data), name, library=True))
+                    found = records_from_rows(read_rows(self.files.read(name)), name, library=True)
             except LinksError as exc:
-                raise PackError(str(exc)) from exc
+                message = str(exc)
+                raise PackError(message if name in message else f"{name}: {message}") from exc
+            records.extend(found)
+            if len(records) > MAX_LINKS:
+                raise PackError(
+                    f"{name}: the pack's mapping libraries hold more than {MAX_LINKS:,} links"
+                )
         return tuple(records)
 
     def _keywords(self, value: object) -> dict[str, Any] | None:
         if value is None:
             return None
         name = _relative(value, "keywords")
-        data = _json(self.files, name)
+        data = self.files.json(name)
         if not isinstance(data, dict):
             raise PackError(f"{name}: expected the shape of keywords.json")
         clean: dict[str, Any] = {}
@@ -793,16 +881,6 @@ class _Reader:
                 )
             )
         return tuple(found)
-
-
-def _json(files: _Files, name: str, limit: int = MAX_FILE_BYTES) -> Any:
-    data = files.read(name, limit)  # a PackError of its own, kept as it is
-    try:
-        return json.loads(data.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise PackError(f"{name}: not valid JSON ({exc})") from exc
-    except RecursionError as exc:
-        raise PackError(f"{name}: not valid JSON (nested too deeply)") from exc
 
 
 # --------------------------------------------------------------------------- which pack

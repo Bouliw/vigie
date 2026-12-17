@@ -276,9 +276,10 @@ def read_rows(data: bytes) -> list[list[str]]:
     return _csv_rows(_decode(data))
 
 
-def records_from_workbook(data: bytes, source: str = "") -> list[LinkRecord]:
+def records_from_workbook(data: bytes, source: str = "", library: bool = False) -> list[LinkRecord]:
     """The records of every sheet of a workbook that reads as a links table (a review
-    workbook keeps its instructions and other tabs aside)."""
+    workbook keeps its instructions and other tabs aside); ``library``: see
+    :func:`records_from_rows`."""
     from vigie.assess.questionnaire import QuestionnaireError, read_xlsx_sheets
 
     try:
@@ -289,7 +290,7 @@ def records_from_workbook(data: bytes, source: str = "") -> list[LinkRecord]:
     found = False
     for name, rows in sheets:
         try:
-            records.extend(records_from_rows(rows, f"{source}, {name}"))
+            records.extend(records_from_rows(rows, f"{source}, {name}", library))
             found = True
         except LinksError:
             continue
@@ -298,7 +299,9 @@ def records_from_workbook(data: bytes, source: str = "") -> list[LinkRecord]:
     return records
 
 
-def records_from_json(data: Any, source: str = "") -> list[LinkRecord]:
+def records_from_json(data: Any, source: str = "", library: bool = False) -> list[LinkRecord]:
+    """The records of a links file or library in JSON: a list of links, or an object with
+    ``links``; ``library``: see :func:`records_from_rows`."""
     items = data.get("links") if isinstance(data, dict) else data
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise LinksError(f'{source or "JSON"}: expected a list of links, or an object with "links"')
@@ -310,7 +313,7 @@ def records_from_json(data: Any, source: str = "") -> list[LinkRecord]:
             if key not in keys:
                 keys.append(key)
     rows = [keys] + [[_text(item.get(key)) for key in keys] for item in items]
-    return records_from_rows(rows, source)
+    return records_from_rows(rows, source, library)
 
 
 def _header_columns(row: list[str]) -> dict[str, int]:

@@ -417,8 +417,8 @@ def test_a_missing_file_is_not_called_invalid_json(pack_dir):
     (pack_dir / "theme" / "deep.json").write_text("[" * 100_000 + "]" * 100_000)
     data["theme"] = "theme/deep.json"
     write_manifest(pack_dir, data)
-    # Refused either way: too deep for the parser, or parsed (newer Pythons) and not an object.
-    with pytest.raises(PackError, match=r"nested too deeply|expected a JSON object"):
+    # Refused for its depth, whether the parser could have gone that deep or not.
+    with pytest.raises(PackError, match=r"deep\.json: nested more than 64 levels deep"):
         load_pack(pack_dir)
 
 
@@ -448,6 +448,181 @@ def test_a_zip_cannot_escape_or_explode(tmp_path):
         (tmp_path / "torn.zip").write_bytes(make("whole.zip", []).read_bytes()[:-8])
         load_pack(tmp_path / "torn.zip")
     assert load_pack(make("ok.zip", [])).id == "z"
+
+
+def test_the_entries_of_a_zip_are_counted_before_it_is_opened(tmp_path, monkeypatch):
+    """zipfile indexes every entry of a .zip when it opens it: a pack of a million empty
+    entries would cost gigabytes before any check. They are counted from the end of the
+    archive first (vigie.safeio.check_zip_directory)."""
+    archive = tmp_path / "many.zip"
+    with zipfile.ZipFile(archive, "w") as out:
+        out.writestr(MANIFEST, json.dumps({"pack_format": 1, "id": "z", "name": "Z"}))
+        for n in range(packs.MAX_FILES):
+            out.writestr(f"f/{n}.csv", b"")
+    opened = []
+
+    class Spy(zipfile.ZipFile):
+        def __init__(self, *args, **kwargs):
+            opened.append(args)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(zipfile, "ZipFile", Spy)
+    with pytest.raises(PackError, match=f"more than {packs.MAX_FILES} files"):
+        load_pack(archive)
+    assert opened == []
+
+
+def test_the_json_of_a_pack_is_read_within_limits(pack_dir):
+    """A locale of empty objects would turn into millions of Python objects: refused before
+    it is parsed (vigie.safeio.load_json), whatever key holds them."""
+    data = manifest(pack_dir)
+    data["locales"] = {"de": "locales/de.json"}
+    write_manifest(pack_dir, data)
+    empty = ",".join(["{}"] * 600_000)
+    (pack_dir / "locales" / "de.json").write_text('{"_comment": [' + empty + "]}")
+    with pytest.raises(PackError, match=r"de\.json: more than 500,000 objects and arrays"):
+        load_pack(pack_dir)
+
+
+def test_a_mapping_library_is_read_and_parsed_once(pack_dir, monkeypatch):
+    reads: list[str] = []
+    original = packs._Files.read
+
+    def counted(self, name, limit=packs.MAX_FILE_BYTES):
+        reads.append(name)
+        return original(self, name, limit)
+
+    monkeypatch.setattr(packs._Files, "read", counted)
+    links = [{"control": "", "title": "MFA", "target": "M1032"}]
+    (pack_dir / "mappings" / "more.json").write_text(json.dumps({"links": links}))
+    data = manifest(pack_dir)
+    data["mappings"] = ["mappings/library.csv", "mappings/more.json"]
+    write_manifest(pack_dir, data)
+    assert len(load_pack(pack_dir).library) == 13
+    assert reads.count("mappings/more.json") == 1 and reads.count("mappings/library.csv") == 1
+    # Named twice, a library would be parsed twice and its links embedded twice in each page.
+    data["mappings"] = ["mappings/library.csv", "mappings/more.json", "mappings/library.csv"]
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match=r"mappings names mappings/library\.csv twice"):
+        load_pack(pack_dir)
+
+
+def test_the_links_of_a_pack_are_capped(pack_dir, monkeypatch):
+    monkeypatch.setattr(packs, "MAX_LINKS", 11)
+    with pytest.raises(PackError, match=r"library\.csv: .* more than 11 links"):
+        load_pack(pack_dir)
+    monkeypatch.setattr(packs, "MAX_LINKS", 12)
+    assert len(load_pack(pack_dir).library) == 12
+
+
+def _workbook_of(rows: list[list[str]]) -> bytes:
+    """An .xlsx workbook with one sheet of these rows, as inline strings."""
+    cells = "".join(
+        f'<row r="{r}">'
+        + "".join(
+            f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{value}</t></is></c>'
+            for c, value in enumerate(row)
+        )
+        + "</row>"
+        for r, row in enumerate(rows, 1)
+    )
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    return _workbook(f'<worksheet xmlns="{ns}"><sheetData>{cells}</sheetData></worksheet>')
+
+
+def test_a_pack_library_is_read_as_links_reads_it(pack_dir):
+    """JSON, Excel and CSV, by the suffix of the file; a link that does not say who made it
+    comes from the library, whatever the format."""
+    rows = [["control", "target"], ["MFA on remote access", "M1032"]]
+    (pack_dir / "mappings" / "review.xlsx").write_bytes(_workbook_of(rows))
+    (pack_dir / "mappings" / "more.json").write_text(
+        json.dumps({"links": [{"control": "Backups", "target": "M1053"}]})
+    )
+    data = manifest(pack_dir)
+    data["mappings"] = ["mappings/review.xlsx", "mappings/more.json"]
+    write_manifest(pack_dir, data)
+    library = load_pack(pack_dir).library
+    assert [(r.control, r.target, r.source) for r in library] == [
+        ("MFA on remote access", "M1032", "library"),
+        ("Backups", "M1053", "library"),
+    ]
+    # A workbook that is not one says which file it is.
+    (pack_dir / "mappings" / "review.xlsx").write_bytes(b"PK\x03\x04 not a workbook")
+    with pytest.raises(PackError, match=r"mappings/review\.xlsx"):
+        load_pack(pack_dir)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "downloads/H:/Documents/pw.md",  # a drive further down the path
+        "downloads/guide.md:hidden",  # a stream
+        "downloads/NUL",
+        "downloads/con.md",
+        "aux/guide.md",
+        "downloads/COM1.txt",
+        "downloads/guide.md.",
+        "downloads/guide.md ",
+        "downloads/a|b.md",
+        "downloads/what?.md",
+        "downloads/a\x1bb.md",
+    ],
+)
+def test_a_path_names_the_same_file_on_every_system(pack_dir, name):
+    """On Windows, ``downloads/H:/x`` joins as a path on the drive H:, ``NUL`` is a device and
+    ``guide.md.`` is ``guide.md``: none of them is a name of the pack."""
+    data = manifest(pack_dir)
+    data["downloads"] = [{"title": "Guide", "file": name}]
+    write_manifest(pack_dir, data)
+    with pytest.raises(PackError, match=r"must stay inside the pack|is not a valid path"):
+        load_pack(pack_dir)
+
+
+def test_a_junction_in_a_folder_pack_is_refused(pack_dir, monkeypatch):
+    """A junction is no symbolic link for S_ISLNK: Windows tells it by its reparse tag."""
+    original = Path.lstat
+    junction = pack_dir.resolve() / "theme"
+
+    def lstat(self):
+        if self == junction:
+            return type(
+                "Junction", (), {"st_mode": stat.S_IFDIR | 0o755, "st_reparse_tag": 0xA0000003}
+            )()
+        return original(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(PackError, match=r"theme/theme\.json: links are not allowed"):
+        load_pack(pack_dir)
+    assert (
+        packs.is_link(type("Cloud", (), {"st_mode": stat.S_IFREG, "st_reparse_tag": 0x9000001A})())
+        is False
+    )  # a file a sync client keeps in the cloud is a file
+
+
+def test_a_file_of_a_folder_pack_must_be_inside_it(pack_dir, tmp_path, monkeypatch):
+    """Whatever the walk misses, the file a path leads to is checked to be in the pack."""
+    original = Path.resolve
+    outside = tmp_path / "elsewhere.json"
+
+    def resolve(self, strict=False):
+        found = original(self, strict=strict)
+        return outside if found.name == "theme.json" else found
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(PackError, match=r"theme/theme\.json: leads outside the pack"):
+        load_pack(pack_dir)
+
+
+def test_the_manifest_of_a_pack_names_its_folder(pack_dir, tmp_path, monkeypatch):
+    assert load_pack(pack_dir / MANIFEST).id == "example"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "pack.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(PackError, match="Vigie no longer reads"):
+        load_pack(old / "pack.json")
+    monkeypatch.setenv("VIGIE_PACK", str(old / "pack.json"))
+    with pytest.raises(PackError, match="Vigie no longer reads"):
+        find_pack()
 
 
 def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
