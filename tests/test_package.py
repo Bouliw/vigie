@@ -102,6 +102,16 @@ def test_ci_tests_the_anthropic_floor_of_the_agent_extra():
     assert re.findall(r"^anthropic==(\S+) ", lock, flags=re.MULTILINE) == [floor]
 
 
+def test_the_mcp_tests_skip_an_sdk_older_than_the_extra():
+    """With an older MCP SDK installed, the MCP tests are skipped: imported, they would stop
+    the collection of the whole suite."""
+    (requirement,) = (Requirement(r) for r in PROJECT["optional-dependencies"]["mcp"])
+    (floor,) = (spec.version for spec in requirement.specifier if spec.operator == ">=")
+    tests = Path(__file__).with_name("test_mcp_server.py").read_text(encoding="utf-8")
+    assert f'MCP_FLOOR = "{floor}"' in tests
+    assert "< Version(MCP_FLOOR):" in tests and "allow_module_level=True" in tests
+
+
 def test_every_data_file_is_packaged():
     """A data file under src/vigie that no package-data glob matches would be missing
     from the wheel, though the tests, which import from src/, would still pass."""

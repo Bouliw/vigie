@@ -1,22 +1,29 @@
 """`vigie mcp` through the official MCP client: in process, in both protocol eras, over stdio."""
 
+import importlib.metadata
 import json
 import shutil
 import sys
 
 import pytest
+from packaging.version import Version
 
 from vigie import schemas
 from vigie.demo import DEMO_ASSESSMENT
 
+MCP_FLOOR = "2.3"  # the mcp extra's (pyproject.toml)
 pytest.importorskip("mcp")
-import anyio
-from jsonschema import Draft202012Validator
-from mcp import Client
-from mcp.client.stdio import StdioServerParameters
-from mcp.shared.exceptions import MCPError
+# With an older SDK the imports below fail, and the collection of the whole suite with them:
+# the file is skipped instead. The SDK has no __version__ for importorskip to compare.
+if Version(importlib.metadata.version("mcp")) < Version(MCP_FLOOR):
+    pytest.skip(f"needs the MCP SDK {MCP_FLOOR} or later", allow_module_level=True)
+import anyio  # noqa: E402
+from jsonschema import Draft202012Validator  # noqa: E402
+from mcp import Client  # noqa: E402
+from mcp.client.stdio import StdioServerParameters  # noqa: E402
+from mcp.shared.exceptions import MCPError  # noqa: E402
 
-from vigie.mcp_server import build_server
+from vigie.mcp_server import build_server  # noqa: E402
 
 CONTROLS = [
     {"id": "MFA", "title": "MFA on remote access", "mitigations": ["M1032"], "maturity": 1},
