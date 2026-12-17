@@ -437,12 +437,6 @@ def write_json(report: Report, out: TextIO) -> None:
         out.write(chunk)
 
 
-def to_dict(report: Report) -> dict[str, Any]:
-    """A plain, JSON-ready view of the report (datetimes as ISO 8601 UTC strings)."""
-    plain = _Plain()
-    return {name: plain.convert(value) for name, value in _json_fields(report)}
-
-
 def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
     for f in dataclasses.fields(report):
         if f.name not in JSON_EXCLUDED:
@@ -451,7 +445,8 @@ def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
 
 
 def _json_chunks(report: Report) -> Iterator[str]:
-    """``json.dumps(to_dict(report), indent=2)``, produced one top-level item at a time.
+    """The report as ``json.dumps(..., indent=2)`` of its plain form (datetimes as ISO 8601
+    UTC strings) would give it, produced one top-level item at a time.
 
     Each piece goes through the fast one-shot encoder, re-indented for its depth: JSON
     text has no raw line break inside a string, so shifting every line is safe.

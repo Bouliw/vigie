@@ -3,16 +3,19 @@
 import dataclasses
 import io
 import json
+from datetime import datetime
 
 import pytest
 
 from vigie.analysis import analyze
+from vigie.models import RuleMeta
 from vigie.report.builder import AlertView, EventView, build_report
 from vigie.report.render import (
+    JSON_EXCLUDED,
     render_html,
     render_json,
     render_markdown,
-    to_dict,
+    rule_path,
     write_html,
     write_json,
     write_markdown,
@@ -45,15 +48,42 @@ def test_writers_match_the_renderers(brute_forces, limit, cards):
     assert 'lang="fr"' in out.getvalue()
 
 
+def plain(value):
+    """A report value made JSON-ready by a generic walk of its dataclasses: the way the
+    JSON report was made before it was written one alert at a time."""
+    if isinstance(value, RuleMeta):
+        return {**fields(value), "path": rule_path(value.path)}
+    if isinstance(value, datetime):
+        return value.isoformat().replace("+00:00", "Z")
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return fields(value)
+    if isinstance(value, dict):
+        return {str(key): plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(item) for item in value]
+    return value
+
+
+def fields(value):
+    return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+
+
 def test_json_text_is_what_json_dumps_gives(analysis_of, atlas_rule):
-    """The JSON is written one alert at a time, with the text of one json.dumps call."""
+    """The JSON is written one alert at a time, with the text of one json.dumps call of
+    the generic walk: the same fields, values and layout."""
     for analysis in (
         analysis_of("authlog/auth.log", "evtx/DE_1102_security_log_cleared.evtx"),
         analyze(FIXTURES / "agentlog", year=2024),
         analyze(FIXTURES / "authlog" / "auth.log", rules=[atlas_rule], year=2024),
     ):
         report = build_report(analysis, generated_at=GENERATED_AT, full_timeline=True)
-        expected = json.dumps(to_dict(report), indent=2, ensure_ascii=False) + "\n"
+        data = {
+            f.name: plain(getattr(report, f.name))
+            for f in dataclasses.fields(report)
+            if f.name not in JSON_EXCLUDED
+        }
+        data["alert_count"] = report.alert_count
+        expected = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         assert render_json(report) == expected
 
 
