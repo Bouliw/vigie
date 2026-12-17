@@ -6,6 +6,7 @@ says where it is. Every log here is SYNTHETIC (tests/flood_logs.py)."""
 import json
 import random
 import re
+import time
 from datetime import timedelta
 
 import pytest
@@ -19,6 +20,7 @@ from vigie.owasp import OwaspMapping
 from vigie.report import builder, render
 from vigie.report.builder import AlertCard, AlertView, EventView, build_report
 from vigie.report.render import (
+    alert_anchors,
     html_view,
     render_html,
     render_json,
@@ -270,3 +272,24 @@ def test_lines_keep_their_ids_when_the_list_shifts(tmp_path):
     second = html_view(report_of(logs(tmp_path, new_users(31), "u31"), cards_per_rule=2))
     (ids,), (more,) = [[c["row_ids"] for c in page["cards"]] for page in (first, second)]
     assert len(ids) == 30 and more[:30] == ids and more[30] not in ids
+
+
+def test_alerts_that_share_an_id_get_unique_ones_in_linear_time():
+    """Whoever writes the logs chooses what an id is made of (an EVTX record number and its
+    time): 10,000 alerts with the same one took 7 s to number, one more each time."""
+    alerts = [view(0, "same")] * 10_000
+    started = time.perf_counter()
+    anchors = alert_anchors(alerts)
+    took = time.perf_counter() - started
+    assert len(set(anchors)) == 10_000
+    first = anchors[0]
+    assert anchors[:3] == [first, f"{first}-2", f"{first}-3"] and anchors[-1] == f"{first}-10000"
+    assert took < 1, f"{took:.2f} s"
+    # Other ids in between keep their own numbering, as before.
+    other = view(1, "other")
+    assert alert_anchors([alerts[0], other, alerts[0], other]) == [
+        first,
+        alert_anchors([other])[0],
+        f"{first}-2",
+        f"{alert_anchors([other])[0]}-2",
+    ]

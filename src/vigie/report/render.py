@@ -400,26 +400,45 @@ def source_row_ids(group: GroupedRule) -> list[str]:
     return ids
 
 
+def _digest(text: str, size: int) -> str:
+    """The first ``size`` hex digits of the SHA-1 of ``text``: an id, no security use."""
+    digest = hashlib.sha1(text.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+    return digest.hexdigest()[:size]
+
+
+def _unique(bases: Iterable[str]) -> list[str]:
+    """``bases`` made unique: the second ``x`` becomes ``x-2``, the third ``x-3``...
+
+    A counter per base keeps it linear, however many alerts share one (whoever writes
+    the logs chooses what an id is made of). A base is a prefix and bare hex digits, so a
+    suffixed id never equals another base."""
+    counts: Counter[str] = Counter()
+    unique = []
+    for base in bases:
+        n = counts[base]
+        counts[base] += 1
+        unique.append(f"{base}-{n + 1}" if n else base)
+    return unique
+
+
 def alert_anchors(alerts: list[AlertView]) -> list[str]:
-    """An id per alert that stays the same when ``vigie watch`` rewrites the page."""
-    anchors, seen = [], set()
-    for alert in alerts:
-        key = "|".join(
-            [
-                alert.rule.id,
-                alert.first_seen.isoformat(),
-                json.dumps(alert.group, sort_keys=True),
-                alert.evidence[0].origin if alert.evidence else "",
-            ]
+    """An id per alert that stays the same when ``vigie watch`` rewrites the page: the
+    anchor of its card."""
+    return _unique(
+        "a-"
+        + _digest(
+            "|".join(
+                [
+                    alert.rule.id,
+                    alert.first_seen.isoformat(),
+                    json.dumps(alert.group, sort_keys=True),
+                    alert.evidence[0].origin if alert.evidence else "",
+                ]
+            ),
+            12,
         )
-        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
-        anchor = "a-" + digest.hexdigest()[:12]
-        unique, n = anchor, 2
-        while unique in seen:
-            unique, n = f"{anchor}-{n}", n + 1
-        seen.add(unique)
-        anchors.append(unique)
-    return anchors
+        for alert in alerts
+    )
 
 
 def agent_facts(report: Report) -> dict[str, dict[str, Any]]:
