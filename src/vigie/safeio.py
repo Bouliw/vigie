@@ -134,21 +134,25 @@ _CONTROLS = "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
 # selectors and vowel separator, zero-width characters and the left-to-right and
 # right-to-left marks, the line and paragraph separators, the bidirectional embeddings,
 # overrides and isolates, word joiners and invisible operators, deprecated format
-# characters, variation selectors, the byte order mark, interlinear annotations, musical
-# formatting characters, Unicode tags ("ASCII smuggling") and the variation selectors of
-# ideographs. atlas/agent.py marks the same ones in what a model reads.
+# characters, variation selectors, the byte order mark, interlinear annotations, the
+# shorthand format controls, musical formatting characters, and the whole plane-14 block
+# of Unicode tags ("ASCII smuggling"), variation selectors of ideographs and the code
+# points reserved around them, which no font draws. atlas/agent.py marks the same ones in
+# what a model reads.
 HIDDEN = (
     "\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e"
-    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001d173-\U0001d17a"
-    "\U000e0000-\U000e007f\U000e0100-\U000e01ef"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
 )
 _NOT_SHOWN = re.compile(f"[{_CONTROLS}{HIDDEN}]")
 _NOT_SHOWN_ON_ONE_LINE = re.compile(f"[\n\r{_CONTROLS}{HIDDEN}]")
 # A variation selector picks how the character before it is drawn: U+FE0F after an emoji
-# shows it in color. One such selector on a character is shown as it is; a run of them,
-# one with no character to draw, and the selectors of ideographs (U+E0100 on), which can
-# carry a byte each, are marked.
+# shows it in color, U+FE0E as text. One of these two on a character is shown as it is,
+# which leaves a hidden channel of one bit per character at most. A run of selectors, one
+# with no character to draw, and every other selector (U+FE00 to U+FE0D, and those of
+# ideographs from U+E0100, which can carry half a byte or a byte each) are marked.
 _SELECTORS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+_KEPT_SELECTORS = "\ufe0e\ufe0f"
 
 
 def visible(value: object, *, one_line: bool = False) -> str:
@@ -157,8 +161,8 @@ def visible(value: object, *, one_line: bool = False) -> str:
     A control character becomes ``\\x1b``, an invisible or reordering one ``<U+202E>``:
     the reader sees that something was there, and what, rather than a terminal running
     it or a page reversing the text around it. With ``one_line``, line feeds and carriage
-    returns are shown too, so the text cannot pass for a line of its own. One variation
-    selector on a character, which picks how it is drawn (an emoji in color), is kept.
+    returns are shown too, so the text cannot pass for a line of its own. One U+FE0F or
+    U+FE0E on a character, which draws it as an emoji or as text, is kept.
     """
     pattern = _NOT_SHOWN_ON_ONE_LINE if one_line else _NOT_SHOWN
     return pattern.sub(lambda match: _mark(match, pattern), str(value))
@@ -166,10 +170,10 @@ def visible(value: object, *, one_line: bool = False) -> str:
 
 def _mark(match: re.Match[str], pattern: re.Pattern[str]) -> str:
     char, text, start = match.group(0), match.string, match.start()
-    if "\ufe00" <= char <= "\ufe0f" and start and not _SELECTORS.match(text, start + 1):
+    if char in _KEPT_SELECTORS and start and not _SELECTORS.match(text, start + 1):
         before = text[start - 1]
         if not before.isspace() and not pattern.match(before):
-            return char  # one selector on a character: how it is drawn (an emoji in color)
+            return char  # one selector on a character: an emoji in color, or as text
     code = ord(char)
     return f"\\x{code:02x}" if code < 0xA0 else f"<U+{code:04X}>"  # controls end at U+009F
 

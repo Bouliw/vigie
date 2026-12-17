@@ -148,9 +148,15 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   invisible or reordering character as `<U+202E>`, in plain ASCII: the set of
   `safeio.py:HIDDEN`, which `atlas/agent.py:neutralize` marks for a model too
   (zero-width and bidi characters, the soft hyphen, fillers, line and paragraph
-  separators, interlinear annotations, variation selectors, Unicode tags). One
-  variation selector on a character, which picks how it is drawn (an emoji in
-  color), is kept; a run of them, which can carry a byte each, is marked.
+  separators, interlinear annotations, shorthand format controls, variation
+  selectors, and the whole block of Unicode tags, U+E0000 to U+E0FFF, reserved
+  code points included). One U+FE0F or U+FE0E on a character, which draws it
+  as an emoji in color or as text, is kept: a hidden channel of one bit per
+  character at most. Every other selector is marked, even alone (U+FE00 to
+  U+FE0D give half a byte per character, those of ideographs a byte), and so
+  is a run of them. So emoji joined into one (a family, a woman with a laptop)
+  show `<U+200D>` between their parts, and a variant of an ideograph its
+  selector (`<U+FE00>`, `<U+E0100>`): what they say stays readable.
 - `term.py:printable` is the one way such text reaches the terminal, on one
   line: the alerts and notifications of `vigie watch` (`watch.py:describe`,
   `format_alert`), the progress line (file names), the summary box and toasts
@@ -174,7 +180,7 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 - Tests: `test_untrusted_text.py` (an OSC 52 clipboard write, line erasing,
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
   `assess`, error messages, and the HTML, Markdown and JSON reports; each kind
-  of hidden character, and runs of variation selectors),
+  of hidden character, selectors alone and in runs, joined emoji),
   `test_ui.py:test_file_names_reach_the_page_with_every_character_visible`.
 
 ### 6. The local app: its session, CSRF and DNS rebinding

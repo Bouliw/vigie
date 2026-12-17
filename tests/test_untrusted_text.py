@@ -103,10 +103,18 @@ def test_visible_keeps_line_breaks_unless_asked_for_one_line():
         "\ufff9",  # interlinear annotations
         "\ufffa",
         "\ufffb",
+        "\U0001bca0",  # shorthand format controls
+        "\U0001bca3",
         "\U0001d173",  # musical formatting characters
         "\U0001d17a",
+        "\U000e0001",  # Unicode tags
+        "\U000e007f",
+        "\U000e0080",  # reserved, as hidden as the tags around them
+        "\U000e00ff",
         "\U000e0100",  # variation selectors of ideographs, a byte each
         "\U000e01ef",
+        "\U000e01f0",  # reserved to the end of the block
+        "\U000e0fff",
     ],
 )
 def test_every_kind_of_hidden_character_is_marked(hidden):
@@ -116,12 +124,21 @@ def test_every_kind_of_hidden_character_is_marked(hidden):
 
 
 def test_one_variation_selector_on_a_character_shows_runs_of_them_are_marked():
-    # Emoji in color, a keycap, text presentation, an ideograph variant: drawn as they are.
-    for text in ("\u2764\ufe0f ok", "1\ufe0f\u20e3", "\u21a9\ufe0e", "\u8fbb\ufe00"):
+    # An emoji in color, a keycap, text presentation: drawn as they are.
+    for text in ("\u2764\ufe0f ok", "1\ufe0f\u20e3", "\u21a9\ufe0e", "\U0001f600\ufe0f"):
         assert visible(text) == text
+    # The other selectors are marked even alone: with sixteen of them, one after each
+    # letter, a word carries half a byte per letter and still reads as the word.
+    hidden = "".join(char + chr(0xFE00 + n) for n, char in enumerate("hello"))
+    assert visible(hidden) == "h<U+FE00>e<U+FE01>l<U+FE02>l<U+FE03>o<U+FE04>"
+    assert visible("\u8fbb\ufe00") == "\u8fbb<U+FE00>"  # a variant of an ideograph, marked
+    assert visible("ok\ufe0d") == "ok<U+FE0D>"
+    # Emoji joined into one (a woman and a laptop) show the joiner between them.
+    assert visible("\U0001f469\u200d\U0001f4bb") == "\U0001f469<U+200D>\U0001f4bb"
     # A run of selectors (data hidden after a character, a byte or half a byte each), one
     # with nothing to draw, or one after a mark: every selector is marked.
     assert visible("ok\ufe00\ufe01\ufe0f") == "ok<U+FE00><U+FE01><U+FE0F>"
+    assert visible("ok\ufe0e\ufe0f") == "ok<U+FE0E><U+FE0F>"
     assert visible("ok\ufe0f\U000e0100") == "ok<U+FE0F><U+E0100>"
     assert visible("\u845b\U000e0100") == "\u845b<U+E0100>"
     assert visible("\ufe0fok") == "<U+FE0F>ok"
