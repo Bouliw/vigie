@@ -182,21 +182,49 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 `ui/server.py:Handler` takes the following counter-measures:
 
 - It listens on 127.0.0.1 only, where every user of the machine can connect.
-- On Linux, it answers only the programs of the user it runs as. At the first
-  request of each connection, before any routing and whatever the method
-  (`Handler.parse_request`, `_peer_refusal`), it finds the client's end of the
-  connection, the socket bound to the client's address and connected to the
-  app's, in `/proc/self/net/tcp`, or in `/proc/self/net/tcp6` for an IPv6
-  socket that reaches it over IPv4 (`socket_owner`, `owner_in`,
-  `proc_address`), and reads its owner: the table of the app's network
-  namespace, which a `/proc` mounted with `subset=pid` shows, where it hides
-  `/proc/net`. A socket of another user gets a 403, and the connection is closed.
-  So does a connection whose owner cannot be checked: the file cannot be read,
-  or does not list the socket (a client that already closed it). Each kind of
-  refusal is printed once, where Vigie prints (the terminal, `app.log`,
-  `install.log`), so a program that keeps connecting cannot fill the log. A
-  browser that reaches the app through a program of another user, such as a
-  relay run by root, is refused too. macOS and Windows run no such check.
+- On Linux, it answers only the programs of the user it runs as. As soon as a
+  connection is accepted, before a byte of it is read (`Handler.setup`,
+  `_peer_refusal`), it finds the client's end of the connection, the socket
+  bound to the client's address and connected to the app's, in
+  `/proc/self/net/tcp`, or in `/proc/self/net/tcp6` for an IPv6 socket that
+  reaches it over IPv4 (`socket_owner`, `owner_in`, `proc_address`), and reads
+  its owner. `/proc/self/net` is the table of the app's network namespace;
+  `/proc/net`, a link to it, is hidden where `/proc` is mounted with
+  `subset=pid`. A socket of another user is refused, and so is a connection
+  whose owner cannot be checked: the file cannot be read, or does not list the
+  socket (a client that already closed it). A refused program is not served:
+  the app reads at most the head of one request, 8 KiB within 5 seconds in all,
+  by itself rather than through the HTTP parser, and looks at two of its
+  headers only (`Handler._refuse`, `_read_head`): one that asks for a page
+  (`Accept: text/html`) gets a static page in the language of its
+  `Accept-Language`, without a script, a link or anything to fetch, with the
+  app's security headers and a CSP of its own, that says why and what to do
+  (`refused_page`, `REFUSED_PAGE`); anything else gets the same error as JSON.
+  Its path, code, cookie and token are never looked at, and the connection is
+  closed. Closing at once without a word would be smaller still, but would
+  leave a user behind a relay on an empty page with no way to learn why. Each
+  kind of refusal is printed once, where Vigie prints (the terminal,
+  `app.log`, `install.log`), so a program that keeps connecting cannot fill the
+  log. A browser that reaches the app through a program of another user, such
+  as `sudo`, a container run as root or a proxy, is refused too; the page tells
+  its user to start Vigie as themselves, or to set `VIGIE_UI_ANY_LOCAL_USER=1`
+  on a computer no one else uses. Every connection, accepted or not, waits at
+  most 60 seconds on a read or a write (`Handler.timeout`, `REQUEST_TIMEOUT`;
+  event streams write every 15 seconds, `STREAM_PING`), so a program that
+  opens connections and sends nothing holds a thread for a minute at most, 5
+  seconds when it is refused.
+- The check is off, with a line printed when the app starts
+  (`ANY_LOCAL_USER_WARNINGS`), where it cannot tell users apart
+  (`any_local_user`): under WSL (`/proc/sys/fs/binfmt_misc/WSLInterop`, or
+  `microsoft` in the kernel's release), where a browser of Windows reaches the
+  app through the relay of WSL, a program of root, or from outside the Linux
+  with no socket in its tables; in the Linux of a Chromebook
+  (`/opt/google/cros-containers`), whose browser comes through the port
+  forwarder of the container; and when `VIGIE_UI_ANY_LOCAL_USER=1` is set.
+  There, as on macOS and Windows, the code, the cookie and the token are what
+  keeps others out, but the browser is still opened on the address with its
+  code: a browser of Windows or ChromeOS could not read a page of the Linux's
+  folders. macOS and Windows run no such check.
 - The `Host` header must name 127.0.0.1 or localhost with the app's port
   (`_check_host`), which defeats DNS rebinding.
 - The app's address carries a bootstrap code, never the token: random, good
@@ -256,10 +284,14 @@ watch. The standalone `report.html` carries a CSP of its own, as
 Tests: `test_ui.py` (section "Who may talk to it": the token, the cookie and
 a cookie of the same name from another server, the code and the page the
 browser is opened on, or the address itself on Linux, a program of another
-user refused with the code still good, a connection whose owner cannot be
-checked refused, one lookup per connection with the client's address, the
-owner of a real connection and of a closed one, `/proc/self/net/tcp` and `tcp6`
-tables as the kernel writes them, DNS rebinding `Host` values, no CORS header,
+user refused with the code still good, and one of a real second user when the
+tests run as root, a connection whose owner cannot be checked refused, one
+lookup per connection with the client's address, made before anything is
+read, the page a refused browser gets in its language and the JSON others
+get, a silent connection closed while event streams go on, the check off
+under WSL, on a Chromebook or when asked, and said so, the owner of a real
+connection and of a closed one, `/proc/self/net/tcp` and `tcp6` tables as the
+kernel writes them, DNS rebinding `Host` values, no CORS header,
 changes that need the header, the pages' frame and cache rules;
 `test_pages_showing_log_content_are_sandboxed`,
 `test_the_report_asks_the_app_and_never_reads_its_page`,
@@ -395,7 +427,15 @@ would run with the user's rights.
   127.0.0.1 (an SSH tunnel or a local proxy that others can reach) is let in as
   the user. On macOS and Windows, no such check runs: other users can connect,
   but they need the code, which no command line shows there, the cookie or the
-  token.
+  token. Under WSL, in the Linux of a Chromebook and with
+  `VIGIE_UI_ANY_LOCAL_USER=1`, the check is off and the code is in the command
+  line of the browser: another user of that Linux who reads it before the user
+  opens the address gets the app. Such a Linux usually has a single user.
+- **The table of sockets is read for each connection.** `socket_owner` reads
+  `/proc/self/net/tcp` (and `tcp6`) up to the client's socket, once per
+  connection: about a millisecond with a few hundred sockets on the machine,
+  about ten with ten thousand. On a desktop, where the app runs, that is
+  accepted; it is not meant to serve many clients.
 - **The assessment page does not mark hidden characters yet.** Questionnaire,
   links and convictions text shows in `assessment.html`, on its own or in the
   app, and in the Markdown the page exports, as the third party wrote it: a

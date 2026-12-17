@@ -10,8 +10,9 @@ reads logs, it is strict about who talks to it:
   The address, printed in the terminal or the log and kept in the history, is
   useless once opened. On Linux, where every user can read the arguments of
   every process, the server answers only the programs of the user who started
-  it (the owner of the client's socket, in ``/proc/self/net/tcp``), so the code in
-  the arguments of the browser is no use to anyone else; on macOS and Windows
+  it (the owner of the client's socket, in ``/proc/self/net/tcp``), so the code
+  in the arguments of the browser is no use to anyone else, but under WSL, on a
+  Chromebook and when asked (:func:`any_local_user`); on macOS and Windows
   the browser is opened on a page of Vigie's private data folder that sends it
   on to that address, so the code never shows in the arguments of a process.
   The API needs the token, in an ``X-Vigie-Token`` header
@@ -41,6 +42,7 @@ import hmac
 import ipaddress
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -73,7 +75,7 @@ from vigie.atlas.context import technique_context
 from vigie.attack import default_attack_data
 from vigie.collect import detect_format
 from vigie.demo import DEMOS, demo_for
-from vigie.i18n import LANGS, Texts, normalize_lang
+from vigie.i18n import LANGS, Texts, normalize_lang, text
 from vigie.icons import ICONS_DIR
 from vigie.models import LEVELS
 from vigie.packs import Pack, template_values
@@ -95,12 +97,33 @@ MAX_DRAIN = 16 * 1024 * 1024  # a refused body up to this size is read away so t
 IDLE_TIMEOUT = 300.0  # seconds without any request before the server stops
 RECENT_LIMIT = 20
 CODE_LIFETIME = 120.0  # seconds a bootstrap code can wait to be opened
+# Seconds a connection may wait on the other end, reading or writing: an event stream
+# writes at least every STREAM_PING seconds, well within it.
+REQUEST_TIMEOUT = 60.0
+STREAM_PING = 15.0
+# What a refused program may send before its answer (Handler._refuse): the head of one
+# request, read for the two headers that choose the answer, and no more.
+REFUSED_HEAD = 8 * 1024
+REFUSED_TIMEOUT = 5.0
+# Set to 1, the app answers every program of this computer on Linux, as it does on macOS
+# and Windows (any_local_user): for a browser that reaches it through a program of another
+# user, on a computer no one else uses.
+ANY_LOCAL_USER = "VIGIE_UI_ANY_LOCAL_USER"
 # The page the browser is opened on, on macOS and Windows (App.launch_page): it sends the
 # browser on to the app's address, with its code, and needs neither the network nor a script.
 LAUNCH_PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta http-equiv="refresh" content="0;url={url}"><title>Vigie</title></head>
 <body><p><a href="{url}">{address}</a></p></body></html>
+"""
+# What a program the app refuses gets when it asks for a page (Handler._refuse): why, and
+# what to do, without a script, a link or anything to fetch.
+REFUSED_PAGE = """<!DOCTYPE html>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Vigie</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1rem}}
+code{{font-size:.95em;overflow-wrap:anywhere}}</style></head>
+<body><h1>{title}</h1><p>{reason}</p><p>{help}</p></body></html>
 """
 # What the pages showing log content may do, as an iframe of the app and on their own: run
 # their script, open links in new tabs (outside the sandbox), download exports and print.
@@ -643,6 +666,9 @@ class App:
         self.say = say or _say  # the terminal, or app.log for the programs without one
         self._warned: set[str] = set()
         self._warned_lock = threading.Lock()
+        # On Linux, why the app answers every program of the machine (any_local_user), or
+        # None: it answers only those of its user (Handler._peer_refusal).
+        self.any_local_user = any_local_user()
         self.port = 0
         self._ruleset: RuleSet | None = None
         self._lock = threading.Lock()
@@ -864,6 +890,47 @@ def followable(path: Path) -> list[Path]:
 # The sockets of the app's network namespace. /proc/net is a link to it that a /proc
 # mounted with subset=pid (as some sandboxes and containers mount it) does not show.
 PROC_NET = Path("/proc/self/net")
+# Where the user's browser runs outside this Linux, and reaches the app through a relay of
+# the system, which belongs to root or is not in this Linux at all.
+WSL_MARKERS = ("/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late")
+CROSTINI_MARKERS = ("/opt/google/cros-containers", "/dev/.cros_milestone")
+# Printed when the app starts and answers every program of the machine.
+ANY_LOCAL_USER_WARNINGS = {
+    "asked": f"{ANY_LOCAL_USER}=1 is set: the app answers every program of this computer, "
+    "whatever user runs it, that has its address, its cookie or its token. Leave it unset on "
+    "a computer that other people use.",
+    "wsl": "Vigie runs under WSL, where a browser of Windows reaches the app through a relay "
+    "of the system: it cannot tell the users of this Linux apart, and answers every program "
+    "that has its address, its cookie or its token.",
+    "crostini": "Vigie runs in the Linux of a Chromebook, where the browser of ChromeOS "
+    "reaches the app through a relay of the system: it cannot tell the users of this Linux "
+    "apart, and answers every program that has its address, its cookie or its token.",
+}
+
+
+def any_local_user(
+    environ: dict[str, str] | None = None,
+    *,
+    exists: Callable[[str], bool] = os.path.exists,
+    release: str | None = None,
+) -> str | None:
+    """Why the app answers every program of the machine on Linux, or None when it answers
+    only those of its user (:meth:`Handler._peer_refusal`).
+
+    ``"asked"`` when ``VIGIE_UI_ANY_LOCAL_USER`` is 1. ``"wsl"`` under WSL: a browser of
+    Windows reaches the app through the relay of WSL, a program of root, or from outside
+    the Linux altogether, where its socket is in no table. ``"crostini"`` in the Linux of a
+    Chromebook, whose browser comes through the port forwarder of the container.
+    """
+    env = os.environ if environ is None else environ
+    if env.get(ANY_LOCAL_USER, "").strip() == "1":
+        return "asked"
+    release = platform.uname().release if release is None else release
+    if "microsoft" in release.lower() or any(exists(path) for path in WSL_MARKERS):
+        return "wsl"
+    if any(exists(path) for path in CROSTINI_MARKERS):
+        return "crostini"
+    return None
 
 
 def proc_address(host: str, port: int, *, six: bool = False, byteorder: str = sys.byteorder) -> str:
@@ -930,11 +997,23 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "Vigie"
     sys_version = ""
     app: App  # set on the subclass made by make_server
+    # On every read and write of the socket (StreamRequestHandler.setup): a program that
+    # stops sending or reading holds a thread for a minute at most.
+    timeout = REQUEST_TIMEOUT
     # Whether the program at the other end may talk to the app (None) or not (the answer it
-    # gets): looked up at the first request of the connection, as one handler serves one
-    # connection, which keeps its owner.
-    peer_checked = False
+    # gets): looked up once the connection is accepted, before any of it is read, as one
+    # handler serves one connection, which keeps its owner.
     peer_refusal: HTTPError | None = None
+
+    def setup(self) -> None:
+        super().setup()
+        self.peer_refusal = self._peer_refusal()
+
+    def handle(self) -> None:
+        if self.peer_refusal is None:
+            super().handle()
+        else:
+            self._refuse(self.peer_refusal)
 
     # Routing ------------------------------------------------------------------------
 
@@ -1064,20 +1143,57 @@ class Handler(BaseHTTPRequestHandler):
 
     # Security -------------------------------------------------------------------------
 
-    def parse_request(self) -> bool:
-        """Read a request, then refuse it, before any routing and whatever its method, when
-        the program that opened the connection is not the user's (:meth:`_peer_refusal`)."""
-        if not super().parse_request():
-            return False
-        if not self.peer_checked:
-            self.peer_refusal = self._peer_refusal()
-            self.peer_checked = True
-        if self.peer_refusal is None:
-            return True
+    def _refuse(self, refusal: HTTPError) -> None:
+        """Answer a program the app refuses, then close the connection.
+
+        Closing without a word would leave a browser behind a relay (sudo, a container run
+        as root) on an empty page, with no way to learn why. So the head of the request is
+        read, but only that: at most REFUSED_HEAD bytes within REFUSED_TIMEOUT seconds in
+        all, by the app itself rather than the HTTP parser, and only two headers of it are
+        looked at, to choose the answer (Accept: a page or JSON; Accept-Language). Its path,
+        code, cookie and token are never looked at, and the answer is the same for all.
+        """
         self.close_connection = True
+        head = self._read_head()
+        lines = head.decode("latin-1").split("\n")[1:]
+        fields = {}
+        for line in lines:
+            name, colon, value = line.partition(":")
+            if colon:
+                fields.setdefault(name.strip().lower(), value.strip())
+        # What _send needs to answer: the request line is not taken from the program.
+        self.request_version, self.requestline, self.command = "HTTP/1.0", "", ""
         with contextlib.suppress(OSError):
-            self._send_json(self.peer_refusal.payload(), self.peer_refusal.status)
-        return False
+            self.connection.settimeout(REFUSED_TIMEOUT)
+            if "text/html" in fields.get("accept", ""):
+                lang = normalize_lang(fields.get("accept-language", "").split(",")[0].split(";")[0])
+                page = refused_page(refusal, lang or "en")
+                self._send(
+                    page.encode(), "text/html; charset=utf-8", status=refusal.status, refused=True
+                )
+            else:
+                self._send_json(refusal.payload(), refusal.status)
+
+    def _read_head(self) -> bytes:
+        """The head of the request of a refused program, as much of it as came in time."""
+        deadline = time.monotonic() + REFUSED_TIMEOUT
+        head = b""
+        while b"\r\n\r\n" not in head and b"\n\n" not in head and len(head) < REFUSED_HEAD:
+            first, newline, _ = head.partition(b"\n")
+            if newline and not first.split(b" ")[-1].startswith(b"HTTP/"):
+                break  # a request of HTTP/0.9, a line without headers
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                self.connection.settimeout(left)
+                chunk = self.connection.recv(REFUSED_HEAD - len(head))
+            except OSError:
+                break
+            if not chunk:
+                break
+            head += chunk
+        return head
 
     def _peer_refusal(self) -> HTTPError | None:
         """On Linux, the answer for a program at the other end that does not run as the
@@ -1089,9 +1205,10 @@ class Handler(BaseHTTPRequestHandler):
         ``/proc/self/net/tcp``, must be the user the app runs as: the code, the cookie and the
         token are then no use to another user. When that cannot be checked, the connection
         is refused. Elsewhere, None: the browser is opened on a private page instead
-        (:meth:`App.launch_page`).
+        (:meth:`App.launch_page`). None too when the app answers every local program
+        (:func:`any_local_user`: under WSL, on a Chromebook, or when asked).
         """
-        if sys.platform != "linux":
+        if sys.platform != "linux" or self.app.any_local_user:
             return None
         unknown = HTTPError(
             HTTPStatus.FORBIDDEN,
@@ -1491,7 +1608,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         seq = 0
         while True:
-            events, finished = channel.since(seq, timeout=15)
+            events, finished = channel.since(seq, timeout=STREAM_PING)
             for number, kind, data in events:
                 payload = json.dumps(data, ensure_ascii=False)
                 self.wfile.write(f"id: {number}\nevent: {kind}\ndata: {payload}\n\n".encode())
@@ -1523,6 +1640,7 @@ class Handler(BaseHTTPRequestHandler):
         page: bool = False,
         report: bool = False,
         cookie: str | None = None,
+        refused: bool = False,
     ) -> None:
         if report:
             body = self._framed(body)
@@ -1551,6 +1669,14 @@ class Handler(BaseHTTPRequestHandler):
                 "base-uri 'none'; form-action 'none'",
             )
             self.send_header("X-Frame-Options", "SAMEORIGIN")
+        elif refused:
+            # The page a refused program gets: text and its style, nothing else.
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+                "base-uri 'none'; form-action 'none'",
+            )
+            self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1561,6 +1687,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         pass  # requests are not logged: their paths can name the files being analyzed
+
+
+def refused_page(refusal: HTTPError, lang: str) -> str:
+    """The page of a refused program (:data:`REFUSED_PAGE`): why, and how to get in."""
+    reason = text(refusal.code or "app.err.unknown_user", lang)
+    return REFUSED_PAGE.format(
+        lang=lang,
+        title=escape(text("app.refused.title", lang)),
+        reason=escape(reason),
+        help=text("app.refused.help_html", lang, variable=ANY_LOCAL_USER),
+    )
 
 
 class Server(ThreadingHTTPServer):
@@ -1628,12 +1765,16 @@ def serve(
     threading.Thread(target=watchdog, daemon=True).start()
     say(f"Vigie is running at {url}")
     say("Keep this window open while you use it; stop it with Ctrl-C.")
+    if sys.platform == "linux" and app.any_local_user:
+        say(ANY_LOCAL_USER_WARNINGS[app.any_local_user])
     if open_browser:
         address: str | None = url
         if sys.platform != "linux":
             # On a page that sends the browser on to the address: never the code itself in
             # the arguments of the browser (App.launch_page). On Linux, the code there is
-            # no use to another user: the app answers only the user's programs.
+            # no use to another user: the app answers only the user's programs. Under WSL
+            # and on a Chromebook, where it answers them all, the browser runs outside this
+            # Linux and could not read a page of its folders: it gets the address too.
             try:
                 # Its real path: Python installed as a Store app writes AppData files elsewhere.
                 address = app.launch_page(url).resolve().as_uri()

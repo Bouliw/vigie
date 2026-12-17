@@ -594,8 +594,14 @@ closed. The address it prints works once, within two minutes: with
 `--no-open`, open it soon, or run `vigie ui` again for a new one. On Linux,
 where other users can read the command line of the browser, the app answers
 only the programs of the user who started it, so that address is no use to
-them; a browser that reaches the app through a program of another user (root's,
-for example) is refused too. On macOS and Windows, it opens the browser on a page
+them; a browser that reaches the app through a program of another user (`sudo`,
+a container run as root, a proxy) is refused too, with a page that says why.
+Start Vigie as yourself, without `sudo`; on a computer no one else uses, you
+can also set `VIGIE_UI_ANY_LOCAL_USER=1` (`VIGIE_UI_ANY_LOCAL_USER=1 vigie
+ui`), and the app then answers every program of the computer that has its
+address, as it says when it starts. It does so by itself under WSL, where the
+browser of Windows comes through a relay of the system, and in the Linux of a
+Chromebook. On macOS and Windows, it opens the browser on a page
 of its data folder, readable by you only, that sends the browser on to that
 address, so the address is never in the command line of a program. `vigie shortcut` adds the app's icon (`--remove` to take it away,
 `--applications` for `~/Applications` on macOS). `vigie rules` lists the

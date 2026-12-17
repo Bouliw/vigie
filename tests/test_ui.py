@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -36,6 +37,7 @@ def app(tmp_path):
         reveal=revealed.append,
     )
     app.opened, app.revealed = opened, revealed
+    app.any_local_user = None  # the check of Linux runs, whatever machine runs the tests
     server = make_server(app, 0)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
     thread.start()
@@ -565,6 +567,185 @@ def test_socket_owner_reads_tcp_then_tcp6(monkeypatch, tmp_path):
 def test_the_tables_are_those_of_the_apps_own_namespace():
     # /proc/net is a link to /proc/self/net, which a /proc mounted with subset=pid hides.
     assert ui.PROC_NET.as_posix() == "/proc/self/net"
+
+
+def raw(app, data, *, wait=10.0):
+    """What the app answers to ``data`` sent as it is on a connection of its own."""
+    with socket.create_connection(("127.0.0.1", app.port), timeout=wait) as connection:
+        if data:
+            connection.sendall(data)
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    return answer
+
+
+def head_and_body(answer):
+    head, _, body = answer.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = {k.lower(): v.strip() for k, _, v in (line.partition(":") for line in lines[1:])}
+    return lines[0], headers, body
+
+
+@needs_uids
+@pytest.mark.parametrize(
+    ("owner", "code"),
+    [(1, "app.err.other_user"), (None, "app.err.unknown_user")],
+)
+def test_a_refused_browser_gets_a_page_that_says_why_and_what_to_do(app, monkeypatch, owner, code):
+    """A browser behind a relay of another user (sudo, a container run as root) learns why it
+    gets nothing, and how to get in, in its language: a static page, without a script."""
+    other_user(monkeypatch, None if owner is None else os.geteuid() + owner)
+    for lang, words in (("fr-FR,fr;q=0.9,en;q=0.8", "Vigie a refusé"), ("de, en", "Vigie refused")):
+        request_ = (
+            f"GET /?code={app.new_code()} HTTP/1.1\r\nHost: 127.0.0.1:{app.port}\r\n"
+            f"Accept: text/html,application/xhtml+xml\r\nAccept-Language: {lang}\r\n"
+            f"Cookie: {app.cookie}={SESSION}\r\n\r\n"
+        )
+        status, headers, body = head_and_body(raw(app, request_.encode()))
+        page = body.decode("utf-8")
+        assert status.split()[1] == "403" and words in page
+        assert headers["content-type"] == "text/html; charset=utf-8"
+        assert headers["content-security-policy"].startswith("default-src 'none'; style-src")
+        assert headers["x-frame-options"] == "DENY" and headers["cache-control"] == "no-store"
+        assert headers["x-content-type-options"] == "nosniff" and "set-cookie" not in headers
+        assert "<script" not in page and "href" not in page and "src=" not in page
+        reason = ui.text(code, lang[:2] if lang.startswith("fr") else "en")
+        assert ui.escape(reason) in page
+        assert "<code>VIGIE_UI_ANY_LOCAL_USER=1 vigie ui</code>" in page
+        assert TOKEN not in page and SESSION not in page
+    # A program that does not ask for a page gets the error as JSON, as before.
+    status, headers, body = head_and_body(raw(app, b"GET /api/state HTTP/1.0\r\n\r\n"))
+    assert status.split()[1] == "403" and json.loads(body)["code"] == code
+
+
+@needs_uids
+def test_the_user_is_looked_up_before_anything_is_read(app, monkeypatch):
+    """At once, from the connection: a refused program is answered after a few seconds at
+    most, even if it sends nothing, and only the head of its request is ever read."""
+    looked_up = other_user(monkeypatch, os.geteuid() + 1)
+    monkeypatch.setattr(ui, "REFUSED_TIMEOUT", 0.3)
+    with socket.create_connection(("127.0.0.1", app.port), timeout=10) as connection:
+        deadline = time.monotonic() + 5
+        while not looked_up and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert looked_up  # nothing sent yet
+        started = time.monotonic()
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    assert time.monotonic() - started < 5
+    assert json.loads(head_and_body(answer)[2])["code"] == "app.err.other_user"
+    # A request line of any length is not parsed: the answer is the same.
+    status, _, body = head_and_body(raw(app, b"X" * 4000 + b"\r\n\r\n"))
+    assert status.split()[1] == "403" and json.loads(body)["code"] == "app.err.other_user"
+
+
+def test_a_silent_connection_is_closed_and_event_streams_go_on(app, monkeypatch):
+    monkeypatch.setattr(ui.Handler, "timeout", 0.5)
+    monkeypatch.setattr(ui, "STREAM_PING", 0.1)
+    started = time.monotonic()
+    with socket.create_connection(("127.0.0.1", app.port), timeout=10) as connection:
+        assert connection.recv(1) == b""  # closed by the app, which got no request
+    assert time.monotonic() - started < 5
+    # A stream outlives the timeout: it writes more often than that.
+    analysis = ui.Analysis(app, {"kind": "sample", "path": Path("."), "label": "x"})
+    app.analyses[analysis.id] = analysis
+    stream = EventStream(app, f"/api/analyses/{analysis.id}/events", timeout=10)
+    try:
+        pings = 0
+        while pings < 15:  # 1.5 s of pings, three times the timeout
+            assert stream.response.readline() != b""
+            pings += 1
+        analysis.channel.emit("done", {"id": analysis.id}, final=True)
+        assert stream.until({"done"}) == [("done", {"id": analysis.id})]
+    finally:
+        stream.close()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not hasattr(os, "geteuid") or os.geteuid() != 0,
+    reason="plays another user with os.setuid: Linux, as root",
+)
+def test_a_program_of_another_real_user_is_refused(app):
+    """The check itself, with no stand-in: a program of uid 12345 connects to the app."""
+    code = app.new_code()
+    program = f"""
+import json, socket
+answers = []
+for accept in ("application/json", "text/html"):
+    with socket.create_connection(("127.0.0.1", {app.port}), timeout=10) as connection:
+        connection.sendall(
+            b"GET /?code={code} HTTP/1.1\\r\\nHost: 127.0.0.1:{app.port}\\r\\n"
+            + b"Accept: " + accept.encode() + b"\\r\\n\\r\\n"
+        )
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    answers.append(answer.decode("utf-8", "replace"))
+print(json.dumps(answers))
+"""
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", program],
+        user=12345,
+        group=12345,
+        cwd="/",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    as_json, as_page = json.loads(done.stdout)
+    assert as_json.startswith("HTTP/1.0 403") and '"code": "app.err.other_user"' in as_json
+    assert as_page.startswith("HTTP/1.0 403") and "Vigie refused this connection" in as_page
+    assert TOKEN not in as_json + as_page
+    # The code is still good for the user.
+    response, page = request(app, "GET", f"/?code={code}", token=None)
+    assert response.status == 200 and TOKEN.encode() in page
+
+
+def test_the_app_answers_every_local_program_under_wsl_on_a_chromebook_or_when_asked():
+    nothing = {"exists": lambda path: False, "release": "6.8.0-generic"}
+    assert ui.any_local_user({}, **nothing) is None
+    assert ui.any_local_user({"VIGIE_UI_ANY_LOCAL_USER": "1"}, **nothing) == "asked"
+    assert ui.any_local_user({"VIGIE_UI_ANY_LOCAL_USER": "0"}, **nothing) is None
+    wsl2 = "5.15.167.4-microsoft-standard-WSL2"
+    assert ui.any_local_user({}, exists=lambda path: False, release=wsl2) == "wsl"
+    for marker, reason in (
+        ("/proc/sys/fs/binfmt_misc/WSLInterop", "wsl"),
+        ("/proc/sys/fs/binfmt_misc/WSLInterop-late", "wsl"),
+        ("/opt/google/cros-containers", "crostini"),
+    ):
+        found = ui.any_local_user({}, exists=lambda path, m=marker: path == m, release="6.6")
+        assert found == reason, marker
+
+
+@needs_uids
+def test_where_every_local_program_is_answered_none_is_refused(app, monkeypatch):
+    looked_up = other_user(monkeypatch, os.geteuid() + 1)
+    app.any_local_user = "wsl"
+    assert request(app, "GET", "/api/state")[0].status == 200
+    assert looked_up == []
+
+
+@pytest.mark.parametrize("reason", ["asked", "wsl", "crostini"])
+def test_serve_says_when_it_answers_every_local_program(monkeypatch, tmp_path, reason):
+    """It says so when it starts; the browser gets the address, which a browser outside this
+    Linux (Windows, ChromeOS) can open, where it could not read a page of its folders."""
+    monkeypatch.setattr(ui.sys, "platform", "linux")
+    monkeypatch.setattr(ui, "any_local_user", lambda: reason)
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    said, opened, called = [], [], threading.Event()
+    monkeypatch.setattr(ui.time, "sleep", lambda _seconds: called.wait(5))
+
+    class Recorded(ui.App):
+        def __init__(self, **kwargs):
+            super().__init__(opener=lambda url: (opened.append(url), called.set()), **kwargs)
+
+    monkeypatch.setattr(ui, "App", Recorded)
+    ui.serve(port=0, say=said.append, idle_timeout=0)
+    assert ui.ANY_LOCAL_USER_WARNINGS[reason] in said
+    assert opened == [said[0].removeprefix("Vigie is running at ")]
 
 
 def test_pages_showing_log_content_are_sandboxed(app):
