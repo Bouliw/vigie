@@ -258,7 +258,7 @@ def test_live_report_reloads_without_javascript_too(auth_report):
     assert parse(live).find("button", id="pause")
     auth_report.refresh = 0
     final = render_html(auth_report)
-    assert "http-equiv" not in final
+    assert 'http-equiv="refresh"' not in final
     assert "data-refresh" not in parse(final).find("body")[0]
 
 
@@ -308,3 +308,16 @@ def test_filters():
     assert duration(start, start + timedelta(seconds=40)) == "40 seconds"
     assert duration(None, start) == ""
     assert re.fullmatch(r"\d+ hours", duration(start, start + timedelta(hours=5)))
+
+
+def test_a_report_opened_from_its_file_has_a_policy_of_its_own(auth_report):
+    """Opened from a file, out of the app: nothing to fetch, no form, no other base."""
+    html = render_html(auth_report)
+    head = html.split("</head>")[0]
+    policy = (
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+        "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
+        "base-uri 'none'; form-action 'none'\">"
+    )
+    assert policy in head
+    assert head.index(policy) < head.index("<script>")  # before any script

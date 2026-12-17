@@ -272,7 +272,7 @@ def _request(app, method, path, body=None):
     connection = http.client.HTTPConnection("127.0.0.1", app.port, timeout=30)
     headers = {"Host": f"127.0.0.1:{app.port}", "X-Vigie-Token": TOKEN}
     if method == "GET":
-        headers = {"Host": headers["Host"], "Cookie": f"vigie_token={TOKEN}"}
+        headers = {"Host": headers["Host"], "Cookie": f"{app.cookie}={app.session}"}
     connection.request(
         method, path, body=json.dumps(body).encode() if body else None, headers=headers
     )
@@ -288,7 +288,7 @@ def _wait_until_done(app, job, timeout=60):
     connection.request(
         "GET",
         f"/api/analyses/{job}/events",
-        headers={"Host": f"127.0.0.1:{app.port}", "Cookie": f"vigie_token={TOKEN}"},
+        headers={"Host": f"127.0.0.1:{app.port}", "Cookie": f"{app.cookie}={app.session}"},
     )
     response = connection.getresponse()
     kind, deadline = None, time.monotonic() + timeout

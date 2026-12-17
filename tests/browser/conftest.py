@@ -24,6 +24,9 @@ from vigie.ui.server import App, make_server  # noqa: E402
 
 TOKEN = "browser-token-" + "x" * 32
 CHANNEL = os.environ.get("VIGIE_BROWSER_CHANNEL", "chrome")
+# Not even a connection Chrome opens ahead of a link it expects to be followed, which no
+# route sees, leaves the machine: Chrome goes through no proxy and resolves no name.
+OFFLINE = ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
 
 
 def pytest_collection_modifyitems(items):
@@ -37,7 +40,7 @@ def browser():
         launched = None
         for options in ({"channel": CHANNEL}, {}):
             try:
-                launched = playwright.chromium.launch(**options)
+                launched = playwright.chromium.launch(args=OFFLINE, **options)
                 break
             except Exception:  # no such browser on this machine
                 continue
@@ -70,7 +73,8 @@ class Session:
         self.outside: list[str] = []
 
     def open(self, wait_welcome: bool = True):
-        self.page.goto(f"http://127.0.0.1:{self.app.port}/?token={TOKEN}")
+        # As the app opens itself: once, from a one-time code (see ui/server.py).
+        self.page.goto(f"http://127.0.0.1:{self.app.port}/?code={self.app.new_code()}")
         self.page.wait_for_function("() => window.VigieApp && window.VigieTour")
         if wait_welcome:
             self.page.wait_for_timeout(450)  # the welcome dialog opens after a short pause

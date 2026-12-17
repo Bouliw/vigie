@@ -3,6 +3,10 @@
 Log content is attacker-controlled (user names, command lines, task XML), so
 every value coming from an event is escaped: HTML with Jinja2's autoescaping,
 Markdown with :func:`md`, which neutralizes table and formatting characters.
+Every value printed by the HTML and Markdown templates also goes through
+:func:`vigie.safeio.visible`: control characters, and characters that hide or
+reorder text (a right-to-left override in a command line, zero-width
+characters), are shown as ``\x1b`` or ``<U+202E>`` instead of acting.
 
 The HTML report is one file that works offline: its styles and script are
 inlined, and it stays readable with JavaScript disabled (everything expanded,
@@ -36,14 +40,26 @@ from vigie.models import LEVELS, RuleMeta
 from vigie.packs import Pack, template_values
 from vigie.report.builder import AlertView, Report
 from vigie.rules import RULES_DIR
+from vigie.safeio import visible
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#])")
 
 
 def md(value: Any) -> str:
-    """Escape a value for a single Markdown line or table cell."""
-    text = " ".join(str(value).split())
+    """Escape a value for a single Markdown line or table cell, every character visible."""
+    text = visible(" ".join(str(value).split()), one_line=True)
     return _MD_SPECIAL.sub(r"\\\1", text)
+
+
+def _shown(value: Any) -> Any:
+    """What a template prints: text with every character visible (see the module).
+
+    Markup is left alone: it is the output of a macro or of ``tojson``, built from
+    values that went through here already or from Vigie's own data.
+    """
+    if isinstance(value, str) and not isinstance(value, Markup):
+        return visible(value)
+    return value
 
 
 def timestamp(value: datetime | None) -> str:
@@ -91,6 +107,7 @@ def _environment(autoescape: bool, lang: str = "en") -> Environment:
         trim_blocks=True,
         lstrip_blocks=True,
         keep_trailing_newline=True,
+        finalize=_shown,
     )
     env.filters["md"] = md
     env.filters["ts"] = timestamp
@@ -301,7 +318,8 @@ def alert_anchors(alerts: list[AlertView]) -> list[str]:
                 alert.evidence[0].origin if alert.evidence else "",
             ]
         )
-        anchor = "a-" + hashlib.sha1(key.encode("utf-8", "backslashreplace")).hexdigest()[:12]
+        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+        anchor = "a-" + digest.hexdigest()[:12]
         unique, n = anchor, 2
         while unique in seen:
             unique, n = f"{anchor}-{n}", n + 1

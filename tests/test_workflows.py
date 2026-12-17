@@ -75,10 +75,32 @@ def test_a_release_waits_for_ci_and_its_signatures():
 def test_signing_by_hand_runs_from_main_only():
     workflow = load("sign-releases.yml")
     assert set(triggers(workflow)) == {"release", "workflow_dispatch"}
+    from_main = "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    assert workflow["jobs"]["tags"]["if"] == from_main
     job = workflow["jobs"]["sign"]
-    assert job["if"] == "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    assert job["if"] == f"({from_main}) && needs.tags.outputs.tags != '[]'"
     script = job["steps"][-1]["run"]
     assert "cosign verify-blob" in script and "already signed" in script
+
+
+def test_signing_waits_for_the_release_job_of_the_same_tag():
+    """apps.yml replaces the files of a release in the group release-<tag>; signing takes the
+    group of the tag it signs, one job per tag, whatever the number of tags asked for."""
+    release = load("apps.yml")["jobs"]["release"]
+    assert release["concurrency"] == {"group": "release-${{ github.ref_name }}"}
+    jobs = load("sign-releases.yml")["jobs"]
+    sign = jobs["sign"]
+    assert sign["needs"] == "tags"
+    assert sign["strategy"]["matrix"] == {"tag": "${{ fromJSON(needs.tags.outputs.tags) }}"}
+    assert sign["strategy"]["fail-fast"] is False
+    assert sign["concurrency"] == {"group": "release-${{ matrix.tag }}"}
+    script = sign["steps"][-1]["run"]
+    assert sign["steps"][-1]["env"]["TAG"] == "${{ matrix.tag }}"
+    assert "for tag in" not in script and "$TAGS" not in script
+    listing = jobs["tags"]["steps"][-1]
+    assert listing["env"]["TAGS"] == "${{ github.event.release.tag_name || inputs.tags }}"
+    assert "gh release list --exclude-drafts --limit 5" in listing["run"]
+    assert jobs["tags"]["outputs"] == {"tags": "${{ steps.list.outputs.tags }}"}
 
 
 def test_builds_use_the_pinned_backend():
@@ -111,13 +133,32 @@ def test_the_anthropic_floor_runs_in_ci():
 
 
 def test_dependabot_keeps_the_floors_and_updates_the_locks():
+    config = yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))
     updates = {
-        (u["package-ecosystem"], u["directory"]): u
-        for u in yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))[
-            "updates"
-        ]
+        (u["package-ecosystem"], tuple(u.get("directories") or [u["directory"]])): u
+        for u in config["updates"]
     }
-    assert updates[("pip", "/")]["versioning-strategy"] == "increase-if-necessary"
-    locks = updates[("pip", "/.github/requirements")]
+    assert updates[("pip", ("/",))]["versioning-strategy"] == "increase-if-necessary"
+    # The installer must pin the versions of dev.txt (test_package.py): its lock and CI's
+    # move in one pull request, from one entry and one group by dependency name (a group
+    # alone makes one pull request per directory), or each fails on its own.
+    locks = updates[("pip", ("/.github/requirements", "/installer"))]
     assert locks.get("versioning-strategy") is None
     assert {"dependency-name": "anthropic"} in locks["ignore"]
+    assert list(locks["groups"].values()) == [{"group-by": "dependency-name"}]
+    pip = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
+    assert len(pip) == 2
+
+
+def test_the_browser_job_runs_the_tests_of_the_app_in_a_run_of_their_own():
+    runs = [step["run"] for step in load("ci.yml")["jobs"]["browser"]["steps"] if "run" in step]
+    tour = [run for run in runs if run.startswith("pytest tests/browser")]
+    app = [run for run in runs if run.startswith("pytest tests/test_ui_browser.py")]
+    assert len(tour) == len(app) == 1
+    assert "tests/test_ui_browser.py" not in tour[0] and "tests/browser" not in app[0]
+
+
+def test_tags_given_by_hand_are_never_expanded_as_file_names():
+    lines = load("sign-releases.yml")["jobs"]["tags"]["steps"][-1]["run"].splitlines()
+    split = next(i for i, line in enumerate(lines) if "printf '%s\\n' $TAGS" in line)
+    assert any(line.startswith("set -f ") for line in lines[:split])

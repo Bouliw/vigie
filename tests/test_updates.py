@@ -12,6 +12,7 @@ from vigie.updates import UpdateCheck
 from vigie.userdirs import load_config
 
 TOKEN = "test-token-" + "x" * 32
+SESSION = "test-session-" + "y" * 32
 
 
 def request(app, method, path, body=None, *, token=TOKEN, cookie=None):
@@ -20,7 +21,7 @@ def request(app, method, path, body=None, *, token=TOKEN, cookie=None):
     if token:
         sent["X-Vigie-Token"] = token
     if cookie:
-        sent["Cookie"] = f"vigie_token={cookie}"
+        sent["Cookie"] = f"{app.cookie}={cookie}"
     connection.request(
         method, path, body=json.dumps(body).encode() if body is not None else None, headers=sent
     )
@@ -309,6 +310,7 @@ def app(tmp_path):
     fetch = Fetch()
     app = App(
         token=TOKEN,
+        session=SESSION,
         reports_dir=tmp_path / "reports",
         opener=lambda url: None,
         updates=UpdateCheck(fetch=fetch, now=Clock(), current="0.7.0", environ={}),
@@ -341,7 +343,9 @@ def test_the_app_says_what_is_new(app):
 def test_the_app_needs_the_token(app):
     response, _ = request(app, "GET", "/api/update", token=None)
     assert response.status == 403
-    response, _ = request(app, "PUT", "/api/update", {"enabled": False}, token=None, cookie=TOKEN)
+    response, _ = request(app, "GET", "/api/update", token=None, cookie=SESSION)
+    assert response.status == 403  # the cookie opens pages, not the API
+    response, _ = request(app, "PUT", "/api/update", {"enabled": False}, token=None, cookie=SESSION)
     assert response.status == 403
     assert load_config().get("check_updates") is None
 
@@ -364,7 +368,7 @@ def test_the_box_takes_true_or_false(app, body):
 
 
 def test_the_page_has_the_box_and_the_banner(app):
-    _response, body = request(app, "GET", "/", token=None, cookie=TOKEN)
+    _response, body = request(app, "GET", "/", token=None, cookie=SESSION)
     page = body.decode()
     assert 'id="check-updates"' in page
     assert 'id="update"' in page and 'rel="noopener noreferrer"' in page

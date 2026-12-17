@@ -108,14 +108,15 @@ def test_windows_link_made_by_powershell(tmp_path, desktop):
     (made,) = create(
         python=python,
         platform="win32",
-        environ={"USERPROFILE": str(tmp_path)},
+        environ={"USERPROFILE": str(tmp_path), "SystemRoot": r"D:\Win"},
         run=run,
         desktop=desktop,
     )
     assert made == desktop / "Vigie.lnk"
     ((command, options),) = run.calls
+    # PowerShell by its full path: a bare name is looked for in the current folder first.
     assert command[:6] == [
-        "powershell",
+        str(Path(r"D:\Win", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")),
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
@@ -497,3 +498,25 @@ def test_cli_module_has_no_stray_first_run_in_tests():
     # Under pytest, the first run never creates anything.
     assert "pytest" in sys.modules
     assert cli._first_run() is None
+
+
+def test_windows_programs_are_run_by_their_full_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
+    powershell = str(Path(r"D:\Win", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+    assert userdirs.windows_powershell() == powershell
+    assert userdirs.windows_powershell({}) == str(
+        Path(r"C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    )
+    run = Runner()
+    monkeypatch.setattr(userdirs.subprocess, "run", run)
+    userdirs._windows_shell_desktop()
+    ((command, _options),) = run.calls
+    assert command[0] == powershell
+    # Show in folder, in the app.
+    from vigie.ui import server
+
+    started = []
+    monkeypatch.setattr(server.sys, "platform", "win32")
+    monkeypatch.setattr(server.subprocess, "Popen", lambda command, **_: started.append(command))
+    server.reveal_in_file_manager(tmp_path / "report.html")
+    assert started[0][0] == str(Path(r"D:\Win", "explorer.exe"))

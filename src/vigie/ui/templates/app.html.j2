@@ -194,7 +194,8 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       </div>
     </div>
   </div>
-  <iframe id="report-frame" {{ ta(title="app.results.frame") }} src="about:blank"></iframe>
+  {# Sandboxed, never allow-same-origin: log content runs in an origin of its own, without the token. #}
+  <iframe id="report-frame" {{ ta(title="app.results.frame") }} src="about:blank" sandbox="{{ sandbox }}" allow="clipboard-write"></iframe>
 </section>
 
 <section class="view view-results" id="view-assess" aria-labelledby="assess-title" hidden>
@@ -209,7 +210,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
       </div>
     </div>
   </div>
-  <iframe id="assess-frame" {{ ta(title="app.assess.frame") }} src="about:blank"></iframe>
+  <iframe id="assess-frame" {{ ta(title="app.assess.frame") }} src="about:blank" sandbox="{{ sandbox }}" allow="clipboard-write"></iframe>
 </section>
 
 <section class="view" id="view-watch" aria-labelledby="watch-title" hidden>

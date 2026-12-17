@@ -23,6 +23,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from vigie.safeio import private_dir
+
 
 def data_dir(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
     env = os.environ if environ is None else environ
@@ -72,8 +74,7 @@ def save_config(changes: Mapping[str, Any]) -> None:
     """
     with _CONFIG_LOCK:
         config = {**load_config(), **changes}
-        folder = config_dir()
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = private_dir(config_dir(), tighten=True)  # the file itself is 0600 (mkstemp)
         handle, name = tempfile.mkstemp(dir=folder, prefix=".config.", suffix=".tmp")
         partial = Path(name)
         try:
@@ -83,6 +84,25 @@ def save_config(changes: Mapping[str, Any]) -> None:
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
+
+
+def windows_program(*parts: str, environ: Mapping[str, str] | None = None) -> str:
+    """A program of Windows itself, by its full path under ``%SystemRoot%``.
+
+    Never a bare name: Windows looks for one in the folder of the running program and
+    in the current folder before the PATH, so a ``powershell.exe`` planted in a
+    download or shared folder would run in its place.
+    """
+    env = os.environ if environ is None else environ  # os.environ ignores case on Windows
+    root = env.get("SYSTEMROOT") or env.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(root, *parts)
+
+
+def windows_powershell(environ: Mapping[str, str] | None = None) -> str:
+    """Windows PowerShell 5.1 (not PowerShell 7), which every Windows 10 and 11 has."""
+    return windows_program(
+        "System32", "WindowsPowerShell", "v1.0", "powershell.exe", environ=environ
+    )
 
 
 def desktop_dir(environ: Mapping[str, str] | None = None, platform: str | None = None) -> Path:
@@ -126,7 +146,7 @@ def _windows_shell_desktop() -> str | None:
     command = "(New-Object -ComObject Shell.Application).Namespace(0).Self.Path"
     try:
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            [windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", command],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

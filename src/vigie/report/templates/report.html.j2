@@ -34,6 +34,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Vigie {{ r.vigie_version }}">
+{# Opened from a file too: nothing to fetch, no form, no other base. Log content is text. #}
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 {% if r.refresh %}
 <noscript><meta http-equiv="refresh" content="{{ r.refresh }}"></noscript>
 {% endif %}

@@ -394,6 +394,20 @@ def test_page_text_is_escaped(tmp_path):
     assert "</script><script>alert(1)" not in html
 
 
+def test_the_markdown_the_page_exports_escapes_what_assessment_md_escapes():
+    # The page builds its Markdown export in the browser, with a copy of report/render.py:md.
+    from vigie.report import render
+
+    source = Path(render.__file__).parent / "templates" / "_assess.js.j2"
+    (line,) = [
+        line
+        for line in source.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("function md(value)")
+    ]
+    assert '.split(/\\s+/).filter(Boolean).join(" ")' in line  # one line, as md() does
+    assert line.split(".replace(/")[1].split("/g, ")[0] == render._MD_SPECIAL.pattern
+
+
 # --- The page computes the same thing as Python ------------------------------------------
 
 NODE = shutil.which("node")

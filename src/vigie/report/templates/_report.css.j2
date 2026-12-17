@@ -289,6 +289,8 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; white-space: nowrap
 td.time, td.nowrap { white-space: nowrap; }
 td.num { text-align: right; }
 td.event { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; word-break: break-word; min-width: 280px; }
+/* Log values keep their own direction: right-to-left text in one cannot reorder its neighbours. */
+.ev-meta > span, .ev-text, .card-meta dd, .kv dd, .kv code, td, .lst li { unicode-bidi: isolate; }
 tr[data-level] td:first-child { box-shadow: inset 3px 0 0 var(--c); }
 .desc { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; max-width: 70ch; }
 .techlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

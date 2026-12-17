@@ -337,7 +337,7 @@ def test_the_app_refuses_questions_from_other_pages(app, model):
 
 def _show_answer_snippet() -> str:
     source = REPORT_JS.read_text(encoding="utf-8")
-    return source[source.index("var ATLAS_REF") : source.index("if (served && appToken)")]
+    return source[source.index("var ATLAS_REF") : source.index("var enableAsk = function")]
 
 
 def test_the_page_shows_the_answer_as_text_only():

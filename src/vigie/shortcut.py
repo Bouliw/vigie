@@ -33,7 +33,7 @@ from typing import Any, TextIO
 from vigie import __version__
 from vigie.icons import ICONS_DIR
 from vigie.standalone import is_frozen
-from vigie.userdirs import desktop_dir, load_config, save_config
+from vigie.userdirs import desktop_dir, load_config, save_config, windows_powershell
 
 BUNDLE_ID = "io.github.bouliw.vigie"
 # Every launcher file Vigie writes says so, which is how it knows the files it may remove.
@@ -256,7 +256,7 @@ def _windows_link(
         "VIGIE_ICON": str(icon),
     }
     command = [
-        "powershell",
+        windows_powershell(env),
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",

@@ -61,7 +61,15 @@ from vigie.report.builder import Report, build_report
 from vigie.report.render import render_html, render_json, render_markdown
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
-from vigie.term import TEXT, AnalysisProgress, Console, Spinner, TopAlert, show_summary
+from vigie.term import (
+    TEXT,
+    AnalysisProgress,
+    Console,
+    Spinner,
+    TopAlert,
+    printable,
+    show_summary,
+)
 from vigie.timeutils import UTC
 from vigie.watch import (
     FOLLOWED_FORMATS,
@@ -126,6 +134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except WatchError as exc:
         _error(str(exc), None)
         return 1
+    except safeio.UnsafeFolder as exc:
+        _error(str(exc), _folder_hint(args.command))
+        return EXIT_USAGE
     except BrokenPipeError:
         # Output piped into a command that stopped reading, such as head: stop quietly.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
@@ -136,6 +147,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         # any other exception is a bug and keeps its traceback.
         _error(_os_error(exc), None)
         return 1
+
+
+def _under_sudo() -> bool:
+    """Whether Vigie runs as root through sudo, for a user who is not root."""
+    return hasattr(os, "geteuid") and os.geteuid() == 0 and bool(os.environ.get("SUDO_UID"))
+
+
+def _folder_hint(command: str) -> str:
+    """What to do about a folder Vigie refused (:class:`safeio.UnsafeFolder`)."""
+    if command == "ui":
+        if _under_sudo():
+            return "run vigie ui as yourself, without sudo"
+        return (
+            "Vigie keeps the app's reports and settings in that folder: make it yours and "
+            "private (chmod 700), or set VIGIE_DATA_DIR and VIGIE_CONFIG_DIR to folders of yours"
+        )
+    if _under_sudo():
+        return (
+            "under sudo Vigie runs as root: write to a folder that root owns and only root can "
+            "change, such as -o /root/vigie-report, or run vigie without sudo"
+        )
+    return (
+        "write to another folder, one that is yours and that only you can change, such as "
+        "-o ~/vigie-report (or run vigie from such a folder)"
+    )
 
 
 def _os_error(exc: OSError) -> str:
@@ -167,9 +203,10 @@ class UsageError(Exception):
 
 def _error(message: str, hint: str | None) -> None:
     console = Console(sys.stderr, sys.stderr)  # colors only when stderr is a terminal
-    print(f"vigie: {console.style('error', TEXT['high'])}: {message}", file=sys.stderr)
+    # Messages can quote file names, questionnaire cells and rule files: printable() only.
+    print(f"vigie: {console.style('error', TEXT['high'])}: {printable(message)}", file=sys.stderr)
     if hint:
-        print(f"{console.dim('hint')}: {hint}", file=sys.stderr)
+        print(f"{console.dim('hint')}: {printable(hint)}", file=sys.stderr)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -662,7 +699,7 @@ def _explain(args: argparse.Namespace) -> int:
             description=alert.rule.description,
             events=tuple(event.summary for event in alert.evidence),
         )
-        print(f"Alert {number}: [{alert.rule.level}] {alert.rule.title}")
+        print(f"Alert {number}: [{alert.rule.level}] {printable(alert.rule.title)}")
         for line in facts.events:
             # Log content: no escape sequence, nor any hidden or reordering character.
             print(f"  {agent.neutralize(agent.clean(line))}")
@@ -794,6 +831,9 @@ def _check_output(output: Path) -> None:
             f"--output must be a folder, {output} is a file",
             "give a folder, new or existing, for example: -o ./vigie-report",
         )
+    # Before the analysis: a folder of another user, one others may write to, or one inside
+    # such a folder, is refused (a report written there could be changed or replaced).
+    safeio.check_folder(output)
 
 
 def _header(console: Console, text: str) -> None:
@@ -833,7 +873,7 @@ def _run(
 def _write(
     report: Report, output: Path, formats: list[str], lang: str = "en", pack: Pack | None = None
 ) -> list[Path]:
-    output.mkdir(parents=True, exist_ok=True)
+    safeio.private_dir(output)
     written = []
     for fmt in formats:
         path = output / f"report.{fmt}"
@@ -843,7 +883,7 @@ def _write(
         )
         # Lone surrogates (a non UTF-8 file name, "\ud800" in JSON logs) cannot be
         # encoded: write them as escapes rather than fail halfway through a file.
-        path.write_text(text, encoding="utf-8", errors="backslashreplace")
+        safeio.write_text(path, text, errors="backslashreplace")
         written.append(path)
     return written
 
@@ -1052,7 +1092,7 @@ def _assess(args: argparse.Namespace) -> int:
             references=not args.no_references,
         )
         for warning in baseline.warnings:
-            console.print(f"warning: baseline: {warning}", err=True)
+            console.print(f"warning: baseline: {printable(warning)}", err=True)
     if not args.map and not any(c.maps_to_something for c in questionnaire.controls):
         raise UsageError(
             "no control maps to a MITRE mitigation or technique",
@@ -1113,11 +1153,11 @@ def _assess(args: argparse.Namespace) -> int:
         trace=trace,
     )
     assessment.suggested = suggested
-    args.output.mkdir(parents=True, exist_ok=True)
+    safeio.private_dir(args.output)
     written = []
     if args.map:
         path = args.output / "questionnaire-mapped.csv"
-        path.write_text("\ufeff" + _mapped_csv(questionnaire, suggested), encoding="utf-8")
+        safeio.write_text(path, "\ufeff" + _mapped_csv(questionnaire, suggested))
         written.append(path)
         _mapping_summary(console, questionnaire, suggested)
     if args.map or args.links:
@@ -1127,7 +1167,7 @@ def _assess(args: argparse.Namespace) -> int:
             generated_by=f"Vigie {assessment.vigie_version}",
             digest=next((i.sha256 for i in trace.inputs if i.role == "questionnaire"), ""),
         )
-        path.write_text(json.dumps(library, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        safeio.write_text(path, json.dumps(library, indent=2, ensure_ascii=False) + "\n")
         written.append(path)
     for fmt in formats:
         path = args.output / f"assessment.{fmt}"
@@ -1137,7 +1177,7 @@ def _assess(args: argparse.Namespace) -> int:
             text = render(assessment, lang=lang, pack=pack)
         else:
             text = render(assessment) if fmt == "json" else render(assessment, lang=lang)
-        path.write_text(text, encoding="utf-8")
+        safeio.write_text(path, text)
         written.append(path)
     _assessment_summary(console, assessment, logs is not None)
     for path in written:
@@ -1188,13 +1228,13 @@ def _link_questionnaire(
                 + "."
             )
             if applied.unmatched:
-                shown = ", ".join(sorted(set(applied.unmatched))[:8])
+                shown = printable(", ".join(sorted(set(applied.unmatched))[:8]))
                 console.print(
                     f"warning: --links: {len(applied.unmatched)} link(s) name no control: {shown}",
                     err=True,
                 )
             if applied.unknown:
-                shown = ", ".join(sorted(set(applied.unknown))[:8])
+                shown = printable(", ".join(sorted(set(applied.unknown))[:8]))
                 count = len(applied.unknown)
                 console.print(
                     f"warning: --links: {count} unknown MITRE id(s) or name(s): {shown}", err=True
@@ -1253,12 +1293,12 @@ def _write_template_file(questionnaire: questionnaires.Questionnaire, path: Path
             indent=2,
             ensure_ascii=False,
         )
-        path.write_text(text + "\n", encoding="utf-8")
+        safeio.write_text(path, text + "\n")
     else:
         # A byte order mark, so Excel opens the file as UTF-8; cells that a spreadsheet would
         # read as formulas are neutralized (vigie.safeio.csv_text).
         rows = questionnaires.to_rows(questionnaire)
-        path.write_text("\ufeff" + safeio.csv_text(rows), encoding="utf-8")
+        safeio.write_text(path, "\ufeff" + safeio.csv_text(rows))
 
 
 def _mapped_csv(
@@ -1294,11 +1334,12 @@ def _mapping_summary(
 
 
 def _assessment_summary(console: Console, assessment: Assessment, with_logs: bool) -> None:
+    # The questionnaire comes from someone else: its texts go through printable().
     q = assessment.questionnaire
-    console.print(f"{q.title}: {q.answered} of {len(q.controls)} controls answered.")
+    console.print(f"{printable(q.title)}: {q.answered} of {len(q.controls)} controls answered.")
     if q.ratings:
         read = ", ".join(f"{word} = {level:g}" for word, level in q.ratings.items())
-        console.print(f"Ratings in words read as levels: {read}.")
+        console.print(f"Ratings in words read as levels: {printable(read)}.")
     if assessment.rule == "weakest":
         console.print("Rule: the weakest link (a technique is as hard as its weakest mitigation).")
     if is_ai_offense(assessment.knowledge):
@@ -1309,13 +1350,13 @@ def _assessment_summary(console: Console, assessment: Assessment, with_logs: boo
             f"({len(assessment.profile.groups)} ATT&CK group(s))."
         )
     for warning in q.warnings[:5]:
-        console.print(f"warning: {warning}", err=True)
+        console.print(f"warning: {printable(warning)}", err=True)
     if len(q.warnings) > 5:
         console.print(f"warning: and {len(q.warnings) - 5} more, listed on the page", err=True)
     if assessment.unknown_ids:
         console.print(
             "warning: unknown to the MITRE data shipped with Vigie: "
-            + ", ".join(assessment.unknown_ids[:10]),
+            + printable(", ".join(assessment.unknown_ids[:10])),
             err=True,
         )
     for result in assessment.frameworks:
@@ -1336,9 +1377,10 @@ def _assessment_summary(console: Console, assessment: Assessment, with_logs: boo
             f"{path}."
         )
     for number, priority in enumerate(assessment.priorities[:3], start=1):
+        control = printable(f"{priority.control.id} {priority.control.title}")
         console.print(
-            f"  {number}. raise {priority.control.id} {priority.control.title} to "
-            f"{priority.target:g}: {len(priority.relieved)} technique(s) no longer facilitated"
+            f"  {number}. raise {control} to {priority.target:g}: "
+            f"{len(priority.relieved)} technique(s) no longer facilitated"
         )
     if with_logs:
         seen = assessment.observed_open
@@ -1492,9 +1534,18 @@ def _ui(args: argparse.Namespace) -> int:
 
     if args.port is not None and not 0 < args.port < 65536:
         raise UsageError(f"--port expects a port number from 1 to 65535, got {args.port}")
+    if sys.platform == "darwin" and _under_sudo():
+        # sudo keeps HOME on macOS: the app would run as root in the user's own folders.
+        raise UsageError(
+            "vigie ui does not run under sudo: the app would run as root, in your own "
+            "folders, and open the browser as root",
+            "run it as yourself, without sudo: vigie ui",
+        )
     pack = _pack(args.pack)
     try:
         return serve(port=args.port, open_browser=not args.no_open, pack=pack)
+    except safeio.UnsafeFolder:
+        raise  # its data folder, not the port
     except OSError as exc:
         raise UsageError(
             f"cannot listen on port {args.port}: {exc.strerror or exc}",
@@ -1566,7 +1617,7 @@ def _list_rules(args: argparse.Namespace) -> int:
             for technique in framework.map_tags(rule.meta.tags).techniques
         )
         note = " (feeds a correlation)" if rule.meta.id in hidden else ""
-        print(f"{rule.meta.level:<13} {rule.meta.title}{note}  [{techniques}]")
+        print(f"{rule.meta.level:<13} {printable(rule.meta.title)}{note}  [{techniques}]")
     return 0
 
 
@@ -1577,7 +1628,7 @@ def _load_ruleset(paths: list[Path] | None, console: Console | None = None) -> R
             raise UsageError(f"no such rule file or directory: {path}")
     ruleset = load_rules(paths if paths else RULES_DIR)
     for error in ruleset.errors:
-        message = f"warning: rule rejected: {error}"
+        message = f"warning: rule rejected: {printable(error)}"
         if console:
             console.print(message, err=True)
         else:

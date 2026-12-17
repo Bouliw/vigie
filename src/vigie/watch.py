@@ -25,7 +25,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import BinaryIO, Protocol, TextIO
@@ -42,8 +42,9 @@ from vigie.report.builder import build_report, summarize
 from vigie.report.render import render_html, timestamp
 from vigie.sigma.engine import Evaluation, Stream, sort_alerts
 from vigie.sigma.loader import RuleSet
-from vigie.term import Console, toast
+from vigie.term import Console, printable, toast
 from vigie.timeutils import UTC
+from vigie.userdirs import windows_powershell, windows_program
 
 LOG_COMMAND = "/usr/bin/log"
 OSASCRIPT = "/usr/bin/osascript"
@@ -61,11 +62,58 @@ READ_CHUNK = 4 * 1024 * 1024
 READ_LIMIT = 64 * 1024 * 1024
 LINE_LIMITS = {"authlog": safeio.MAX_TEXT_LINE}  # JSON Lines formats: safeio.MAX_JSON_LINE
 NOTIFY_COOLDOWN = 60.0  # seconds between two notifications of the same rule
+MAX_WARNINGS = 500  # warnings kept per followed source; the others are counted
 ANSI_COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "34", "informational": "2"}
 
 
 class WatchError(Exception):
     """A source stopped working (``log stream`` exited, for example)."""
+
+
+class Warnings(list[str]):
+    """The warnings of a followed source: the first ``MAX_WARNINGS``, then one line counting
+    the others.
+
+    A watch can run for days on a log that is malformed on every line: a warning per line
+    would grow without end, in memory and in each rewrite of the live report.
+    """
+
+    def __init__(self, iterable: Iterable[str] = (), *, limit: int | None = None) -> None:
+        super().__init__()  # as list(iterable), the warnings given are added, within the limit
+        self.limit = MAX_WARNINGS if limit is None else limit
+        self.dropped = 0
+        self.extend(iterable)
+
+    def append(self, text: str) -> None:
+        if not self.dropped and len(self) < self.limit:
+            super().append(text)
+            return
+        self.dropped += 1
+        note = (
+            f"{self.dropped:,} more warning{'s' if self.dropped != 1 else ''} not kept "
+            f"(the first {self.limit:,} are above)"
+        )
+        if self.dropped == 1:
+            super().append(note)
+        else:
+            self[-1] = note
+
+    def extend(self, texts: Iterable[str]) -> None:
+        for text in texts:
+            self.append(text)
+
+    def __iadd__(self, texts: Iterable[str]) -> Warnings:  # type: ignore[override,misc]
+        self.extend(texts)
+        return self
+
+    def reserve(self) -> int:
+        """The index of a new place for a warning kept up to date as the watch goes (lines
+        skipped for their length), made even once the list is full."""
+        if self.dropped:
+            super().insert(len(self) - 1, "")  # before the line that counts the others
+            return len(self) - 2
+        super().append("")
+        return len(self) - 1
 
 
 class Source(Protocol):
@@ -117,7 +165,7 @@ class FileSource:
         self.path = path
         self.format = fmt
         self.tz = tz
-        self.report = FileReport(str(path), fmt, 0)
+        self.report = FileReport(str(path), fmt, 0, Warnings())
         # An agent log record can depend on earlier ones (the system prompt of its
         # session, the MCP call it answers): one reader for the life of the source.
         self._agent_reader = agentlog.Reader()
@@ -181,8 +229,7 @@ class FileSource:
         """Count a line skipped for its length, in one warning kept up to date."""
         if self._skipped is None:
             self._skipped = safeio.Skipped(limit)
-            self.report.warnings.append("")
-            self._skipped_at = len(self.report.warnings) - 1
+            self._skipped_at = self.report.warnings.reserve()
         self._skipped.add(lineno)
         self.report.warnings[self._skipped_at] = self._skipped.warnings(self.path.name)[0]
 
@@ -216,6 +263,7 @@ class CommandSource:
     def __init__(self, command: Sequence[str], report: FileReport) -> None:
         self.command = list(command)
         self.report = report
+        self.report.warnings = Warnings()
         # stderr goes to a file: a pipe nobody reads could fill up and block the command.
         self._stderr = tempfile.TemporaryFile()  # noqa: SIM115 (closed by close())
         self._process = subprocess.Popen(
@@ -366,9 +414,9 @@ def _run(command: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
 def decode_output(data: bytes) -> str:
     """The text ``wevtutil`` printed: UTF-16 with ``/uni:true``, else UTF-8 or the code page."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:64]:
-        return data.decode("utf-16", errors="replace").lstrip("﻿")
+        return data.decode("utf-16", errors="replace").lstrip("\ufeff")
     try:
-        return data.decode("utf-8").lstrip("﻿")
+        return data.decode("utf-8").lstrip("\ufeff")
     except UnicodeDecodeError:
         return data.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
 
@@ -390,7 +438,7 @@ class WindowsEventSource:
     def __init__(self, channel: str, *, runner: Runner = _run) -> None:
         self.channel = channel
         self.runner = runner
-        self.report = FileReport(f"Windows event log: {channel}", "evtx", 0)
+        self.report = FileReport(f"Windows event log: {channel}", "evtx", 0, Warnings())
         newest = self._query(["/c:1", "/rd:true"])
         self._last = winxml.record_id(newest[0]) if newest else 0
 
@@ -490,13 +538,7 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powersh
 def windows_wevtutil() -> str:
     """wevtutil of System32: Windows looks in the current folder before the PATH, and
     ``vigie watch --windows`` runs as an administrator."""
-    root = os.environ.get("SYSTEMROOT", r"C:\Windows")  # case-insensitive on Windows
-    return os.path.join(root, "System32", "wevtutil.exe")
-
-
-def windows_powershell() -> str:
-    root = os.environ.get("SYSTEMROOT", r"C:\Windows")  # case-insensitive on Windows
-    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    return windows_program("System32", "wevtutil.exe")
 
 
 def notify_windows(title: str, message: str) -> None:
@@ -710,15 +752,14 @@ class Watcher:
         report.first_event, report.last_event = self.first_event, self.last_event
         report.watch_started = self.started
         report.refresh = self.refresh if live else 0
-        # Write next to the report and rename: a browser reloading never reads half a file.
-        self.report_path.parent.mkdir(parents=True, exist_ok=True)
-        partial = self.report_path.with_name(f".{self.report_path.name}.tmp")
-        partial.write_text(
+        # Written next to the report and renamed: a browser reloading never reads half a
+        # file, and a link planted under the report's name is replaced, never followed.
+        safeio.private_dir(self.report_path.parent)
+        safeio.write_text(
+            self.report_path,
             render_html(report, lang=self.lang, pack=self.pack),
-            encoding="utf-8",
             errors="backslashreplace",
         )
-        partial.replace(self.report_path)
         self._last_write = time.monotonic()
         self._events_changed = self._alerts_changed = False
 
@@ -747,9 +788,8 @@ class Watcher:
         level = f"{alert.rule.level.upper():<13}"
         if self._color:
             level = f"\033[{ANSI_COLORS[alert.rule.level]}m{level}\033[0m"
-        return f"{timestamp(alert.last_seen)}  {level} {alert.rule.title}  [{techniques}]  " + (
-            describe(alert)
-        )
+        title = printable(alert.rule.title)  # rules can come from anyone (--rules)
+        return f"{timestamp(alert.last_seen)}  {level} {title}  [{techniques}]  " + describe(alert)
 
     def _notify(self, alert: Alert) -> None:
         if self.notify_level is None or alert.rule.severity < LEVELS.index(self.notify_level):
@@ -759,13 +799,18 @@ class Watcher:
         if now - self._notified.get(alert.rule.id, float("-inf")) < NOTIFY_COOLDOWN:
             return
         self._notified[alert.rule.id] = now
-        message = f"{alert.rule.title}: {describe(alert)}"
+        message = f"{printable(alert.rule.title)}: {describe(alert)}"
         self.notifier(f"Vigie: {alert.rule.level} alert", message[:200])
 
 
 def describe(alert: Alert) -> str:
-    """What an alert is about: the event it matched, or the group and size of a correlation."""
+    """What an alert is about: the event it matched, or the group and size of a correlation.
+
+    Log text, shown as one line in which every character shows and none acts
+    (:func:`vigie.term.printable`): it goes to the terminal, to notifications and to the app.
+    """
     if alert.rule.kind != "correlation":
-        return summarize(alert.events[0])
+        return printable(summarize(alert.events[0]))
     group = ", ".join(f"{key}={value}" for key, value in alert.group.items())
-    return f"{group} ({len(alert.events)} events)" if group else f"{len(alert.events)} events"
+    text = f"{group} ({len(alert.events)} events)" if group else f"{len(alert.events)} events"
+    return printable(text)

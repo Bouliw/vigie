@@ -20,8 +20,11 @@ detection:
         type: tool_call
     selection_collection_host:
         url_host|re: '(?i)(?:^|\.)(?:webhook\.site|requestbin\.(?:com|net)|pipedream\.net|ngrok\.io|ngrok-free\.app|ngrok\.app|ngrok\.dev|trycloudflare\.com|loca\.lt|serveo\.net|oast\.(?:fun|live|me|online|pro|site)|interact\.sh|interactsh\.com|oastify\.com|burpcollaborator\.net|beeceptor\.com|requestcatcher\.com|hookbin\.com|pastebin\.com|paste\.ee|transfer\.sh|0x0\.st|file\.io|bashupload\.com)$'
+    # A parameter whose name starts after a ? or &, then a long value. The name may run past a
+    # later ? only where that ? could not start one itself: the same matches as
+    # [^=&#]+, in linear time on a value of ?a?a?a... (tests/rules/test_ai_regex_time.py).
     selection_long_query:
-        url|re: '[?&](?![Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=)[^=&#]+=[A-Za-z0-9+/=_%.~-]{100,}'
+        url|re: '[?&](?![Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=)(?:[^=&#?]|\?(?=[Xx]-[Aa]mz-|[Ss]ignature=|[Ss]ig=|=))+=[A-Za-z0-9+/=_%.~-]{100,}'
     selection_url:
         url|exists: true
     selection_secret:

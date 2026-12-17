@@ -18,6 +18,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
+from vigie.safeio import private_dir
 from vigie.userdirs import data_dir
 
 LOG_NAME = "app.log"
@@ -64,14 +65,21 @@ def give_streams(folder: Path | None = None) -> TextIO | None:
 
 
 def open_log(folder: Path | None = None) -> TextIO:
-    """``app.log``, emptied, or the null device when it cannot be written."""
+    """``app.log``, emptied, or the null device when it cannot be written.
+
+    The log names the files analyzed and the address of the app: it is readable by the
+    user only (0600, in a 0700 folder), even when an earlier version made it 0644.
+    """
     try:
-        folder = folder or data_dir()
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = private_dir(folder or data_dir(), tighten=True)
+        # O_BINARY on Windows: the text layer below writes its own line ends, which the C
+        # runtime would otherwise turn into \r\r\n.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        handle = os.open(folder / LOG_NAME, flags, 0o600)
+        if os.name != "nt":
+            os.fchmod(handle, 0o600)
         # Kept open for the life of the program: it stands for its output.
-        return open(
-            folder / LOG_NAME, "w", encoding="utf-8", errors="backslashreplace", buffering=1
-        )
+        return open(handle, "w", encoding="utf-8", errors="backslashreplace", buffering=1)
     except OSError:
         return open(os.devnull, "w", encoding="utf-8")
 

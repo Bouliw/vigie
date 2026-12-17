@@ -149,7 +149,9 @@ Vigie in place; **Uninstall Vigie** (`uninstall-linux.sh` on Linux) removes
 its environment and the icon, and keeps your reports. Vigie lives in
 `%LOCALAPPDATA%\Vigie` on Windows, `~/Library/Application Support/Vigie` on
 macOS and `~/.local/share/vigie` on Linux, with an `install.log` that says
-what the installer did.
+what the installer did. The installer downloads Vigie's dependencies from PyPI
+at the versions listed in `installer/requirements.txt`, and pip checks each
+file against the hash written there before installing it.
 
 ## Two ways to use it
 
@@ -571,12 +573,42 @@ summary box: alerts per severity, the rules that fired most, and the report
 path. When the output is piped, when `NO_COLOR` is set or with `--plain`, it
 prints the three plain lines above instead, unchanged, for scripts.
 
+Reports go only into a folder that is yours alone. The folder given with `-o`
+must be yours, and every folder above it, up to `/`, must be yours or root's;
+others must not be able to write to any of them, unless it has the sticky bit,
+as `/tmp` has (a group named after you, with no one else in it, counts as
+yours; on Linux, an ACL that lets someone else write does not). A symbolic link
+you made, such as `~/reports` pointing to another disk, is followed, and where
+it points must pass the same checks; a link of another user is refused.
+Otherwise Vigie stops before the analysis and names the folder at fault: pick
+another one, such as `-o ~/vigie-report`. Under `sudo`, Vigie runs as root and
+needs a folder that root owns, such as `/root/vigie-report`. On Windows, a
+folder keeps the rights of the folder it is in, and none of this is checked.
+
 `vigie demo` runs the same analysis on the bundled sample logs (`-o DIR` to
 choose the folder, `--no-open` to skip the browser, `--example bank`,
 `health` or `industry` for the logs of a sector example). `vigie ui` opens the app
 (`--port N`, `--no-open`, `--pack PATH`); it listens on 127.0.0.1 only, with a token made at
 each launch, and stops on Ctrl-C or a few minutes after its last page is
-closed. `vigie shortcut` adds the app's icon (`--remove` to take it away,
+closed. The address it prints works once, within two minutes: with
+`--no-open`, open it soon, or run `vigie ui` again for a new one. On Linux,
+where other users can read the command line of the browser, the app answers
+only the programs of the user who started it, so that address is no use to
+them; a browser that reaches the app through a program of another user (`sudo`,
+a container run as root, a proxy) is refused too, with a page that says why.
+Start Vigie as yourself, without `sudo`; on a computer no one else uses, you
+can also set `VIGIE_UI_ANY_LOCAL_USER=1` (`VIGIE_UI_ANY_LOCAL_USER=1 vigie
+ui`), and the app then answers every program of the computer that has its
+address, as it says when it starts. It does so by itself under WSL, where the
+browser of Windows comes through a relay of the system, and in the Linux of a
+Chromebook. On macOS and Windows, it opens the browser on a page
+of its data folder, readable by you only, that sends the browser on to that
+address, so the address is never in the command line of a program. The
+system opens that page with the program it uses for `.html` files: if that is
+an editor rather than a browser, the editor shows the page and the app does not
+open. Open the printed address in your browser instead (from the terminal, or
+from `app.log` for the icon; it works once, within two minutes), or make a
+browser the program for `.html` files. `vigie shortcut` adds the app's icon (`--remove` to take it away,
 `--applications` for `~/Applications` on macOS). `vigie rules` lists the
 rules with their level and techniques. `python -m vigie` works
 too.

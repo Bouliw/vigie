@@ -55,6 +55,7 @@ from urllib.parse import urlsplit
 
 from vigie.atlas.context import Reference, TechniqueContext, lookup, render_text
 from vigie.atlas.mapping import AtlasData
+from vigie.safeio import HIDDEN
 
 PROVIDERS = ("auto", "mitre", "mitre-mcp", "local", "anthropic")
 # Any number of digits, and no word boundary in front: a malformed id, or one glued to
@@ -74,17 +75,11 @@ ESCAPE_SEQUENCE = re.compile(
     r"|\x1b[@-Z\\-_]"
 )
 # Characters a reader does not see but a model reads, or that reorder what a reader sees:
-# controls, format characters (zero-width, bidirectional embeddings, overrides and
-# isolates, word joiners, BOM, interlinear annotations), fillers, variation selectors and
-# Unicode tags ("ASCII smuggling"). Tab and newline are kept.
-INVISIBLE = re.compile(
-    "["
-    "\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5"
-    "\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f"
-    "\ufeff\uffa0\ufff0-\ufffb\U0001d173-\U0001d17a\U000e0000-\U000e007f"
-    "\U000e0100-\U000e01ef"
-    "]+"
-)
+# controls, and the format characters, fillers, variation selectors and Unicode tags
+# ("ASCII smuggling") that the terminal and the reports mark too (vigie.safeio.HIDDEN).
+# Tab and newline are kept. Every variation selector is marked here, even the one that
+# shows an emoji in color: the model needs none.
+INVISIBLE = re.compile(f"[\x00-\x08\x0b-\x1f\x7f-\x9f{HIDDEN}]+")
 _TAG = re.compile("[\U000e0000-\U000e007f]")
 # In the JSON of the alert block: angle brackets and their look-alikes become \uXXXX
 # escapes (still the same JSON for the model), so no tag can be opened or closed.

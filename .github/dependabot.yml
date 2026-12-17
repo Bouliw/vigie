@@ -25,10 +25,15 @@ updates:
     groups:
       python:
         patterns: ["*"]
-  # The hash-pinned locks of CI and of the apps. Regenerate them with the uv command written
-  # at the top of each file rather than editing pins by hand: they are universal locks.
+  # The hash-pinned locks of CI and of the apps, and the lock of the installers, which must
+  # pin the versions of dev.txt (a test checks): one entry, and one group by dependency name,
+  # so that a dependency moves in all of them in the same pull request (a group alone makes
+  # one pull request per directory). Regenerate them with the uv command written at the top
+  # of each file rather than editing pins by hand: they are universal locks.
   - package-ecosystem: pip
-    directory: /.github/requirements
+    directories:
+      - /.github/requirements
+      - /installer
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
@@ -38,5 +43,5 @@ updates:
       # Its only pin is the floor of the agent extra (agent-floor.in), on purpose.
       - dependency-name: anthropic
     groups:
-      ci:
-        patterns: ["*"]
+      locks:
+        group-by: dependency-name

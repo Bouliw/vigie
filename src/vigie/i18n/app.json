@@ -132,6 +132,10 @@
     "err.old_report": "This report was made before Vigie 0.6: analyze the logs again to assess it.",
     "err.too_many": "Too many files at once: pick a folder with fewer files.",
     "err.network": "Vigie does not answer. Open the app again, then reload this page.",
+    "err.other_user": "Vigie answers only the programs of the user who started it, and this request comes from a program of another user.",
+    "err.unknown_user": "Vigie answers only the programs of the user who started it, and could not check which user this request comes from.",
+    "refused.title": "Vigie refused this connection",
+    "refused.help_html": "If this browser is yours and reaches Vigie through a program of another user, such as sudo, a container run as root or a proxy, start Vigie as yourself, without sudo. On a computer no one else uses, you can also start it with <code>{variable}=1</code> set (for example <code>{variable}=1 vigie ui</code>): it then answers every program of this computer that has its address.",
     "toast.removed": "Removed from recent analyses"
   },
   "fr": {
@@ -267,6 +271,10 @@
     "err.old_report": "Ce rapport date d'avant Vigie 0.6 : analysez de nouveau les journaux pour l'évaluer.",
     "err.too_many": "Trop de fichiers à la fois : choisissez un dossier qui en contient moins.",
     "err.network": "Vigie ne répond pas. Rouvrez l'application, puis rechargez cette page.",
+    "err.other_user": "Vigie ne répond qu'aux programmes de l'utilisateur qui a ouvert l'application, et cette requête vient d'un programme d'un autre utilisateur.",
+    "err.unknown_user": "Vigie ne répond qu'aux programmes de l'utilisateur qui a ouvert l'application, et n'a pas pu vérifier de quel utilisateur vient cette requête.",
+    "refused.title": "Vigie a refusé cette connexion",
+    "refused.help_html": "Si ce navigateur est le vôtre et joint Vigie par un programme d'un autre utilisateur, comme sudo, un conteneur lancé en root ou un proxy, lancez Vigie sous votre propre compte, sans sudo. Sur un ordinateur que personne d'autre n'utilise, vous pouvez aussi le lancer avec <code>{variable}=1</code> (par exemple <code>{variable}=1 vigie ui</code>) : il répond alors à tout programme de cet ordinateur qui a son adresse.",
     "toast.removed": "Retiré des analyses récentes"
   }
 }

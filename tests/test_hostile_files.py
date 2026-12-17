@@ -9,6 +9,7 @@ make a test slow, not more convincing.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
 import json
@@ -157,6 +158,70 @@ def test_an_entry_count_that_lies_is_refused(tmp_path):
     refused(path, "more than 2,000 files")
 
 
+def many_entries(count: int) -> bytes:
+    """A real archive of ``count`` empty files, as zipfile writes it (no ZIP64, no comment)."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        for n in range(count):
+            z.writestr(f"{n}.json", b"")
+    return data.getvalue()
+
+
+def test_a_signature_inside_the_end_record_cannot_hide_the_entry_count():
+    # "PK\x05\x06" written over the disk numbers of the end record: a search from the end
+    # finds that copy first, too close to the end to be a record. zipfile reads the record
+    # that ends the file, with all its entries.
+    data = bytearray(many_entries(3000))
+    end = len(data) - 22
+    assert data[end : end + 4] == b"PK\x05\x06"
+    data[end + 4 : end + 8] = b"PK\x05\x06"
+    assert len(zipfile.ZipFile(io.BytesIO(bytes(data))).infolist()) == 3000
+    with pytest.raises(safeio.LimitError, match="more than 2,000 files"):
+        safeio.open_zip(bytes(data), max_entries=2000)
+
+
+def test_a_zip64_record_counts_even_when_the_end_record_says_little():
+    # The end record says 5 entries; a ZIP64 record and its locator before it say 3000, and
+    # zipfile believes them: they are what is checked.
+    data = many_entries(3000)
+    end = len(data) - 22
+    record = data[end:]
+    directory = int.from_bytes(record[12:16], "little")
+    start = int.from_bytes(record[16:20], "little")
+    zip64 = (
+        b"PK\x06\x06"
+        + (44).to_bytes(8, "little")
+        + (45).to_bytes(2, "little") * 2
+        + bytes(8)
+        + (3000).to_bytes(8, "little") * 2
+        + directory.to_bytes(8, "little")
+        + start.to_bytes(8, "little")
+    )
+    locator = b"PK\x06\x07" + bytes(4) + end.to_bytes(8, "little") + (1).to_bytes(4, "little")
+    lying = bytearray(record)
+    lying[8:12] = (5).to_bytes(2, "little") * 2
+    lying[12:16] = (46 * 5).to_bytes(4, "little")
+    forged = data[:end] + zip64 + locator + bytes(lying)
+    assert len(zipfile.ZipFile(io.BytesIO(forged)).infolist()) == 3000
+    with pytest.raises(safeio.LimitError, match="more than 2,000 files"):
+        safeio.open_zip(forged, max_entries=2000)
+    # An honest archive under the limit opens as before.
+    assert len(safeio.open_zip(many_entries(100), max_entries=2000).infolist()) == 100
+
+
+def test_an_end_record_at_the_far_edge_of_the_search_is_checked():
+    # 65,536 bytes after the end record put it 65,558 bytes before the end of the file: the
+    # first byte older releases of zipfile search, one byte before what newer ones search
+    # (from 3.13, and from some patch releases of 3.12 and earlier). Whichever zipfile reads
+    # it, all 3000 entries or none, Vigie counts the entries before it does.
+    data = many_entries(3000) + bytes(1 << 16)
+    assert data.rfind(b"PK\x05\x06") == len(data) - 65_558
+    with contextlib.suppress(zipfile.BadZipFile):
+        assert len(zipfile.ZipFile(io.BytesIO(data)).infolist()) == 3000
+    with pytest.raises(safeio.LimitError, match="more than 2,000 files"):
+        safeio.open_zip(data, max_entries=2000)
+
+
 def test_too_many_shared_strings_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(q, "MAX_SHARED_STRINGS", 1000)
     shared = "<si><t>s</t></si>" * 1001
@@ -211,6 +276,39 @@ def test_doctype_in_utf16_is_refused(tmp_path):
         f'<worksheet xmlns="{MAIN}"><sheetData/></worksheet>'
     )
     refused(workbook(tmp_path / "dtd16.xlsx", part.encode("utf-16")), "DOCTYPE")
+
+
+# Past the 4 KiB of the first chunk that are checked as bytes, the parser refuses a DOCTYPE
+# itself, at its start, before any entity of it is declared (safeio._Records.doctype).
+LAUGHS = '<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+BY_THE_PARSER = "declares a DOCTYPE, which a workbook never does"
+
+
+def late_doctype(padding: int, encoding: str = "UTF-8") -> str:
+    """A part whose DOCTYPE comes after ``padding`` characters of comment in its prolog."""
+    return (
+        f'<?xml version="1.0" encoding="{encoding}"?><!--{"x" * padding}-->{LAUGHS}'
+        f'<worksheet xmlns="{MAIN}"><sheetData><row r="1">{cell("A1", "&b;")}</row>'
+        "</sheetData></worksheet>"
+    )
+
+
+@pytest.mark.parametrize("padding", [5_000, 70_000], ids=["after 4 KiB", "after the 1st chunk"])
+def test_a_doctype_past_the_first_bytes_is_refused_by_the_parser(tmp_path, padding):
+    part = late_doctype(padding).encode()
+    refused(workbook(tmp_path / "late.xlsx", part), BY_THE_PARSER)
+
+
+def test_a_doctype_fed_in_tiny_chunks_is_refused_by_the_parser():
+    part = late_doctype(10).encode()
+    chunks = [part[n : n + 3] for n in range(0, len(part), 3)]
+    with pytest.raises(safeio.LimitError, match=BY_THE_PARSER):
+        list(safeio.xml_records(chunks, f"{{{MAIN}}}row"))
+
+
+def test_a_late_doctype_in_utf16_is_refused_by_the_parser(tmp_path):
+    part = late_doctype(5_000, "UTF-16").encode("utf-16")
+    refused(workbook(tmp_path / "late16.xlsx", part), BY_THE_PARSER)
 
 
 def test_deep_nesting_is_refused(tmp_path):
@@ -695,3 +793,18 @@ def test_long_system_prompts_of_many_sessions_stay_within_a_budget(monkeypatch):
     echo = {**AGENT_RECORD, "session_id": "s-59", "type": "response", "content": prompt[:5000]}
     events = reader.read_line(json.dumps(echo), origin="a:echo", warnings=warnings)
     assert events[0].get("system_prompt_echo") == "true"
+
+
+def test_the_threat_model_states_the_limits_of_links_and_convictions_files():
+    from vigie.assess import convictions, links
+
+    text = (Path(__file__).parents[1] / "docs" / "threat-model.md").read_text(encoding="utf-8")
+    rows = {line.split(" | ")[0]: line for line in text.splitlines() if line.startswith("| ")}
+    (links_row,) = (row for name, row in rows.items() if "--links" in name)
+    (convictions_row,) = (row for name, row in rows.items() if "--convictions" in name)
+    assert f"at most {links.MAX_FILE_BYTES // MB} MB per file" in links_row
+    assert f"{links.MAX_RECORDS:,} links" in links_row
+    assert f"at most {convictions.MAX_FILE_BYTES // MB} MB" in convictions_row
+    assert f"{convictions.MAX_CONVICTIONS:,} convictions" in convictions_row
+    assert f"depth {safeio.MAX_JSON_DEPTH}" in links_row
+    assert f"{safeio.MAX_JSON_CONTAINERS:,} objects and arrays" in links_row

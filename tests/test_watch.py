@@ -182,7 +182,7 @@ def test_live_and_final_report(tmp_path, auth_log):
     assert ">events analyzed</span>" in html
     watcher.write_report(live=False)
     html = watcher.report_path.read_text(encoding="utf-8")
-    assert "http-equiv" not in html
+    assert 'http-equiv="refresh"' not in html
     assert "ran from 2024-03-11 00:00:00Z to 2024-03-11 00:00:00Z" in html
     assert not list(watcher.report_path.parent.glob(".*.tmp"))
 
@@ -210,7 +210,7 @@ def test_run_writes_the_final_report_on_ctrl_c(tmp_path):
     watcher, _ = make_watcher(tmp_path, [source])
     watcher.run(interval=0)
     assert source.closed
-    assert "http-equiv" not in watcher.report_path.read_text(encoding="utf-8")
+    assert 'http-equiv="refresh"' not in watcher.report_path.read_text(encoding="utf-8")
 
 
 # --- Command line --------------------------------------------------------------------
@@ -378,3 +378,34 @@ def test_plain_console_prints_plain_lines(tmp_path, auth_log):
     printed = console.out.getvalue()
     assert "\033" not in printed
     assert "MEDIUM        SSH Brute Force  [T1110.001]" in printed
+
+
+def test_warnings_are_made_like_a_list():
+    assert watch.Warnings() == [] and watch.Warnings(["a", "b"]) == ["a", "b"]
+    kept = watch.Warnings(iter(["a", "b", "c", "d"]), limit=2)
+    assert kept == ["a", "b", "2 more warnings not kept (the first 2 are above)"]
+    assert kept.limit == 2 and kept.dropped == 2
+    copied = type(kept)(kept)  # what copying a list by its type does
+    assert copied[:2] == ["a", "b"] and copied.limit == watch.MAX_WARNINGS
+
+
+def test_a_watch_keeps_a_bounded_number_of_warnings(tmp_path, monkeypatch):
+    # A log malformed on every line, followed for days: the warnings stop growing.
+    monkeypatch.setattr(watch, "MAX_WARNINGS", 5)
+    path = tmp_path / "agent.jsonl"
+    path.write_text("", encoding="utf-8")
+    source = FileSource(path, "agentlog")
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("not json\n" * 1000)
+    source.poll(NOW)
+    warnings = source.report.warnings
+    assert len(warnings) == 6
+    assert warnings[-1] == "995 more warnings not kept (the first 5 are above)"
+    # The count of lines skipped for their length still appears, and stays up to date.
+    monkeypatch.setitem(watch.LINE_LIMITS, "agentlog", 100)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("x" * 200 + "\n" + "not json\n" + "y" * 300 + "\n")
+    source.poll(NOW)
+    assert len(warnings) == 7
+    assert "2 lines longer than 100 bytes skipped (first at line 1001)" in warnings[5]
+    assert warnings[-1] == "996 more warnings not kept (the first 5 are above)"

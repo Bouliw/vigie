@@ -8,7 +8,16 @@ var VigieApp = (function () {
   var T = VigieI18n.t;
   var $ = function (sel, scope) { return (scope || doc).querySelector(sel); };
   var reduced = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var TOKEN = $('meta[name="vigie-token"]').getAttribute("content");
+  // The token comes once, in the page that answered the bootstrap code of the address Vigie
+  // opened; a later load of the page (a reload, another tab) finds it in this origin's
+  // storage. The address loses its code, so a reload never tries it again.
+  var tokenMeta = $('meta[name="vigie-token"]');
+  var TOKEN = tokenMeta.getAttribute("content") || "";
+  try {
+    if (TOKEN) { localStorage.setItem("vigie-token", TOKEN); } else { TOKEN = localStorage.getItem("vigie-token") || ""; }
+  } catch (e) { /* storage blocked: this page keeps the token it was given */ }
+  tokenMeta.parentNode.removeChild(tokenMeta);
+  if (/[?&]code=/.test(location.search)) { history.replaceState(null, "", "/" + location.hash); }
   var MAX_UPLOAD = Number($('meta[name="vigie-max-upload"]').getAttribute("content"));
   var CONFIG = JSON.parse(doc.getElementById("vigie-i18n").textContent);
   var fmt = function (n) { return VigieI18n.num(Number(n || 0), 0); };
@@ -75,14 +84,12 @@ var VigieApp = (function () {
     themeBtn.removeAttribute("data-i18n-attr");
   }
   var FRAMES = ["#report-frame", "#assess-frame"];
+  // The frames are sandboxed in an origin of their own: they get the theme and the
+  // language by message, from this window only (FRAMED_SCRIPT in ui/server.py).
   function syncFrame(frame) {
-    try {
-      var d = frame.contentDocument, w = frame.contentWindow;
-      if (!d || !d.documentElement) { return; }
-      var t = root.getAttribute("data-theme");
-      if (t) { d.documentElement.setAttribute("data-theme", t); }
-      if (w.VigieI18n) { w.VigieI18n.set(VigieI18n.lang(), VigieI18n.sources(), true); }
-    } catch (e) { /* the frame is about:blank or still loading */ }
+    if (frame.getAttribute("data-path") && frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: "vigie-theme", theme: theme(), lang: VigieI18n.lang(), sources: VigieI18n.sources() }, "*");
+    }
   }
   themeBtn.addEventListener("click", function () {
     var next = theme() === "dark" ? "light" : "dark";
@@ -90,6 +97,7 @@ var VigieApp = (function () {
     try { localStorage.setItem("vigie-theme", next); } catch (e) { /* storage blocked */ }
     syncTheme();
     FRAMES.forEach(function (sel) { syncFrame($(sel)); });
+    if (watch) { $("#w-report").href = liveReport(watch.id); }
   });
   syncTheme();
   function saveLanguage(lang, sources) {
@@ -102,6 +110,18 @@ var VigieApp = (function () {
     renderRecent();
     relabel();
   });
+
+  // ---- Frames: the report and the assessment, sandboxed in an origin of their own ----
+  // They get the theme in their address, then in messages. A sandboxed frame has no origin
+  // a message could be addressed to, hence "*": only the theme, the language and the guided
+  // tour's questions about the page's layout go this way; answers to the report's questions
+  // go on the port each question brings.
+  function showIn(frame, path) {
+    if (frame.getAttribute("data-path") === path) { return; }
+    frame.removeAttribute("data-loaded");
+    frame.setAttribute("data-path", path);
+    frame.setAttribute("src", path + "?theme=" + theme());
+  }
 
   var toastEl = $("#toast");
   var toastTimer = 0;
@@ -173,8 +193,9 @@ var VigieApp = (function () {
     return new Promise(function (resolve) {
       var tries = 0;
       (function poll() {
-        var ready = false;
-        try { ready = frame.contentDocument && frame.contentDocument.readyState === "complete" && frame.contentWindow.location.href !== "about:blank"; } catch (e) { ready = false; }
+        var ready;
+        // The frames are sandboxed: their document cannot be read, their load event can.
+        ready = frame.hasAttribute("data-loaded");
         if (ready || ++tries > 100) { resolve(); return; }
         setTimeout(poll, 60);
       })();
@@ -538,9 +559,7 @@ var VigieApp = (function () {
       counts.replaceWith(countsLine(entry.counts, false));
       $(".result-counts").id = "results-counts";
       $("#assess-report").setAttribute("href", "#/assess/" + entry.id);
-      var frame = $("#report-frame");
-      var src = "/reports/" + entry.id + "/report.html";
-      if (frame.getAttribute("src") !== src) { frame.setAttribute("src", src); }
+      showIn($("#report-frame"), "/reports/" + entry.id + "/report.html");
       show("results");
     };
     var known = findEntry(id);
@@ -564,7 +583,35 @@ var VigieApp = (function () {
     if (update) { showUpdate(update); }
   }
   FRAMES.forEach(function (sel) {
-    $(sel).addEventListener("load", function () { syncFrame($(sel)); });
+    $(sel).addEventListener("load", function () {
+      if ($(sel).getAttribute("data-path")) { $(sel).setAttribute("data-loaded", ""); }
+      syncFrame($(sel));
+    });
+  });
+  $("#report-frame").addEventListener("load", function () {
+    var frame = $("#report-frame");
+    // The report shows its "Ask about this alert" boxes once the app says it answers them.
+    if (frame.getAttribute("data-path") && frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: "vigie-app", ask: true }, "*");
+    }
+  });
+  // Questions from the report frame: the app sends them with its token, for the report it
+  // shows there, and posts the answer back on the port that came with the question, which
+  // only the page that asked holds (never to the frame's window, whatever it shows by then).
+  // Nothing else is accepted from a frame, but the guided tour's replies (_tour.js.j2).
+  window.addEventListener("message", function (event) {
+    var frame = $("#report-frame");
+    var data = event.data;
+    if (!current || event.source !== frame.contentWindow || event.origin !== "null" || !data || data.type !== "vigie-ask") { return; }
+    var port = event.ports && event.ports.length === 1 ? event.ports[0] : null;
+    if (!port || typeof data.alert !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(data.alert) ||
+        typeof data.question !== "string" || !data.question.trim() || data.question.length > 1000) { return; }
+    var lang = typeof data.lang === "string" && /^[a-z]{2}$/.test(data.lang) ? data.lang : undefined;
+    // The report closes the channel once it has the answer.
+    var reply = function (message) { message.type = "vigie-answer"; port.postMessage(message); };
+    api("POST", "/api/reports/" + current.id + "/ask", { alert: data.alert, question: data.question, lang: lang })
+      .then(function (answer) { reply({ ok: true, answer: answer }); })
+      .catch(function (err) { reply({ ok: false, status: err.status || 0, code: err.code, args: err.args, error: String(err.message || err) }); });
   });
   $("#open-browser").addEventListener("click", function () {
     if (!current) { return; }
@@ -591,7 +638,7 @@ var VigieApp = (function () {
     if (id && !entry) { loadState().then(function () { assessEntry = findEntry(id) || null; assessTexts(assessEntry); }); }
     assessEntry = entry || null;
     assessTexts(assessEntry);
-    if (frame.getAttribute("src") !== src) { frame.setAttribute("src", src); }
+    showIn(frame, src);
     show("assess");
   }
 
@@ -623,7 +670,7 @@ var VigieApp = (function () {
     $("#feed-empty").hidden = false;
     $("#w-label").textContent = label;
     $("#w-state").textContent = T("app.watch.watching");
-    $("#w-report").href = "/watches/" + id + "/report.html";
+    $("#w-report").href = liveReport(id);
     $("#statusbar").classList.remove("is-paused", "is-stopped");
     syncPause();
     var source = new EventSource("/api/watches/" + id + "/events");
@@ -669,6 +716,8 @@ var VigieApp = (function () {
     $("#w-stop").innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>';
     $("#w-stop").appendChild(doc.createTextNode(T("app.watch.again")));
   }
+  // The live report opens in a tab of its own, sandboxed: its address carries the theme.
+  function liveReport(id) { return "/watches/" + id + "/report.html?theme=" + theme(); }
   function syncPause() {
     var b = $("#w-pause");
     if (watch && watch.stopped) { return; }
