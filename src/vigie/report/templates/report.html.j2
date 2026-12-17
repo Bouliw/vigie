@@ -55,7 +55,7 @@
           <tbody>
           {% for source in g.sources %}
           {% if source.skipped_before %}<tr class="gap"><td colspan="6">{{ t("report.sources.gap", n=source.skipped_before) }}</td></tr>{% endif %}
-          <tr data-id="{{ s.row_ids[loop.index0] }}" data-alerts="{{ 0 if source.card else source.alert_count }}"><td>{{ key_text(source.key) }}</td><td class="num">{{ number(source.alert_count) }}</td><td class="num">{{ number(source.event_count) }}</td><td class="time">{{ source.first_seen | ts }}</td><td class="time">{{ source.last_seen | ts }}</td><td>{% if source.card %}<a href="#{{ s.links[source.card] }}">{{ t("report.sources.link") }}</a>{% else %}<span class="muted">{{ t("report.sources.none") }}</span>{% endif %}</td></tr>
+          <tr data-id="{{ s.row_ids[loop.index0] }}" data-alerts="{{ source.alert_count }}"><td>{{ key_text(source.key) }}</td><td class="num">{{ number(source.alert_count) }}</td><td class="num">{{ number(source.event_count) }}</td><td class="time">{{ source.first_seen | ts }}</td><td class="time">{{ source.last_seen | ts }}</td><td>{% if source.card %}<a href="#{{ s.links[source.card] }}">{{ t("report.sources.link") }}</a>{% else %}<span class="muted">{{ t("report.sources.none") }}</span>{% endif %}</td></tr>
           {% endfor %}
           </tbody></table></div>
           {% if g.unlisted %}<p class="note">{% if g.unlisted_first == g.unlisted_last %}{{ t("report.sources.unlisted_at", n=g.unlisted, when=g.unlisted_first | ts, max=sources_per_rule) }}{% else %}{{ t("report.sources.unlisted", n=g.unlisted, first=g.unlisted_first | ts, last=g.unlisted_last | ts, max=sources_per_rule) }}{% endif %} {{ every_alert(elsewhere) }}</p>{% endif %}
@@ -261,7 +261,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   {% if a.number in view.sources %}{% set s = view.sources[a.number] %}{{ sources_card(s.group, s, r.elsewhere) }}{% endif %}
   {% set card = view.cards[loop.index0] %}
   {% set n_techniques = (a.attack.techniques | length) + (a.atlas.techniques | length) %}
-  <article class="card sev-{{ a.rule.level }}{% if a.grouped %} grouped-card{% endif %}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}"{% if a.grouped %} data-alerts="{{ a.alert_count }}"{% endif %} aria-labelledby="{{ card.anchor }}-t">
+  <article class="card sev-{{ a.rule.level }}{% if a.grouped %} grouped-card{% endif %}" id="{{ card.anchor }}" data-level="{{ a.rule.level }}" data-rule="{{ a.rule.id }}" data-techniques="{{ card.techniques }}" data-tactics="{{ card.tactics }}" data-frameworks="{{ card.frameworks }}" data-hosts="{{ a.hosts | join(' ') }}"{% if a.grouped %} data-alerts="{{ a.alert_count }}"{% endif %} data-line="{{ card.line }}" aria-labelledby="{{ card.anchor }}-t">
     <div class="card-head">
       <div>
         <div class="card-line"><span class="badge">{{ lvl(a.rule.level) }}</span> <h3 class="card-title" id="{{ card.anchor }}-t">{{ rule_title(a.rule) }}</h3>{% if a.grouped %} <span class="alerts-pill">{{ t("report.card.n_alerts", n=a.alert_count) }}</span>{% endif %}</div>
@@ -429,7 +429,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
   <thead><tr><th>{{ t("report.rules.severity") }}</th><th>{{ t("report.rules.rule") }}</th><th>{{ t("report.rules.alerts") }}</th><th>{{ t("report.rules.first_seen") }}</th><th>{{ t("report.rules.last_seen") }}</th></tr></thead>
   <tbody>
   {% for s in r.rules %}
-  <tr class="sev-{{ s.rule.level }}" data-level="{{ s.rule.level }}"><td><span class="badge">{{ lvl(s.rule.level) }}</span></td><td><button type="button" class="rule-link" data-rule="{{ s.rule.id }}" disabled>{{ rule_title(s.rule) }}</button>{% if s.rule.kind == "correlation" %} <span class="muted">{{ t("report.card.correlation") }}</span>{% endif %}</td>
+  <tr class="sev-{{ s.rule.level }}" data-level="{{ s.rule.level }}" data-rule="{{ s.rule.id }}" data-alerts="{{ s.alert_count }}"><td><span class="badge">{{ lvl(s.rule.level) }}</span></td><td><button type="button" class="rule-link" data-rule="{{ s.rule.id }}" disabled>{{ rule_title(s.rule) }}</button>{% if s.rule.kind == "correlation" %} <span class="muted">{{ t("report.card.correlation") }}</span>{% endif %}</td>
   <td class="num">{{ number(s.alert_count) }}</td><td class="time">{{ s.first_seen | ts }}</td><td class="time">{{ s.last_seen | ts }}</td></tr>
   {% endfor %}
   </tbody></table></div>

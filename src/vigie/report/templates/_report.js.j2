@@ -102,13 +102,18 @@
     try {
       var session = window.sessionStorage;
       session.getItem(KEY);
-      return { get: function () { return session.getItem(KEY); }, set: function (v) { session.setItem(KEY, v); } };
+      return {
+        get: function () { return session.getItem(KEY); },
+        set: function (v) { session.setItem(KEY, v); },
+        drop: function () { session.removeItem(KEY); }
+      };
     } catch (e) {
       return {
         get: function () {
           try { var all = JSON.parse(window.name || "{}"); return typeof all[KEY] === "string" ? all[KEY] : null; } catch (x) { return null; }
         },
-        set: function (v) { var all = {}; all[KEY] = v; window.name = JSON.stringify(all); }
+        set: function (v) { var all = {}; all[KEY] = v; window.name = JSON.stringify(all); },
+        drop: function () { window.name = ""; }
       };
     }
   })();
@@ -116,11 +121,17 @@
   try { saved = JSON.parse(store.get() || "null"); } catch (e) { saved = null; }
   if (!saved || typeof saved !== "object") { saved = null; }
   var returning = !!(refresh && saved && saved.live);
-  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, seen: {}, lines: {}, paused: false };
+  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, paused: false };
   if (saved) {
-    ["levels", "q", "fw", "facet", "open", "seen", "lines", "paused"].forEach(function (k) {
+    ["levels", "q", "fw", "facet", "open", "paused"].forEach(function (k) {
       if (saved[k] !== undefined && saved[k] !== null) { state[k] = saved[k]; }
     });
+  }
+  // What a live page keeps of itself for the next reload (see "Live reload"): a function
+  // of ``lean``, true for the small part only.
+  var memory = null;
+  function put(copy) {
+    try { store.set(JSON.stringify(copy)); return true; } catch (e) { return false; }
   }
   function save(extra) {
     var copy = {};
@@ -128,7 +139,16 @@
     copy.live = !!refresh;
     copy.y = window.scrollY;
     if (extra) { Object.keys(extra).forEach(function (k) { copy[k] = extra[k]; }); }
-    try { store.set(JSON.stringify(copy)); } catch (e) { /* private mode */ }
+    if (memory) { copy.mem = memory(false); }
+    if (put(copy)) { return; }
+    // Too large for the storage of the tab (a flood of lines): without its lines, which
+    // the next reload then marks none of, rather than all.
+    if (memory) {
+      copy.mem = memory(true);
+      if (put(copy)) { return; }
+    }
+    // An older state would mark old alerts as new again: none is better (or private mode).
+    try { store.drop(); } catch (e) { /* nothing kept */ }
   }
 
   // ---- Theme ----
@@ -753,57 +773,108 @@
     row.classList.add("is-new");
     row.firstElementChild.appendChild(el("span", "new-badge", T("report.live.new")));
   }
-  // The lines of a card's list (a source of a grouped rule, an alert of a grouped card) go
-  // by their data-id, which stays the same when vigie watch rewrites the page: a line is
-  // new because it was not there before, never because the lines around it moved.
-  function markNewLines(card, now, first) {
-    var rows = $$("tr[data-id]", card);
-    if (!rows.length) { return null; }
-    var before = state.lines[card.id];  // none: the card is new, and marked as a whole
-    if (!before || typeof before !== "object") { before = null; }
-    var after = {};
-    var recent = false;
-    var fresh = false;
-    rows.forEach(function (row) {
-      var id = row.getAttribute("data-id");
-      var when = before && typeof before[id] === "number" ? before[id] : (first || !before ? 0 : now);
-      after[id] = when;
-      if (when && now - when < 60000) {
-        markNewLine(row);
-        recent = true;
-        if (when === now) {
-          fresh = true;
-          // An alert per line of a card; a source without a card brings its alerts.
-          newCount += row.hasAttribute("data-alerts") ? Number(row.getAttribute("data-alerts")) : 1;
-        }
-      }
-    });
-    if (recent) { markNew(card, fresh); }
-    return after;
+  // What a live page knows of the page before it, kept in the storage of the tab (see
+  // save): a short fingerprint of each card, line and row it showed, the ones marked new in
+  // the last minute, and the alerts of each rule. Fingerprints, not the ids themselves, so
+  // that a flood of lines stays within the storage; salted for the tab, so that whoever
+  // writes the logs cannot make a new line look like an old one.
+  var ALPHA = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+  function keysOf(text) {
+    var keys = new Set();
+    if (typeof text !== "string") { return keys; }
+    for (var i = 0; i + 6 <= text.length; i += 6) { keys.add(text.substr(i, 6)); }
+    return keys;
   }
   if (refresh) {
     var now = Date.now();
-    var first = !saved || !saved.live;
-    if (!state.lines || typeof state.lines !== "object") { state.lines = {}; }
-    var lines = {};
-    cards.forEach(function (card) {
-      if (!(card.id in state.seen)) {
-        state.seen[card.id] = first ? 0 : now;
-        if (!first) {
-          markNew(card, true);
-          // A new list of sources stands for no alert of its own: its rule's cards count.
-          if (!card.classList.contains("sources-card")) { newCount++; }
-        }
-      } else if (state.seen[card.id] && now - state.seen[card.id] < 60000) {
-        markNew(card, false);
+    var mem = saved && saved.live ? saved.mem : null;
+    if (!mem || typeof mem !== "object" || mem.v !== 1 || typeof mem.salt !== "number" ||
+        typeof mem.at !== "number" || typeof mem.cards !== "string") { mem = null; }
+    var first = !mem;  // the first page of this tab: nothing on it is new
+    var salt = mem ? mem.salt >>> 0 : (window.crypto && crypto.getRandomValues
+      ? crypto.getRandomValues(new Uint32Array(1))[0] : Math.floor(Math.random() * 4294967296));
+    var fp = function (text) {
+      var h = salt;
+      for (var i = 0; i < text.length; i++) { h = Math.imul(h ^ text.charCodeAt(i), 16777619); }
+      h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+      var key = "";
+      for (var j = 0; j < 6; j++) { key += ALPHA.charAt((h >>> (6 * j)) & 63); }
+      return key;
+    };
+    var oldCards = keysOf(mem && mem.cards);
+    // Without the lines of the page before (too many to keep), no line is marked.
+    var oldLines = mem && typeof mem.lines === "string" ? keysOf(mem.lines) : null;
+    var recent = new Map();  // what was marked new in the last minute, and since when
+    if (mem && typeof mem.recent === "string") {
+      for (var i = 0; i + 7 <= mem.recent.length; i += 7) {
+        var age = ALPHA.indexOf(mem.recent.charAt(i + 6));
+        if (age >= 0) { recent.set(mem.recent.substr(i, 6), mem.at - 1000 * age); }
       }
-      var seen = markNewLines(card, now, first);
-      if (seen) { lines[card.id] = seen; }
+    }
+    // When what ``key`` stands for appeared: now if the page before did not have it (nor
+    // ``other``, what it was then), and 0 if it did and is no longer new.
+    var known = function (key) { return oldCards.has(key) || (!!oldLines && oldLines.has(key)); };
+    var since = function (key, other) {
+      if (first) { return 0; }
+      if (known(key) || (other && known(other))) { return recent.get(key) || 0; }
+      return now;
+    };
+    var cardKeys = [], lineKeys = [], marked = new Map();
+    cards.forEach(function (card) {
+      // A card goes by the line of its first alert, the line a card that lists its alerts
+      // gives it: a source whose one alert had a card is not new once it has two, nor its
+      // first alert; nor are the cards of a rule that passes 25 alerts, whose alerts had
+      // a card each.
+      var line = card.getAttribute("data-line");
+      var key = fp("c" + (line || card.id));
+      cardKeys.push(key);
+      var when = since(key, line ? fp(line) : null);
+      var whole = when && now - when < 60000;
+      if (whole) { markNew(card, when === now); marked.set(key, when); }
+      var lined = false, fresh = false;
+      $$("tr[data-id]", card).forEach(function (row) {
+        // A line goes by its id, which stays the same when vigie watch rewrites the page:
+        // it is new because it was not there before, as a line or as the card of its alert,
+        // never because the lines around it moved; a row of a list of sources is new too
+        // when its count of alerts grew.
+        var id = row.getAttribute("data-id");
+        var count = row.getAttribute("data-alerts");
+        var rowKey = fp(count === null ? id : id + "#" + count);
+        lineKeys.push(rowKey);
+        // A new card is marked whole; without the lines of the page before, none is.
+        var at = oldLines && when !== now ? since(rowKey, count === null ? fp("c" + id) : null) : 0;
+        if (at && now - at < 60000) {
+          markNewLine(row);
+          marked.set(rowKey, at);
+          lined = true;
+          if (at === now) { fresh = true; }
+        }
+      });
+      if (lined && !whole) { markNew(card, fresh); }
     });
-    var keep = {};
-    cards.forEach(function (card) { keep[card.id] = state.seen[card.id]; });
-    state.seen = keep;
-    state.lines = lines;
+    // New alerts, rule by rule: those of a card, a line, a source without a line, or no
+    // longer on the page alike.
+    var rules = {};
+    $$("#rules tr[data-rule]").forEach(function (row) {
+      rules[row.getAttribute("data-rule")] = Number(row.getAttribute("data-alerts")) || 0;
+    });
+    var oldRules = mem && mem.rules && typeof mem.rules === "object" ? mem.rules : {};
+    if (!first) {
+      Object.keys(rules).forEach(function (id) {
+        var before = typeof oldRules[id] === "number" ? oldRules[id] : 0;
+        if (rules[id] > before) { newCount += rules[id] - before; }
+      });
+    }
+    var cardText = cardKeys.join(""), linesText = lineKeys.join(""), cardSet = new Set(cardKeys);
+    memory = function (lean) {
+      var at = Date.now();
+      var marks = "";
+      marked.forEach(function (when, key) {
+        var age = Math.max(0, Math.round((at - when) / 1000));
+        if (age < 60 && (!lean || cardSet.has(key))) { marks += key + ALPHA.charAt(age); }
+      });
+      return { v: 1, salt: salt, at: at, cards: cardText, lines: lean ? null : linesText, recent: marks, rules: rules };
+    };
     if ("scrollRestoration" in history) { history.scrollRestoration = "manual"; }
     var banner = $("#live");
     var pauseBtn = $("#pause");

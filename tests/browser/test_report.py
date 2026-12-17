@@ -10,6 +10,7 @@ from flood_logs import (
     decoys_take_every_card,
     lost_in_the_middle,
     new_users,
+    useradd,
 )
 from report.conftest import BRUTE_FORCE_SOURCES, GENERATED_AT
 from report.test_lang import ENGLISH
@@ -273,5 +274,128 @@ def test_a_line_that_says_what_a_list_leaves_out_is_never_a_match(browser, tmp_p
     search(page, decoy(0), "Showing 1 of 2 cards, and 1 source found in the lists of sources")
     assert rows.count() == 1 and decoy(0) in rows.first.text_content()
     assert listing.locator("table.sources tr.gap:not([hidden])").count() == 1
+    assert errors == []
+    context.close()
+
+
+def toast_text(page):
+    page.wait_for_function("() => document.querySelector('#toast').classList.contains('is-on')")
+    return page.locator("#toast span").text_content()
+
+
+def test_a_live_page_marks_the_new_alert_of_a_card_that_had_none_listed(browser, tmp_path):
+    """vigie watch rewrites the page. A source whose one alert had a card gets a second:
+    its card now lists both, and only the second is new; so is a rule that passes its
+    cards per rule. A source without a card is new again when its count grows."""
+    page_file = tmp_path / "report.html"
+    accounts = [
+        useradd(START + timedelta(minutes=i), "web01", f"svc{i}", 2000 + i) for i in range(5)
+    ]
+    second = START + timedelta(minutes=5)
+    first_of = "".join(accounts) + useradd(second, "web02", "first", 3000)
+    live_page(page_of(tmp_path, "one", first_of, cards_per_rule=2), page_file)
+    context, page, errors = opened(browser, page_file)
+    assert page.locator(".new-badge").count() == 0
+    both = first_of + useradd(second + timedelta(minutes=1), "web02", "backdoor", 3001)
+    live_page(page_of(tmp_path, "two", both, cards_per_rule=2), page_file)
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    new_lines = page.locator("table.alert-rows tr.is-new")
+    assert new_lines.count() == 1 and "name=backdoor" in new_lines.first.text_content()
+    assert new_lines.first.locator(".new-badge").count() == 1
+    rows = page.locator("table.sources tr.is-new")  # web02 has 2 alerts now
+    assert rows.count() == 1 and "host = web02" in rows.first.text_content()
+    card = page.locator('article.grouped-card[data-hosts="web02"]')
+    assert card.locator(".card-title + .new-badge").count() == 1
+    # A rule of 25 alerts, a card each, gets a 26th: one card lists them all, the 26th new.
+    live_page(page_of(tmp_path, "u25", new_users(25)), page_file)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator("article.card:not(.sources-card)").count() == 25
+    live_page(page_of(tmp_path, "u26", new_users(26)), page_file)
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    new_lines = page.locator("table.alert-rows tr.is-new")
+    assert new_lines.count() == 1 and "name=svc025" in new_lines.first.text_content()
+    assert page.locator("table.alert-rows tbody tr").count() == 26
+    # A source without a card gets a third alert: its row and its line are new (on a page
+    # of its own, where nothing else is new).
+    flood = decoys_take_every_card()
+    page_file = tmp_path / "decoys.html"
+    live_page(page_of(tmp_path, "decoys", flood), page_file)
+    page.goto(page_file.as_uri())
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator(".new-badge").count() == 0
+    # Appended to the log, as vigie watch reads it, though it happened between two others.
+    third = useradd(START + timedelta(seconds=335), "web01", "third", 2100)
+    grown = flood + third
+    live_page(page_of(tmp_path, "grown", grown), page_file)
+    page.reload()
+    assert toast_text(page) == "1 new alert"
+    rows = page.locator("table.sources tr.is-new")
+    assert rows.count() == 1 and "host = web01" in rows.first.text_content()
+    new_lines = page.locator(".sources-card table.alert-rows tr.is-new")
+    assert new_lines.count() == 1 and "name=third" in new_lines.first.text_content()
+    assert page.locator(".sources-card .card-title + .new-badge").count() == 1
+    assert errors == []
+    context.close()
+
+
+# Storage that holds at most localStorage["quota"] characters a value, as a full one would.
+QUOTA = """(() => {
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    const quota = Number(localStorage.getItem("quota") || "Infinity");
+    if (this === sessionStorage && String(value).length > quota) {
+      throw new DOMException("full", "QuotaExceededError");
+    }
+    return set.call(this, key, value);
+  };
+})();"""
+
+
+def stored(page):
+    return page.evaluate(
+        "() => JSON.parse(sessionStorage.getItem('vigie:' + location.pathname) || 'null')"
+    )
+
+
+def test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new(browser, tmp_path):
+    """A flood of lines can fill the storage of the tab. The page then keeps what is small
+    (its cards and the alerts of each rule) and marks no line, rather than keeping an older
+    state that marks old alerts as new again; past that, it keeps nothing."""
+    page_file = tmp_path / "report.html"
+    live_page(page_of(tmp_path, "u3000", new_users(3000), cards_per_rule=2), page_file)
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US")
+    context.add_init_script(QUOTA)
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(page_file.as_uri())
+    page.evaluate("() => localStorage.setItem('quota', '4000')")
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    kept = stored(page)
+    assert kept["live"] and kept["mem"]["lines"] is None and kept["mem"]["cards"]
+    # The same page again: nothing is new.
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator(".is-new").count() == 0
+    # An alert more: counted, though no line is marked; a new card is still marked.
+    more = new_users(3001) + useradd(START, "db01", "svc", 9000)
+    live_page(page_of(tmp_path, "u3001", more, cards_per_rule=2), page_file)
+    page.reload()
+    assert toast_text(page) == "2 new alerts"
+    assert page.locator("tr.is-new").count() == 0
+    assert page.locator('article.card[data-hosts="db01"] .new-badge').count() == 1
+    # Room for nothing: nothing is kept, and the next page marks nothing.
+    page.evaluate("() => localStorage.setItem('quota', '10')")
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert stored(page) is None
+    live_page(page_of(tmp_path, "u3002", new_users(3002), cards_per_rule=2), page_file)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator(".is-new").count() == 0
     assert errors == []
     context.close()
