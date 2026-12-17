@@ -128,11 +128,12 @@ characters, very long events.
 - Questionnaire, links and convictions text reaches Markdown in two ways:
   `assessment.md`, written by `assess/render.py` with `md`, and the Markdown
   export of the assessment page, built in the browser by
-  `_assess.js.j2:exportMarkdown`. Every value the assessment writes to
-  Markdown is escaped only once that export escapes its values too.
+  `_assess.js.j2:exportMarkdown` with the page's own `md`, which escapes the
+  same characters. Both escape every value they write.
 - Tests: `test_hostile_files.py:test_log_fields_cannot_inject_markup_into_reports`,
   `test_questionnaire_cells_cannot_break_out_of_the_assessment_page`,
-  `test_assess.py:test_page_text_is_escaped`.
+  `test_assess.py:test_page_text_is_escaped`,
+  `test_the_markdown_the_page_exports_escapes_what_assessment_md_escapes`.
 
 ### 5. Escape sequences and hidden characters in what the analyst reads
 
@@ -357,6 +358,16 @@ would run with the user's rights.
 - **Limits refuse some large legitimate files**, such as a workbook sheet over
   200,000 rows or a JSON line over 8 MiB. Each refusal or skipped line is named
   in an error or a warning, never silent.
+- **A watch keeps every alert it raised.** `watch.py:Watcher.alerts` has no
+  bound, and the live report is rebuilt from it: a log that matches a rule on
+  every line (an SSH server facing the internet, followed with
+  `--min-level low`) makes a watch of days use more memory and rewrite a
+  larger page. Each alert holds only the events behind it, never the others.
+  Keeping the first alerts of each rule and counting the rest would leave the
+  page's counts, filters and summaries out of step with its cards, until the
+  report and the page learn to show alerts that were counted but not kept.
+  Restarting a long watch starts it from an empty report; a higher
+  `--min-level` keeps the page smaller, not the memory.
 - **Rules can use regular expressions that are slow on long fields.** A log
   field of hundreds of kilobytes, built to defeat such a rule, can slow an
   analysis down. The line limits bound the worst case, but do not make it
