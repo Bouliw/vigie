@@ -245,32 +245,31 @@ explanation, in either language.
 organizations to explore: a bank, a hospital and a manufacturer, each with its
 logs and a maturity questionnaire already answered.
 
-**Brand packs.** An organization can dress the app, the reports and the
-assessment pages in its own colors, font and logo, in light and dark mode,
-without touching Vigie. A pack is a folder with a `pack.json` and the logo
-files it names:
+**Packs.** An organization can dress the app, the reports and the assessment
+pages in its own colors, font and logo, in light and dark mode, open them in its
+language, reword them or add a language, without touching Vigie: the theme of a
+pack ([A team's own settings: packs](#a-teams-own-settings-packs)):
 
 ```json
 {
-  "name": "Example Corp",
   "light": {"accent": "#0b5fff", "paper": "#f6f6f6", "ink": "#000000"},
   "dark": {"accent": "#7fb0ff", "paper": "#0b1a33", "ink": "#ffffff"},
   "font": "\"Example Sans\", \"Segoe UI\", Arial, sans-serif",
-  "logo": "logo.svg",
-  "logo_dark": "logo-white.svg",
-  "lang": "fr"
+  "logo": "theme/logo.svg",
+  "logo_dark": "theme/logo-white.svg"
 }
 ```
 
-Every key is optional; `light` and `dark` override the color tokens of the
-pages by name ([`_tokens.css.j2`](src/vigie/report/templates/_tokens.css.j2)),
-and `lang` is the language the app and the pages open in, unless `--lang` or
-the reader chooses another.
-`vigie ui`, `analyze`, `demo`, `watch` and `assess` take `--pack PATH`; without
-it, Vigie looks at `VIGIE_PACK`, then at a `pack` folder in its data folder.
+`light` and `dark` override the color tokens of the pages by name
+([`_tokens.css.j2`](src/vigie/report/templates/_tokens.css.j2)), and the pack's
+`default_locale` is the language the app and the pages open in, unless `--lang`
+or the reader chooses another. `vigie ui`, `analyze`, `demo`, `watch`, `assess`,
+`web build` and `mcp` take `--pack PATH`; without it, Vigie looks at `VIGIE_PACK`,
+then at a `pack` folder in its data folder, then at the pack bundled in the app.
 Vigie ships none. A pack is data, never code: every value is checked (colors
-only, font names only, logos shown as images, 256 KB at most) and contrasts
-below 4.5:1 are reported when it is loaded.
+only, font names only, logos shown as images, 256 KB at most, texts with their
+placeholders and no markup of their own) and contrasts below 4.5:1 are reported
+when it is loaded.
 
 **Accessibility.** The app, the tour, the report and the assessment aim at
 WCAG 2.1 AA: keyboard throughout, visible focus, a screen reader told where
@@ -579,12 +578,14 @@ through every stage: read it with the people who know the systems.
 ### Reuse the mappings people checked
 
 Mapping a questionnaire from its wording (`--map`) is a reading aid that
-someone checks. Once checked, keep it: the page exports the mappings of a
-questionnaire as a library (Export, *Mappings to MITRE, for a library*), a CSV
-with one row per control wording, its MITRE ids, who validated it and when.
-Give it back with `--mappings` (repeatable): a control whose title is in the
-library takes the validated mapping, shown solid with who validated it, and only
-the others are mapped from their words.
+someone checks. Once checked, keep it: the page exports the links of a
+questionnaire and their review as a mapping library (Export, *Mapping review*),
+one row per link with who validated it, when and why. Give it back with
+`--links` or `--mappings` (the same option, repeatable), or put it in a pack:
+its links come first, kept with who validated them, and only the controls it
+does not map are mapped from their words. A library of control wordings in the
+older wide format (`control`, `mitigations`, `techniques`, `validated_by`,
+`validated_on`) is read too.
 
 ```bash
 vigie assess audit.xlsx --map --mappings checked-mappings.csv
@@ -593,25 +594,28 @@ vigie assess audit.xlsx --map --mappings checked-mappings.csv
 ### A team's own settings: packs
 
 A team that uses Vigie in its engagements can keep its settings in a pack,
-without changing Vigie: the colors, fonts, logo and PowerPoint template of the
-client report, translations of the page, its interview questionnaires, its
-library of validated mappings, presets (a rule, a threat profile, the ATLAS
-view and a questionnaire, for a kind of assessment) and files to hand out. A
-pack is a folder or a .zip of data only (JSON, CSV, Excel, PNG, PowerPoint):
-Vigie checks every file and never runs anything from it. [`examples/pack`](examples/pack)
-is a complete one to copy; [`docs/packs.md`](docs/packs.md) describes every
-file.
+without changing Vigie: the colors, font and logo of the app, the reports and
+the assessment page, the colors, fonts, logo and PowerPoint template of the
+client report, its own wording of the pages or a language of its own, its
+interview questionnaires, its mapping library, presets (a rule, a threat
+profile, the ATLAS view and a questionnaire, for a kind of assessment) and
+files to hand out. A pack is a folder or a .zip with a `vigie-pack.json`, of
+data only (JSON, CSV, Excel, PNG, SVG, JPEG, PowerPoint): Vigie checks every
+file and never runs anything from it. [`examples/pack`](examples/pack) is a
+complete one to copy; [`docs/packs.md`](docs/packs.md) describes every file.
 
 ```bash
 vigie pack check ./my-pack                        # what it holds, what is wrong
 vigie assess --pack ./my-pack --preset ransomware-review
 vigie ui --pack ./my-pack                         # or set VIGIE_PACK once
-vigie pack messages fr.json --from my-pack/locales/fr.json   # the text left to translate
+vigie pack messages de.json --from my-pack/locales/de.json   # the texts to give
+vigie mcp --pack ./my-pack --allow-dir ./audits   # its mapping library for the MCP tools
 ```
 
-With a pack, the page shows its logo and accent color, a switch between
-English and the pack's languages, its presets, and its questionnaires and files
-to download.
+With a pack, every page wears its colors, font and logo, its languages join
+the language menu, and the assessment page shows its presets, its
+questionnaires and files to download, and builds the client report with its
+theme and PowerPoint template.
 
 ### The web version
 
@@ -628,8 +632,9 @@ in the browser, so a questionnaire typed or imported in it never reaches the
 server. Its Content Security Policy (`default-src 'none'`, `connect-src 'none'`,
 and the hash of each of its own scripts) forbids it to load or send anything and
 to run any other script; `_headers` and `security-headers.conf` give the same
-policy and the usual headers for the server. Every page Vigie writes now carries
-the hashes of its scripts in its policy, the reports of `vigie assess` included.
+policy and the usual headers for the server. The assessment page carries the
+hashes of its scripts in its policy wherever it is written, by `vigie assess` and
+in the app included.
 
 ## Use it from an AI agent (MCP)
 
@@ -700,8 +705,9 @@ injection), so the server treats its arguments as untrusted data:
 Only stdio is offered: an HTTP endpoint without authentication would let any program
 of the machine read the allowed folders through it.
 
-With `--pack` (or `VIGIE_PACK`) and `--mappings`, `assess` and `map_controls` take the
-mappings a team has validated before mapping from words, and use the pack's extra words.
+With `--pack` (or `VIGIE_PACK`) and `--mappings` (a mapping library, as `vigie assess
+--links` reads it), `assess` and `map_controls` take the links a team has validated
+before mapping from words, and use the pack's extra words.
 
 ## Installation
 
@@ -743,8 +749,8 @@ Report: report/report.html, report/report.md
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |
 | `--tz ZONE` | Time zone of classic syslog lines, for example `Europe/Berlin` (default `UTC`) |
 | `--open` | Open the HTML report in the browser when the analysis is done |
-| `--lang en\|fr` | Language the HTML report is written in (default: the brand pack's, else `en`); the page switches language itself |
-| `--pack PATH` | Brand pack for the HTML report (see [brand packs](#guided-tour-french-and-english-help-on-every-word)) |
+| `--lang LANG` | Language the HTML report is written in: `en`, `fr`, or one a pack adds (default: the pack's, else `en`); the page switches language itself |
+| `--pack PATH` | Pack for the HTML report: its colors, font, logo and languages (see [packs](#a-teams-own-settings-packs)) |
 | `--plain` | Plain text output, without colors or animation |
 
 On a terminal, Vigie shows a progress line while it reads the logs, then a

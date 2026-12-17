@@ -1,10 +1,12 @@
 # Packs
 
-A pack holds a team's own settings for Vigie: how its client reports look,
-the language of the assessment page, the questionnaires it interviews with,
-the mappings to MITRE its experts have checked, and presets for the kinds of
-assessment it runs. The core of Vigie stays the same for everyone; a pack is
-data only, and Vigie never runs anything from it.
+A pack holds a team's own settings for Vigie: the colors, font and logo of the
+app, the reports and the assessment page, how its client reports look, the
+language the pages open in and its own wording or languages, the questionnaires
+it interviews with, the mappings to MITRE its experts have checked, and presets
+for the kinds of assessment it runs. The core of Vigie stays the same for
+everyone; a pack is data only, and Vigie never runs anything from it. Vigie
+ships none.
 
 [`examples/pack`](../examples/pack) is a complete pack to copy.
 
@@ -12,28 +14,42 @@ data only, and Vigie never runs anything from it.
 
 | Where | How |
 |---|---|
-| Command line | `--pack PATH` on `vigie assess`, `vigie ui` and `vigie web build` |
+| Command line | `--pack PATH` on `vigie ui`, `analyze`, `demo`, `watch`, `assess`, `web build` and `mcp` |
 | Everywhere on a computer | the `VIGIE_PACK` environment variable |
+| For one user | a `pack` folder (or `pack.zip`) in Vigie's data folder |
 | A standalone app | built with the pack inside (`VIGIE_BUNDLE_PACK=path` when running the PyInstaller spec) |
 
-`--pack` wins over `VIGIE_PACK`, which wins over a bundled pack.
+Vigie takes the first of these: `--pack`, then `VIGIE_PACK`, then the data
+folder's pack, then the one bundled in the app. A pack named by `--pack` or
+`VIGIE_PACK`, or bundled, that cannot be used stops the command with the reason;
+one in the data folder is left aside with a warning, so that a bad file there
+never stops Vigie. The pages are written in the pack's `default_locale` unless
+`--lang` (or, in the app, the user's choice) says otherwise.
 
 ```bash
 vigie pack check ./my-pack            # what it holds; --strict also fails on warnings
+vigie pack messages fr.json --from my-pack/locales/fr.json   # the texts to translate
+vigie ui --pack ./my-pack             # the app, its reports and its assessment pages
 vigie assess --pack ./my-pack --preset ransomware-review
 vigie assess --pack ./my-pack --questionnaire short-interview -o out
 vigie web build --pack ./my-pack -o site
+vigie mcp --pack ./my-pack --allow-dir ./audits   # the MCP tools take its mapping library
 ```
+
+An earlier, unreleased design read a `pack.json`: a folder that holds one
+without a `vigie-pack.json` is refused with how to convert it (its `name` and
+`lang` go to the manifest as `name` and `default_locale`, its colors, font and
+logos to the theme).
 
 ## Layout
 
 ```
 my-pack/
   vigie-pack.json          the manifest
-  theme/theme.json         colors, fonts, logo, footer, PowerPoint template
+  theme/theme.json         colors, font and logos of the pages; client report theme
   theme/logo.png
   theme/template.pptx      optional
-  locales/fr.json          one file per language
+  locales/fr.json          texts by key, one file per language
   questionnaires/*.csv     or .xlsx, .json: the formats vigie assess reads
   mappings/library.csv     validated mappings
   mappings/keywords.json   extra words for mapping from wording
@@ -54,9 +70,9 @@ adds to a .zip (`__MACOSX/`, `._` files) is left out.
 | `name` | yes | shown on the page |
 | `version` | | the pack's own version, shown on the page |
 | `description` | | one paragraph |
-| `default_locale` | | the language the page opens in (`en` when absent) |
-| `locales` | | `{"fr": "locales/fr.json"}`; English is built in |
-| `theme` | | path of the theme file |
+| `default_locale` | | the language the pages open in: `en`, `fr`, or one of the pack's locales (`en` when absent) |
+| `locales` | | `{"fr": "locales/fr.json", "de": "locales/de.json"}`: texts by key, over Vigie's |
+| `theme` | | path of the theme file, or the theme itself as an object |
 | `questionnaires` | | `[{"id", "title", "file", "description"}]` |
 | `mappings` | | a path or a list of paths of mapping libraries |
 | `keywords` | | path of extra words for mapping from wording |
@@ -77,26 +93,45 @@ that target the sector and the groups named, together, as with `vigie assess
 ```json
 {
   "name": "Example",
+  "light": {"accent": "#0f766e", "accent-on": "#ffffff"},
+  "dark": {"accent": "#5eead4", "accent-on": "#0d1721"},
+  "font": "\"Segoe UI\", Arial, sans-serif",
+  "logo": {"file": "theme/logo.png", "box": [852, 18, 72, 18]},
+  "logo_dark": "theme/logo-white.svg",
   "colors": {"primary": "#13212e", "accent": "#0f766e", "facilitated": "#b42318",
              "partial": "#fdb022", "partial_text": "#13212e"},
   "fonts": {"heading": "Arial", "body": "Arial"},
   "min_font_pt": 8,
-  "logo": {"file": "theme/logo.png", "box": [852, 18, 72, 18]},
   "footer": "Example team · For the client only",
   "pptx": {"template": "theme/template.pptx", "layout": "Title Only",
            "title_box": [36, 24, 888, 48], "content_box": [36, 84, 888, 420]}
 }
 ```
 
+The pages (the app, the HTML reports, the live report of a watch, the
+assessment page, also inside the app):
+
+- `light` and `dark` override the design tokens of the pages
+  (`_tokens.css.j2`) by name: `paper`, `surface`, `ink`, `muted`, `line`,
+  `accent`, `accent-on`, the severity colors... Only colors are accepted, as
+  hexadecimal or `rgb()`/`rgba()`/`hsl()`/`hsla()`, each read in one way only, so
+  that a wrong value fails at once.
+- `font` replaces the text font: font names, letters, digits and quotes only.
+- `logo` and `logo_dark` show beside the name of Vigie: a file name (SVG, PNG or
+  JPEG of at most 256 KB), or, for `logo`, the PNG of the client report below,
+  which the pages show too. They are shown as images, where an SVG cannot run
+  scripts or load anything.
+
+The client report (PowerPoint and PDF, built in the assessment page):
+
 - Colors are `#rrggbb`: `primary`, `accent`, `ink`, `muted`, `paper`, `line`,
   one per status (`facilitated`, `unpreventable`, `partial`, `hindered`,
-  `unassessed`) and, for each status, the color of text written on it
-  (`facilitated_text`, ...; white by default). The page uses `accent` in light
-  mode.
+  `uncovered`, `unassessed`) and, for each status, the color of text written on
+  it (`facilitated_text`, ...; white by default).
 - `min_font_pt` (7 to 12) is the smallest text the client report may use: under
   7 pt is unreadable, over 12 pt a slide no longer holds its content.
 - Boxes are `[x, y, width, height]` in points on a 960 x 540 pt slide (16:9).
-- The logo is a PNG of at most 1 MB.
+- `logo` as `{"file", "box"}` is a PNG of at most 256 KB, placed in the box.
 - `pptx.template` is a PowerPoint file (at most 15 MB) whose slide master,
   layouts and theme the client report reuses; its slides, if any, are dropped.
   `pptx.layout` names the layout the report's slides are put on; its title
@@ -107,47 +142,65 @@ that target the sector and the groups named, together, as with `vigie assess
   template that does is refused, since every client would open it. Its own
   slides, dropped, are not checked.
 
-## Translations
+Text and background pairs that read below 4.5:1 (WCAG 2.1 AA) are reported as
+warnings: on the pages, in both modes, and in the client report, its text on its
+paper and the text written on each status color.
 
-A locale file maps English text to its translation:
+## Languages and wording
+
+Vigie's pages are in English and French (`src/vigie/i18n/`). A pack's locale
+file gives texts by the keys of those catalogs:
 
 ```json
 {
-  "Weakest link": "...",
-  "{n} control": "...",
-  "{n} controls": "...",
-  "method.levels": "... *m* ... {scale} ... **facilitated** ..."
+  "_name": "Deutsch",
+  "assess.undo": "Rückgängig",
+  "assess.pack.controls": {"one": "{n} Kontrolle", "other": "{n} Kontrollen"},
+  "assess.method.controls_1_html": "... <b>...</b> ..."
 }
 ```
 
-- `vigie pack messages fr.json --from my-pack/locales/fr.json` writes every
-  text of the page and of its exports, with the translations the locale file
-  already has; empty entries are left to translate. `vigie pack check` counts
-  what a locale leaves in English.
-- Keep every `{placeholder}`: an entry that loses or adds one is dropped with a
-  warning.
-- A count comes in two entries, one and many (`{n} control`, `{n} controls`).
-  In French, 0 and 1 take the first.
-- Paragraphs with markup have a key (`method.levels`) instead of their English
-  text, which the catalog gives under `_paragraphs`. Their translation may use
-  `**bold**`, `*italic*`, `` `code` ``, `[text](1)` for the first link of the
-  paragraph (a translation cannot add a link of its own) and the values
-  `{scale}`, `{facilitated}`, `{hindered}`, `{detection}`, `{rules}`,
-  `{version}`, `{date}`. The page builds this markup as text nodes, never as HTML.
-- MITRE's names (tactics, techniques, mitigations) stay in English.
+- For a language Vigie has (`en`, `fr`), the pack's texts replace Vigie's where
+  it gives one: its own wording. A new language (`de`, `pt-BR`) is added to the
+  language menu of every page under its `_name`, and shows English where the
+  pack gives no text.
+- `vigie pack messages de.json --from my-pack/locales/de.json` writes every key
+  a pack can give, with the texts the locale file already has; `_english` gives
+  each key's English. `vigie pack check` counts, for each locale, the texts that
+  neither Vigie nor the pack gives in that language; `--strict` fails on them.
+- A text keeps the `{placeholders}` of its English; a count keeps its two forms,
+  `one` and `other` (in French, 0 and 1 take `one`). Only keys ending in
+  `_html` may hold markup, the tags of the catalogs (`<b>`, `<i>`, `<em>`,
+  `<strong>`, `<code>`, `<kbd>`, `<br>`, `<span>`) without attributes; their
+  values are written in, escaped. A text that breaks these rules, or a key Vigie
+  does not have, is left out with a warning.
+- MITRE's names and descriptions (tactics, techniques, mitigations) are not
+  texts of Vigie: they stay in English, or in Vigie's French translation when
+  the reader asks for it.
 
 ## Mapping library
 
-A CSV with the columns `control`, `mitigations`, `techniques`, `validated_by`,
-`validated_on` (YYYY-MM-DD), `source` and `notes`, one row per control wording.
-A control of a questionnaire that names no MITRE id takes the mapping of the
-row whose wording matches its title, compared without case, accents,
-punctuation or plural marks. The page exports a questionnaire's mappings in
-this format (Export, *Mappings to MITRE, for a library*): a mapping proposed
-from wording is marked as such in `notes`, to check before it joins a library.
-A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is
-written with an apostrophe first, so that a spreadsheet never runs it as a
-formula; Vigie drops that apostrophe when it reads the file back.
+The library of `vigie assess --links`, as the page exports it (Export,
+*Mapping review*): one row per link, with the columns `control`, `title`,
+`target`, `status`, `source`, `confidence`, `basis`, `ref`, `role`,
+`validated_by`, `validated_on` (YYYY-MM-DD) and `notes` (CSV, JSON or Excel; see
+[the assessment method](assessment-method.md)). A pack's library comes first:
+its links are applied before the links files given on the command line, then
+the official framework mappings and the wording rules propose for what people
+did not map. A row finds its control by its id, else by its wording (`title`),
+compared without case, accents, punctuation or plural marks; leave `control`
+empty in a library meant for several questionnaires. Rows that do not say who
+made them come from the library, as validated links. The page applies the
+pack's library to a questionnaire it starts from or imports, and keeps who
+validated each link.
+
+A library in the wide format, one row per control wording with its ids in
+`mitigations` and `techniques` columns (`control`, `mitigations`, `techniques`,
+`validated_by`, `validated_on`, `source`, `notes`), is read as rows of validated
+links that follow the wording.
+
+A cell that a spreadsheet would run as a formula is written with an apostrophe
+first, and read back without it (`vigie.safeio`), by Vigie and by the page.
 
 ## Extra words
 
@@ -161,9 +214,9 @@ Its words are added to Vigie's own.
 |---|---|
 | a pack, expanded | 60 MB, 400 files |
 | what a pack uses | 60 MB and 400 files; a file used twice counts twice |
-| one file | 20 MB (downloads 10 MB, template 15 MB, logo 1 MB) |
+| one file | 20 MB (downloads 10 MB, template 15 MB, logo 256 KB) |
 | a file of a .zip | may expand at most 200 times |
-| messages per locale | 10,000 |
+| texts per locale | 10,000, of 4,000 characters at most |
 | questionnaires, presets, downloads, mapping files, locales | 100 each |
 
 A .zip may not hold links, encrypted files, absolute paths or `..`; a folder

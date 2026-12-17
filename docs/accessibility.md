@@ -23,7 +23,7 @@ computer.
 
 **During development.** The same audit was also run on the first steps of the
 tour, on a phone-sized screen, on reports and assessments opened on their own
-and with a sample brand pack in both themes; each screen was checked at 320
+and with a sample pack in both themes; each screen was checked at 320
 CSS pixels wide (the reflow criterion).
 
 ## What a user can count on
@@ -61,7 +61,7 @@ CSS pixels wide (the reflow criterion).
   use assistive technology has not been done yet.
 - In the report, rows of filter chips scroll sideways on narrow screens rather
   than wrapping, to keep the alerts in view.
-- A brand pack can lower contrast below 4.5:1: Vigie warns but does not refuse
+- A pack can lower contrast below 4.5:1: Vigie warns but does not refuse
   it.
 
 Found something that gets in the way? Please

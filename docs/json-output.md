@@ -27,9 +27,10 @@ if (kind, version) != ("vigie-assessment", "1"):
 ```
 
 Documents written before version 1 existed (Vigie 0.8.1 and earlier) have no `schema`
-field. They hold the fields of version 1 except `schema` itself, the `stage_id` and
-`stage_shortname` of each step of an assessment's path, the `name` of each technique,
-and the assessment's `suggested` map.
+field. They hold the fields of version 1 except `schema` itself, the `stage_id`,
+`stage_shortname` and `why` of each step of an assessment's path, the `name` of each
+technique, the `uncovered` status, and the assessment's `trace`, `statuses`,
+`convictions`, `accuracy` and `suggested`.
 
 ## Stability policy
 
@@ -41,7 +42,8 @@ Within version 1:
   `"additionalProperties": true`, so a document written by a later 1.x release still
   validates against the schema you pinned. Ignore keys you do not know.
 - **Enumerations are closed.** The statuses of a technique (`facilitated`,
-  `unpreventable`, `partial`, `hindered`, `unassessed`), the rules (`strongest`,
+  `unpreventable`, `partial`, `hindered`, `uncovered`, `unassessed`), the sources,
+  statuses and roles of a link, the rules (`strongest`,
   `weakest`), the knowledge bases (`attack`, `atlas`), the severity levels and the
   kinds of rule keep their values: you can switch on them exhaustively. The counts per
   status are the only closed objects (`"additionalProperties": false`) for that reason.
@@ -127,12 +129,17 @@ branch or a release; the files themselves are the ones shipped in the package.
 | `title`, `source` | Title of the questionnaire; its file name (`generic` for Vigie's, `inline` for controls given to `vigie mcp`) |
 | `scale` | Top of the maturity scale, 1 to 100 |
 | `generated_at`, `generated_by` | When, and by which release (`Vigie 0.8.1`) |
+| `trace` | What the results were computed from: the versions of Vigie, ATT&CK and ATLAS, the `rule`, `ai_offense` and `profile`, the `inputs` read (`role`, `name`, `sha256`), the `rules` and data used with their versions or digests (a pack's mapping library included), the `convictions` set, and the `fingerprint` of the results (SHA-256, no title, date or free text: the same inputs give the same fingerprint) |
+| `statuses` | Each status, with what it means |
+| `convictions` | The expert convictions used (`--convictions`), each with its rationale and version; or null |
+| `accuracy` | How far the automatic links can be trusted, measured on what people reviewed: per source (`reference`, `wording`) the links `proposed`, `reviewed`, `kept` and their `precision`; and the `agreement` of the automatic links with people's |
 | `controls` | `total` controls, how many `answered` |
 | `ratings` | Ratings in words and the level each was read as (`{"Maîtrisée": 4}`) |
 | `rule` | `strongest` or `weakest`: how a technique's level follows from its mitigations |
 | `ai_offense` | ATLAS narrowed to the attacks where the adversary uses AI |
 | `frameworks[]` | One per knowledge base, ATT&CK then ATLAS: `key`, `name`, `scope`, `version`, `exposure_index` (0 to 100, or null), `counts` per status, `blocked_at` (the stage shortname where the easiest path stops, or null), `path` and `techniques` |
-| `frameworks[].path[]` | The easiest path, stage by stage up to where it is blocked: `stage` (name), `stage_id`, `stage_shortname`, the easiest `technique` and its `name`, its `status` |
+| `frameworks[].path[]` | The easiest path, stage by stage up to where it is blocked: `stage` (name), `stage_id`, `stage_shortname`, the easiest `technique` and its `name`, its `status`, and `why` |
+| `frameworks[].path[].why` | Why the stage has its status: the `step` (the technique, its status and level, the rule and the `computation`, its `mitigations` with their levels and the `controls` that implement them, the controls that counter it `direct`ly or relate to it as threat `context`, each with its `link`: `source`, `status`, `confidence`, `basis`, `ref`, `role` `counter` or `context`, and `validated_by`, `validated_on`, `notes` when a mapping library gives them), and the techniques the controls hinder at the stage (`countered`) |
 | `frameworks[].techniques{id}` | Every technique: `status`, `level` (or null), `controls` bearing on it, `observed` alerts, `detected` rules, `name` |
 | `priorities[]` | What to raise first, at most 12: `control`, `title`, `current` level, `target` level (80% of the scale, rounded up), techniques `relieved`, how many `on_path` and `observed` |
 | `observed`, `observed_open` | Alerts per technique in the logs crossed with the assessment; the techniques seen and left open |
@@ -140,7 +147,7 @@ branch or a release; the files themselves are the ones shipped in the package.
 | `profile` | The threat profile (`label`, `sector`, `groups`), or null |
 | `detection` | The detection rules checked (`source`) and the `blind_spots`, techniques left open that no rule detects; or null |
 | `comparison` | Since a baseline: per framework `[before, after]` pairs of `exposure_index`, `counts` and `blocked_at`, techniques `improved` and `worsened`; the `controls` whose maturity changed; or null |
-| `suggested{control id}[]` | Mitigations proposed from a control's wording (`--map`): `mitigation`, `score`, `confidence` (`likely`, `possible`), the `terms` it rests on |
+| `suggested{control id}[]` | Mitigations proposed from a control's wording (`--map`) that count: `mitigation`, `confidence` (`likely`, `possible`), the `terms` it rests on |
 
 The exposure index is the mean of `1 - level / scale` over the assessed techniques
 that controls can prevent, weighted by how common each one is, times 100, rounded half
@@ -150,9 +157,9 @@ answers of the same questionnaire over time, not organizations with each other. 
 
 ### The summary, `vigie-assessment-summary/1`
 
-The same document without `frameworks[].techniques`, the per-technique map that makes
-the full document about 60 KB (the summary is about 10 KB). Every other field, and
-every rule on it, is the assessment's. The `assess` tool of `vigie mcp` returns it
+The same document without `frameworks[].techniques`, the per-technique map, and
+without `frameworks[].path[].why`, the explanation of each step, which make the full
+document large. Every other field, and every rule on it, is the assessment's. The `assess` tool of `vigie mcp` returns it
 unless asked for `"detail": "full"`.
 
 ## The log report, `vigie-report/1`
