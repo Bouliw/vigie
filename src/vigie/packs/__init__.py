@@ -395,7 +395,11 @@ def _relative(name: object, where: str) -> str:
     if "\\" in name or "\x00" in name:
         raise PackError(f"{where}: {name!r} is not a valid path (use / between folders)")
     path = PurePosixPath(name)
-    if path.is_absolute() or any(part in ("", ".", "..") or ":" in part for part in path.parts):
+    if (
+        path.is_absolute()
+        or not path.parts
+        or any(part in ("", ".", "..") or ":" in part for part in path.parts)
+    ):
         raise PackError(f"{where}: {name!r} must stay inside the pack")
     for part in path.parts:
         if _RESERVED_CHARACTERS.search(part) or _DEVICE.fullmatch(part) or part[-1] in ". ":

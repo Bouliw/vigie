@@ -566,6 +566,7 @@ def test_a_pack_library_is_read_as_links_reads_it(pack_dir):
         "downloads/a|b.md",
         "downloads/what?.md",
         "downloads/a\x1bb.md",
+        ".",
     ],
 )
 def test_a_path_names_the_same_file_on_every_system(pack_dir, name):

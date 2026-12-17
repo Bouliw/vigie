@@ -7,7 +7,7 @@ It runs the demo, starts the app and analyzes the sample logs through it as the
 page does. --shortcut checks the desktop icon the first run adds on Windows;
 --double-click opens the macOS app twice, the way the Finder does; --pack DIR
 checks that the app carries the pack built into it (VIGIE_BUNDLE_PACK) file for file: the
-files its manifest names, and no other.
+files Vigie reads from it, and no other.
 """
 
 from __future__ import annotations
@@ -164,7 +164,7 @@ def check_pack(program: Path, pack: Path) -> None:
             name for name in expected if expected[name] != found[name]
         ]
         raise Failed(f"the bundled pack differs from {root}: {', '.join(differ[:10])}")
-    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files that {root.name} names")
+    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files Vigie reads from {root.name}")
 
 
 def check_demo(program: Path, work: Path, env: dict[str, str]) -> None:

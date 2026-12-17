@@ -17,11 +17,12 @@ Release of the calling repository.
 - Checks out `Bouliw/vigie` at `core-ref`, or at the commit of the workflow
   file the caller names in `uses:` when `core-ref` is empty.
 - Downloads the pack artifact, if any, and builds both apps with it: the spec
-  checks it as Vigie does, then copies into the app, as `vigie_pack/`, the
-  files its `vigie-pack.json` names and no other. Each one must be data:
-  a regular file reached through no symbolic link, of a type Vigie reads or
-  hands out (JSON, CSV, text, Markdown, Excel, Word, PowerPoint, PDF, PNG),
-  not a program, at most 64 MB in all. The smoke test checks the app carries
+  loads it with Vigie itself, every check of `vigie pack check` included, then
+  copies into the app, as `vigie_pack/`, the files Vigie read doing so and no
+  other. Each one must be data: a regular file reached through no symbolic link
+  or junction, of a type Vigie reads or hands out (JSON, CSV, text, Markdown,
+  Excel, Word, PowerPoint, PDF, PNG, SVG, JPEG), not a program, at most 64 MB
+  in all. The smoke test checks the app carries
   those files and no other, and nothing of the pack is signed: a program
   there would come out signed with the organization's certificate.
 - macOS: signs every binary of the app and the app itself with the Developer

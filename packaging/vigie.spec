@@ -58,17 +58,12 @@ if sys.platform == "win32":
 
 pack = support.bundle_pack(os.environ)
 if pack is not None:
-    try:
-        from vigie.packs import load_pack  # the core's own checks, when it has them
-    except ImportError:
-        load_pack = None
-    if load_pack is not None:
-        load_pack(support.find_pack(pack))
+    # Loaded by Vigie with all its checks: the files it reads are those bundled.
     pack_datas = support.pack_datas(pack)
     datas += pack_datas
     print(
         f"Bundling the pack {pack} as {support.BUNDLED_PACK}/: "
-        f"the {len(pack_datas)} files its manifest names"
+        f"the {len(pack_datas)} files Vigie reads from it"
     )
 signing = support.signing_options(
     os.environ, sys.platform, ROOT / "packaging" / "entitlements.plist"

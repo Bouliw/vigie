@@ -2,14 +2,18 @@
 SBOM of an app, the pack check of the smoke test, and the pinning rules of the apps workflow."""
 
 import importlib.util
+import io
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
+import struct
 import subprocess
 import sys
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -30,14 +34,21 @@ smoke = load("smoke_test")
 
 
 GENERIC = {"id": "generic", "title": "Generic", "file": "questionnaires/generic.csv"}
+QUESTIONNAIRE = b"id,control,maturity\nC1,MFA on remote access,2\n"
 
 
 def make_pack(folder: Path, manifest: object = None, files: dict[str, bytes] | None = None) -> Path:
     folder.mkdir(parents=True)
     if manifest is None:
-        manifest = {"pack_format": 1, "id": "acme", "version": "1.2.0", "questionnaires": [GENERIC]}
+        manifest = {
+            "pack_format": 1,
+            "id": "acme",
+            "name": "Acme",
+            "version": "1.2.0",
+            "questionnaires": [GENERIC],
+        }
     (folder / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
-    files = {"questionnaires/generic.csv": b"id,control\n", **(files or {})}
+    files = {"questionnaires/generic.csv": QUESTIONNAIRE, **(files or {})}
     for name, data in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(data)
@@ -45,7 +56,42 @@ def make_pack(folder: Path, manifest: object = None, files: dict[str, bytes] | N
 
 
 def with_download(name: str) -> dict:
-    return {"pack_format": 1, "id": "acme", "downloads": [{"title": "File", "file": name}]}
+    return {
+        "pack_format": 1,
+        "id": "acme",
+        "name": "Acme",
+        "downloads": [{"title": "File", "file": name}],
+    }
+
+
+def png(width: int = 4, height: int = 2) -> bytes:
+    """The start of a PNG: as much of it as Vigie reads."""
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height) + bytes(5)
+
+
+def template() -> bytes:
+    """A PowerPoint package with nothing in it to refuse."""
+    buffer = io.BytesIO()
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(
+            "_rels/.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'<Relationship Id="rId1" Type="{office}" Target="ppt/presentation.xml"/>'
+            "</Relationships>",
+        )
+        archive.writestr("ppt/presentation.xml", "<p:presentation/>")
+    return buffer.getvalue()
+
+
+def bundle(pack: Path, target: Path) -> Path:
+    """The pack as the app holds it: the files the spec bundles, under vigie_pack/."""
+    for source, folder in support.pack_datas(pack):
+        destination = target / folder
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination / Path(source).name)
+    return target / support.BUNDLED_PACK
 
 
 class TestPack:
@@ -57,7 +103,7 @@ class TestPack:
             ("vigie-pack.json", "vigie_pack"),
         ]
 
-    def test_only_the_files_the_manifest_names(self, tmp_path):
+    def test_only_the_files_vigie_reads(self, tmp_path):
         extra = {"tools/helper.dll": b"MZ\x90\x00", "notes.txt": b"draft", ".git/config": b"x"}
         pack = make_pack(tmp_path / "pack", files=extra)
         root, files = support.pack_files(pack)
@@ -70,14 +116,16 @@ class TestPack:
     def test_every_entry_that_names_a_file(self, tmp_path):
         theme = {
             "logo": {"file": "theme/logo.png", "box": [0, 0, 10, 10]},
+            "logo_dark": "theme/logo-white.svg",
             "pptx": {"template": "theme/template.potx"},
         }
         files = {
             "locales/fr.json": b"{}",
             "theme/theme.json": json.dumps(theme).encode(),
-            "theme/logo.png": b"\x89PNG\r\n\x1a\n",
-            "theme/template.potx": b"PK\x03\x04",
-            "mappings/library.csv": b"control,mitigations\n",
+            "theme/logo.png": png(),
+            "theme/logo-white.svg": b"<svg/>",
+            "theme/template.potx": template(),
+            "mappings/library.csv": b"control,target\nMFA on remote access,M1032\n",
             "mappings/keywords.json": b"{}",
             "downloads/guide.pdf": b"%PDF-1.7\n",
             "downloads/unused.pdf": b"%PDF-1.7\n",
@@ -85,10 +133,11 @@ class TestPack:
         manifest = {
             "pack_format": 1,
             "id": "acme",
+            "name": "Acme",
             "locales": {"fr": "locales/fr.json"},
             "theme": "theme/theme.json",
             "questionnaires": [GENERIC],
-            "mappings": ["mappings/library.csv", "mappings/library.csv"],
+            "mappings": ["mappings/library.csv"],
             "keywords": "mappings/keywords.json",
             "downloads": [{"title": "Guide", "file": "downloads/guide.pdf"}],
         }
@@ -103,6 +152,42 @@ class TestPack:
         (pack / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
         assert Path("mappings", "library.csv") in support.pack_files(pack)[1]
 
+    @pytest.mark.parametrize(
+        "logos",
+        [
+            {"logo": "theme/logo.svg", "logo_dark": "theme/logo-white.svg"},
+            {"logo": "theme/logo.jpg", "logo_dark": "theme/logo-white.jpeg"},
+            {"logo": {"file": "theme/logo.png", "box": [0, 0, 10, 10]}, "logo_dark": "theme/d.png"},
+        ],
+    )
+    @pytest.mark.parametrize("inline", [False, True])
+    def test_the_theme_as_the_guide_writes_it(self, tmp_path, logos, inline):
+        """The theme in the manifest or in a file, a logo given by its name or as an object,
+        and the dark logo: the app carries what Vigie reads, and its pack loads."""
+        from vigie.packs import load_pack
+
+        theme = {"name": "Acme", "light": {"accent": "#0b5fff"}, **logos}
+        names = [logo if isinstance(logo, str) else logo["file"] for logo in logos.values()]
+        files = {name: png() if name.endswith(".png") else b"<svg/>" for name in names}
+        manifest = {"pack_format": 1, "id": "acme", "name": "Acme", "default_locale": "fr"}
+        if inline:
+            manifest["theme"] = theme
+        else:
+            manifest["theme"] = "theme/theme.json"
+            files["theme/theme.json"] = json.dumps(theme).encode()
+        pack = make_pack(tmp_path / "pack", manifest, files)
+        _, found = support.pack_files(pack)
+        assert {file.as_posix() for file in found} == {*files, "vigie-pack.json"}
+        bundled = load_pack(bundle(pack, tmp_path / "app"))
+        assert bundled.theme["page"]["logo"] and bundled.theme["page"]["logo_dark"]
+        assert bundled.theme == load_pack(pack).theme
+
+    def test_a_pack_vigie_refuses_is_not_built(self, tmp_path):
+        manifest = with_download("downloads/guide.pdf")
+        pack = make_pack(tmp_path / "pack", manifest, {"downloads/guide.pdf": b"%PDF-1.7\n/JS (x)"})
+        with pytest.raises(support.BuildError, match=r"cannot be used: .*holds /JS"):
+            support.pack_datas(pack)
+
     def test_the_example_pack(self):
         from vigie.packs import load_pack
 
@@ -116,18 +201,19 @@ class TestPack:
     def test_the_types_are_those_vigie_reads(self):
         from vigie.assess.questionnaire import SUFFIXES
         from vigie.packs import DOWNLOAD_TYPES
+        from vigie.packs.theme import LOGO_TYPES
 
-        # Questionnaires, downloads, JSON (manifest, locales, keywords, theme), the logo, the
-        # template; mappings are CSV.
-        read = {*SUFFIXES, *DOWNLOAD_TYPES, ".json", ".png", ".pptx", ".potx"}
+        # Questionnaires, downloads, JSON (manifest, locales, keywords, theme), the logos, the
+        # template; mappings are CSV, JSON or Excel.
+        read = {*SUFFIXES, *DOWNLOAD_TYPES, ".json", *LOGO_TYPES, ".pptx", ".potx"}
         assert read == support.DATA_SUFFIXES
 
     @pytest.mark.parametrize(
         ("name", "data"),
         [
-            ("downloads/guide.pdf", b"\xcf\xfa\xed\xfe" + bytes(28)),  # Mach-O
-            ("downloads/guide.pdf", b"\xca\xfe\xba\xbe" + bytes(28)),  # universal Mach-O
-            ("downloads/guide.docx", b"MZ\x90\x00" + bytes(60)),  # Windows
+            ("downloads/guide.txt", b"\xcf\xfa\xed\xfe" + bytes(28)),  # Mach-O
+            ("downloads/guide.md", b"\xca\xfe\xba\xbe" + bytes(28)),  # universal Mach-O
+            ("downloads/guide.csv", b"MZ\x90\x00" + bytes(60)),  # Windows
             ("downloads/guide.txt", b"\x7fELF" + bytes(12)),  # Linux
         ],
     )
@@ -138,21 +224,35 @@ class TestPack:
 
     @pytest.mark.parametrize("name", ["tools/helper.dll", "run.command", "guide.docm", "README"])
     def test_data_types_only(self, tmp_path, name):
-        pack = make_pack(tmp_path / "pack", with_download(name), {name: b"text"})
+        # Vigie reads a locale whatever its name: the build takes data files only.
+        manifest = {"pack_format": 1, "id": "acme", "name": "Acme", "locales": {"fr": name}}
+        pack = make_pack(tmp_path / "pack", manifest, {name: b"{}"})
         with pytest.raises(support.BuildError, match="data only"):
             support.pack_datas(pack)
 
     @pytest.mark.parametrize(
-        "name", ["../secret.csv", "/etc/passwd.csv", "C:/secret.csv", "a\\b.csv", ".", "", 7]
+        "name",
+        [
+            "../secret.csv",
+            "/etc/passwd.csv",
+            "C:/secret.csv",
+            "a/H:/secret.csv",
+            "a\\b.csv",
+            ".",
+            "",
+            7,
+        ],
     )
     def test_paths_stay_inside_the_pack(self, tmp_path, name):
         pack = make_pack(tmp_path / "pack", with_download(name))
-        with pytest.raises(support.BuildError, match=r"inside the pack|relative path"):
+        with pytest.raises(
+            support.BuildError, match=r"inside the pack|relative path|use / between folders"
+        ):
             support.pack_datas(pack)
 
     def test_a_named_file_that_is_missing(self, tmp_path):
         pack = make_pack(tmp_path / "pack", with_download("downloads/guide.pdf"))
-        with pytest.raises(support.BuildError, match=r"no file downloads/guide\.pdf"):
+        with pytest.raises(support.BuildError, match=r"downloads/guide\.pdf: no such file"):
             support.pack_datas(pack)
 
     @pytest.mark.parametrize(
@@ -162,13 +262,14 @@ class TestPack:
             ({"questionnaires": ["questionnaires/generic.csv"]}, None),
             ({"locales": ["fr.json"]}, None),
             ({"theme": "theme.json"}, ["not an object"]),
-            ({"theme": "theme.json"}, {"logo": "logo.png"}),
+            ({"theme": "theme.json"}, {"logo": ["logo.png"]}),
             ({"theme": "theme.json"}, {"pptx": "template.pptx"}),
         ],
     )
     def test_entries_of_the_wrong_shape(self, tmp_path, entry, theme):
         files = {"theme.json": json.dumps(theme).encode()}
-        pack = make_pack(tmp_path / "pack", {"pack_format": 1, **entry}, files)
+        manifest = {"pack_format": 1, "id": "acme", "name": "Acme", **entry}
+        pack = make_pack(tmp_path / "pack", manifest, files)
         with pytest.raises(support.BuildError, match=r"must (be|map)|expected"):
             support.pack_datas(pack)
 
@@ -201,8 +302,27 @@ class TestPack:
             (pack / "downloads").symlink_to(secret)  # a folder on the way
         else:
             (pack / link).symlink_to(secret / "link.csv")
-        with pytest.raises(support.BuildError, match="symbolic link"):
+        with pytest.raises(support.BuildError, match="links are not allowed"):
             support.pack_datas(pack)
+        # And the build's own check of what it copies, should Vigie read it anyway.
+        with pytest.raises(support.BuildError, match="symbolic link"):
+            support._entry(pack, PurePosixPath("downloads/link.csv"))
+
+    def test_a_junction_is_refused(self, tmp_path, monkeypatch):
+        pack = make_pack(tmp_path / "pack")
+        original = Path.lstat
+        junction = pack / "questionnaires"
+
+        def lstat(self):
+            if self == junction:
+                return type(
+                    "Junction", (), {"st_mode": stat.S_IFDIR, "st_reparse_tag": 0xA0000003}
+                )()
+            return original(self)
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+        with pytest.raises(support.BuildError, match="junction"):
+            support._entry(pack, PurePosixPath("questionnaires/generic.csv"))
 
     @pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need a privilege")
     def test_a_pack_that_is_a_link_is_refused(self, tmp_path):
@@ -214,6 +334,10 @@ class TestPack:
     def test_size_limits(self, tmp_path, monkeypatch):
         pack = make_pack(tmp_path / "pack")
         monkeypatch.setattr(support, "MAX_PACK_FILES", 1)
+        with pytest.raises(support.BuildError, match="larger than"):
+            support.pack_datas(pack)
+        monkeypatch.setattr(support, "MAX_PACK_FILES", 2)
+        monkeypatch.setattr(support, "MAX_PACK_BYTES", 10)
         with pytest.raises(support.BuildError, match="larger than"):
             support.pack_datas(pack)
 
@@ -307,7 +431,7 @@ class TestSbom:
             "bom-ref": "bundled-pack",
             "name": "acme",
             "version": "1.2.0",
-            "description": "Pack bundled as vigie_pack/",
+            "description": "Pack bundled as vigie_pack/: Acme",
         }
         graph = {entry["ref"]: entry.get("dependsOn", []) for entry in bom["dependencies"]}
         assert graph["root-component"] == [
@@ -319,7 +443,7 @@ class TestSbom:
         assert ENVIRONMENT["components"][3].get("properties") is None  # the input is untouched
 
     def test_a_pack_without_a_version(self, tmp_path):
-        manifest = {"pack_format": 1, "id": "acme", "questionnaires": [GENERIC]}
+        manifest = {"pack_format": 1, "id": "acme", "name": "Acme", "questionnaires": [GENERIC]}
         pack = make_pack(tmp_path / "pack", manifest)
         component = sbom.pack_component(pack)
         assert re.fullmatch(r"sha256:[0-9a-f]{16}", component["version"])

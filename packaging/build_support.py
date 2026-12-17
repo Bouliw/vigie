@@ -1,7 +1,8 @@
 """What packaging/vigie.spec reads from its environment, kept apart so that tests can import it.
 
-- ``VIGIE_BUNDLE_PACK``: a pack directory (``vigie-pack.json`` at its root) whose files, those its
-  manifest names, are copied into the app as ``vigie_pack/``, where Vigie looks for a bundled pack.
+- ``VIGIE_BUNDLE_PACK``: a pack directory (``vigie-pack.json`` at its root) whose files, those Vigie
+  reads when it loads the pack, are copied into the app as ``vigie_pack/``, where Vigie looks for a
+  bundled pack.
 - ``VIGIE_CODESIGN_IDENTITY`` (macOS): the identity that signs every binary of the app and the app
   itself, with the hardened runtime and a secure timestamp; without it the app is signed ad hoc.
 - ``VIGIE_ENTITLEMENTS_FILE`` (macOS): the entitlements of that signature;
@@ -11,7 +12,6 @@
 from __future__ import annotations
 
 import json
-import re
 import stat
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
@@ -22,12 +22,12 @@ BUNDLED_PACK = "vigie_pack"
 # limits only stop a wrong directory from ending up in the app.
 MAX_PACK_FILES = 2000
 MAX_PACK_BYTES = 64 * 2**20
-MAX_MANIFEST_BYTES = 2**20
-# The types of the files Vigie reads from a pack (JSON, CSV and text, Excel, PNG, PowerPoint) and of
-# those it hands out as downloads (Word, PDF, Markdown): data, nothing that runs.
+# The types of the files Vigie reads from a pack (JSON, CSV and text, Excel, logos in PNG, SVG or
+# JPEG, PowerPoint) and of those it hands out as downloads (Word, PDF, Markdown): data, nothing
+# that runs.
 DATA_SUFFIXES = frozenset(
-    {".csv", ".docx", ".json", ".md", ".pdf", ".png", ".potx", ".pptx", ".tsv", ".txt", ".xlsm",
-     ".xlsx"}
+    {".csv", ".docx", ".jpeg", ".jpg", ".json", ".md", ".pdf", ".png", ".potx", ".pptx", ".svg",
+     ".tsv", ".txt", ".xlsm", ".xlsx"}
 )  # fmt: skip
 # How programs start: Mach-O (thin and universal, either byte order), Windows PE and ELF.
 # PyInstaller takes such a file for a library of the app, whatever its name, and signs it with the
@@ -58,16 +58,27 @@ def find_pack(path: Path) -> Path:
 def pack_files(path: Path) -> tuple[Path, list[Path]]:
     """The pack directory at ``path`` and the files to bundle from it, relative to it.
 
-    Only the files its manifest names, which are all that Vigie reads from a pack: any other file
-    of the directory stays out of the app. Each one must be data: a regular file reached through no
-    symbolic link (a link could pull any file of the build machine into the app), of a type that
-    Vigie reads or hands out, and not a program; all of them within the size limits.
+    The pack is loaded by Vigie itself (vigie.packs.load_pack), with every check it makes, and the
+    files it read doing so, the manifest included, are those bundled: one list for Vigie and the
+    build, whatever shape the manifest gives them (a theme inline or in a file, a logo given as a
+    file name or as an object, the dark logo). Any other file of the directory stays out of the
+    app. Each one is checked again as data: a regular file reached through no link or junction (a
+    link could pull any file of the build machine into the app), of a type that Vigie reads or
+    hands out, and not a program; all of them within the size limits.
     """
     root = find_pack(path)
-    manifest = _json(root, PurePosixPath(PACK_MANIFEST))
-    if not isinstance(manifest, dict) or not isinstance(manifest.get("pack_format"), int):
-        raise BuildError(f"{PACK_MANIFEST} is not a pack manifest (no pack_format)")
-    names = sorted(referenced_files(root, manifest))
+    try:
+        from vigie.packs import PackError, load_pack
+    except ImportError as exc:
+        raise BuildError("bundling a pack needs Vigie installed (pip install .)") from exc
+    try:
+        names = [PurePosixPath(name) for name in load_pack(root).files]
+    except (PackError, OSError) as exc:
+        raise BuildError(f"the pack {root} cannot be used: {exc}") from exc
+    if len(names) > MAX_PACK_FILES:
+        raise BuildError(
+            f"the pack is larger than {MAX_PACK_FILES} files: is {root} the right directory?"
+        )
     total = 0
     for name in names:
         file = _entry(root, name)
@@ -79,106 +90,32 @@ def pack_files(path: Path) -> tuple[Path, list[Path]]:
             if handle.read(4).startswith(PROGRAM_MAGICS):
                 raise BuildError(f"{name}: a program, which a pack may not hold")
         total += file.lstat().st_size
-        if len(names) > MAX_PACK_FILES or total > MAX_PACK_BYTES:
+        if total > MAX_PACK_BYTES:
             raise BuildError(
-                f"the pack is larger than {MAX_PACK_FILES} files or "
-                f"{MAX_PACK_BYTES // 2**20} MB: is {root} the right directory?"
+                f"the pack is larger than {MAX_PACK_BYTES // 2**20} MB: is {root} the right "
+                "directory?"
             )
     return root, [Path(*name.parts) for name in names]
 
 
-def referenced_files(root: Path, manifest: Mapping[str, object]) -> set[PurePosixPath]:
-    """The files of the pack at ``root`` that its manifest names, the manifest included.
-
-    The entries that name files (see vigie.packs): ``locales``, ``theme`` (and the logo and the
-    template that the theme names), ``questionnaires``, ``mappings``, ``keywords``, ``downloads``.
-    """
-    found = {PurePosixPath(PACK_MANIFEST)}
-
-    def add(name: object, where: str) -> PurePosixPath:
-        path = _relative(name, where)
-        found.add(path)
-        return path
-
-    locales = manifest.get("locales", {})
-    if not isinstance(locales, dict):
-        raise BuildError(f"{PACK_MANIFEST}: locales must map a language code to a file")
-    for lang, name in locales.items():
-        add(name, f"{PACK_MANIFEST}: locales.{lang}")
-    for key in ("questionnaires", "downloads"):
-        for index, item in enumerate(_items(manifest.get(key, []), key)):
-            if not isinstance(item, dict):
-                raise BuildError(f"{PACK_MANIFEST}: {key}[{index}] must be an object")
-            add(item.get("file"), f"{PACK_MANIFEST}: {key}[{index}].file")
-    mappings = manifest.get("mappings", [])
-    files = [mappings] if isinstance(mappings, str) else _items(mappings, "mappings")
-    for index, name in enumerate(files):
-        add(name, f"{PACK_MANIFEST}: mappings[{index}]")
-    if manifest.get("keywords") is not None:
-        add(manifest["keywords"], f"{PACK_MANIFEST}: keywords")
-    if manifest.get("theme") is not None:
-        theme = add(manifest["theme"], f"{PACK_MANIFEST}: theme")
-        data = _json(root, theme)
-        if not isinstance(data, dict):
-            raise BuildError(f"{theme}: expected a JSON object")
-        logo = data.get("logo")
-        if logo is not None:
-            if not isinstance(logo, dict):
-                raise BuildError(f'{theme}: logo must be {{"file": ..., "box": ...}}')
-            add(logo.get("file"), f"{theme}: logo.file")
-        pptx = data.get("pptx", {})
-        if not isinstance(pptx, dict):
-            raise BuildError(f"{theme}: pptx must be an object")
-        if pptx.get("template") is not None:
-            add(pptx["template"], f"{theme}: pptx.template")
-    return found
-
-
-def _items(value: object, key: str) -> list[object]:
-    if not isinstance(value, list):
-        raise BuildError(f"{PACK_MANIFEST}: {key} must be a list")
-    return value
-
-
-def _relative(name: object, where: str) -> PurePosixPath:
-    """``name`` as a path inside the pack, under the rules of the pack loader."""
-    if not isinstance(name, str) or not name or len(name) > 255 or "\\" in name or "\x00" in name:
-        raise BuildError(f"{where}: expected a relative path to a file of the pack, with /")
-    path = PurePosixPath(name)
-    if (
-        path.is_absolute()
-        or not path.parts
-        or any(part in (".", "..") for part in path.parts)
-        or re.match(r"^[A-Za-z]:", path.parts[0])
-    ):
-        raise BuildError(f"{where}: {name!r} must stay inside the pack")
-    return path
-
-
 def _entry(root: Path, name: PurePosixPath) -> Path:
-    """The regular file ``name`` of the pack, reached through no symbolic link."""
+    """The regular file ``name`` of the pack, reached through no link or junction, and inside it."""
+    from vigie.packs import is_link
+
     current = root
     for part in name.parts:
         current = current / part
         try:
-            mode = current.lstat().st_mode
+            info = current.lstat()
         except OSError as exc:
             raise BuildError(f"the pack has no file {name}") from exc
-        if stat.S_ISLNK(mode):
-            raise BuildError(f"the pack holds a symbolic link: {name}")
-    if not stat.S_ISREG(mode):
+        if is_link(info):
+            raise BuildError(f"the pack holds a symbolic link or a junction: {name}")
+    if not stat.S_ISREG(info.st_mode):
         raise BuildError(f"the pack holds something that is not a file: {name}")
+    if not current.resolve(strict=True).is_relative_to(root.resolve()):
+        raise BuildError(f"the pack's file {name} lies outside it")
     return current
-
-
-def _json(root: Path, name: PurePosixPath) -> object:
-    file = _entry(root, name)
-    if file.lstat().st_size > MAX_MANIFEST_BYTES:
-        raise BuildError(f"{name} is larger than {MAX_MANIFEST_BYTES // 1024} KB")
-    try:
-        return json.loads(file.read_bytes().decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BuildError(f"{name} is not valid JSON: {exc}") from exc
 
 
 def pack_datas(path: Path) -> list[tuple[str, str]]:
