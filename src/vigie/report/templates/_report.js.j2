@@ -759,16 +759,26 @@
 {% endraw %}{% if r.atlas_context %}{% raw %}
   // ---- Agent mode: a question about an alert, when the Vigie app shows this page ----
   // The app shows it sandboxed, in an origin of its own, without the app's token: questions
-  // go to the app (the parent window, at this page's own address) with postMessage, and the
-  // app sends the answer back. Nothing else is taken from a message.
+  // go to the app (the parent window, at this page's own address) with postMessage, each with
+  // a port of a channel of its own, and the app sends the answer back on that port only: an
+  // answer can reach this page and nothing else. Nothing else is taken from a message.
   var served = /^\/reports\/([0-9a-f-]+)\/report\.html$/.exec(location.pathname);
-  var pending = {};
-  var asked = 0;
   var askApp = function (alertId, question) {
     return new Promise(function (resolve, reject) {
-      asked += 1;
-      pending[asked] = { resolve: resolve, reject: reject };
-      window.parent.postMessage({ type: "vigie-ask", id: asked, alert: alertId, question: question, lang: VigieI18n.lang() }, location.origin);
+      var channel = new MessageChannel();
+      channel.port1.onmessage = function (event) {
+        channel.port1.close();
+        var data = event.data;
+        if (data && data.type === "vigie-answer" && data.ok === true && data.answer && typeof data.answer === "object") {
+          resolve(data.answer);
+          return;
+        }
+        var err = new Error("ask");
+        data = data && data.type === "vigie-answer" ? data : {};
+        err.problem = askError(typeof data.status === "number" ? data.status : 0, { error: data.error, code: data.code, args: data.args });
+        reject(err);
+      };
+      window.parent.postMessage({ type: "vigie-ask", alert: alertId, question: question, lang: VigieI18n.lang() }, location.origin, [channel.port2]);
     });
   };
   var ATLAS_REF = /(AML\.(?:TA|T|M|CS)\d+(?:\.\d+)?(?: \[unverified: [^\]]*\])?)/;
@@ -869,16 +879,6 @@
       var data = event.data;
       if (event.source !== window.parent || event.origin !== location.origin || !data) { return; }
       if (data.type === "vigie-app" && data.ask === true) { enableAsk(); }
-      if (data.type === "vigie-answer" && pending[data.id]) {
-        var waiting = pending[data.id];
-        delete pending[data.id];
-        if (data.ok === true && data.answer && typeof data.answer === "object") { waiting.resolve(data.answer); }
-        else {
-          var err = new Error("ask");
-          err.problem = askError(typeof data.status === "number" ? data.status : 0, { error: data.error, code: data.code, args: data.args });
-          waiting.reject(err);
-        }
-      }
     });
   }
 {% endraw %}{% endif %}{% raw %}

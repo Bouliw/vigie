@@ -113,9 +113,9 @@ var VigieApp = (function () {
 
   // ---- Frames: the report and the assessment, sandboxed in an origin of their own ----
   // They get the theme in their address, then in messages. A sandboxed frame has no origin
-  // a message could be addressed to, hence "*": only the theme, the language, the guided
-  // tour's questions about the page's layout and the answers to the frame's own questions
-  // go this way.
+  // a message could be addressed to, hence "*": only the theme, the language and the guided
+  // tour's questions about the page's layout go this way; answers to the report's questions
+  // go on the port each question brings.
   function showIn(frame, path) {
     if (frame.getAttribute("data-path") === path) { return; }
     frame.removeAttribute("data-loaded");
@@ -596,17 +596,19 @@ var VigieApp = (function () {
     }
   });
   // Questions from the report frame: the app sends them with its token, for the report it
-  // shows there, and posts the answer back. Nothing else is accepted from a frame, but the
-  // guided tour's replies (_tour.js.j2).
+  // shows there, and posts the answer back on the port that came with the question, which
+  // only the page that asked holds (never to the frame's window, whatever it shows by then).
+  // Nothing else is accepted from a frame, but the guided tour's replies (_tour.js.j2).
   window.addEventListener("message", function (event) {
     var frame = $("#report-frame");
     var data = event.data;
     if (!current || event.source !== frame.contentWindow || event.origin !== "null" || !data || data.type !== "vigie-ask") { return; }
-    if (typeof data.id !== "number" || typeof data.alert !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(data.alert) ||
+    var port = event.ports && event.ports.length === 1 ? event.ports[0] : null;
+    if (!port || typeof data.alert !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(data.alert) ||
         typeof data.question !== "string" || !data.question.trim() || data.question.length > 1000) { return; }
     var lang = typeof data.lang === "string" && /^[a-z]{2}$/.test(data.lang) ? data.lang : undefined;
-    var asker = event.source;
-    var reply = function (message) { message.type = "vigie-answer"; message.id = data.id; asker.postMessage(message, "*"); };
+    // The report closes the channel once it has the answer.
+    var reply = function (message) { message.type = "vigie-answer"; port.postMessage(message); };
     api("POST", "/api/reports/" + current.id + "/ask", { alert: data.alert, question: data.question, lang: lang })
       .then(function (answer) { reply({ ok: true, answer: answer }); })
       .catch(function (err) { reply({ ok: false, status: err.status || 0, code: err.code, args: err.args, error: String(err.message || err) }); });

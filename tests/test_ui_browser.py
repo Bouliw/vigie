@@ -108,7 +108,10 @@ def test_the_app_opens_from_its_code_then_forgets_it(page, app):
 
 
 def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch):
+    questions = []
+
     def fake(question, **kwargs):
+        questions.append(question)
         text, citations = ui.agent.verify(
             f"About {kwargs['alert'].title}: apply AML.M0024.", kwargs["atlas"]
         )
@@ -143,6 +146,25 @@ def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch)
     answer.wait_for(timeout=30_000)
     assert "apply AML.M0024" in answer.inner_text()
     assert box.locator(".id-ok").first.inner_text() == "AML.M0024"
+    # The answer comes back on the port the question brought; a question without one is
+    # never sent to the model.
+    alert = card.get_attribute("id")
+    asked = len(questions)
+    report.evaluate(
+        "alert => parent.postMessage({type: 'vigie-ask', alert: alert, question: 'And?'},"
+        " location.origin)",
+        alert,
+    )
+    reply = report.evaluate(
+        "alert => new Promise(resolve => { const channel = new MessageChannel();"
+        " channel.port1.onmessage = event => resolve(event.data);"
+        " parent.postMessage({type: 'vigie-ask', alert: alert, question: 'Why?'},"
+        " location.origin, [channel.port2]); })",
+        alert,
+    )
+    assert reply["type"] == "vigie-answer" and reply["ok"] is True
+    page.wait_for_timeout(300)
+    assert questions[asked:] == ["Why?"]
     # A copy button writes the clipboard.
     copy = card.locator(".tech-head .copy").first
     copy.click()
@@ -153,6 +175,22 @@ def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch)
             break
         page.wait_for_timeout(100)
     assert re.fullmatch(r"(T|AML\.T)\d{4}(\.\d{3})?", copied)
+    # A link of the page opens in a tab of its own, even without a target: the frame keeps
+    # the report, so no other site ever runs in the app's frame, where it could post to it.
+    link = card.locator(".tech-head a.idref").first
+    assert link.get_attribute("target") is None
+    with page.context.expect_page() as other:
+        link.click()
+    other.value.wait_for_load_state()
+    assert other.value.url.startswith("https://")
+    assert other.value.evaluate("window.opener") is None
+    assert "/report.html" in report.url and report.evaluate("!!document.querySelector('.card')")
+    other.value.close()
+    # A place in the page stays in the frame.
+    pages = len(page.context.pages)
+    card.locator('a[href^="#ctx-"]').first.click()
+    until(report, "location.hash.startsWith('#ctx-')")
+    assert len(page.context.pages) == pages and "/report.html" in report.url
     # "Read more" in a technique's popover opens MITRE in a tab of its own, out of the sandbox.
     card.locator("[data-technique]").first.click()
     more = report.locator("#popover a[target=_blank]")

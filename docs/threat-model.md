@@ -195,13 +195,15 @@ get the theme from their address and from the app's messages, which must come
 from the parent window (`FRAMED_SCRIPT`); the same script answers the app's
 guided tour, which cannot read them either: CSS selectors in, numbers, flags
 and an element id out, and clicks only from a short list the page holds
-(`_tour.js.j2`). A report asks its questions through the app: it posts them to
-the parent at its own address, and the app sends them with its token, for the
-report it shows, then posts the answer back (`_app.js.j2`, `_report.js.j2`).
-The live report of a watch, which reloads itself from a sandboxed tab that the
-cookie does not follow, is opened by its address alone, which holds the 96
-random bits of the watch. The standalone `report.html` carries a CSP of its
-own, as `assessment.html` does.
+(`_tour.js.j2`). A report asks its questions through the app: it posts each one
+to the parent at its own address with a port of a channel of its own, and the
+app sends it with its token, for the report it shows, then posts the answer on
+that port only (`_app.js.j2`, `_report.js.j2`). Links that leave a framed page
+open in a new tab, so no other site runs in the app's frames. The live report
+of a watch, which reloads itself from a sandboxed tab that the cookie does not
+follow, is opened by its address alone, which holds the 96 random bits of the
+watch. The standalone `report.html` carries a CSP of its own, as
+`assessment.html` does.
 
 Tests: `test_ui.py` (section "Who may talk to it",
 `test_pages_showing_log_content_are_sandboxed`,

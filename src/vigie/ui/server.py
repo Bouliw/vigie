@@ -121,7 +121,8 @@ WATCH_REPORT = re.compile(r"^/watches/([0-9a-f]{24})/report\.html$")
 # language follows the app's the same way. The app's guided tour cannot read these pages
 # either: it asks them, by message, about the parts it lights, with CSS selectors only
 # ("find", "rects", "scroll", "click" among TOUR_CLICKS, "state"), and they tell it when
-# they scroll.
+# they scroll. In a frame, links that leave the page open in a new tab, so that the frame
+# never shows another site, which could then post to the app.
 FRAMED_SCRIPT = b"""<script>
 (function () {
   var root = document.documentElement;
@@ -243,6 +244,21 @@ FRAMED_SCRIPT = b"""<script>
     }
   });
 
+  // ---- Links ----
+  // In a frame, a link that leaves the page opens in a new tab, out of the sandbox and
+  // without an opener: the frame keeps this page. Places in the page and downloads stay.
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    var link = framed && target && target.closest ? target.closest("a[href], area[href]") : null;
+    if (!link || link.hasAttribute("download")) { return; }
+    var href = link.getAttribute("href");
+    var url;
+    try { url = new URL(href, location.href); } catch (e) { return; }
+    var page = location.href.split("#")[0];
+    if (href.indexOf("#") >= 0 && url.href.split("#")[0] === page) { return; }
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+  }, true);
 })();
 </script>
 """

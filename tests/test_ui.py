@@ -205,12 +205,18 @@ def test_the_report_asks_the_app_and_never_reads_its_page():
     source = (ROOT / "src" / "vigie" / "report" / "templates" / "_report.js.j2").read_text()
     assert "parent.document" not in source and "X-Vigie-Token" not in source
     assert "fetch(" not in source
-    # Questions go to the parent at the page's own address; answers come only from there.
-    assert 'postMessage({ type: "vigie-ask"' in source and "location.origin);" in source
+    # Questions go to the parent at the page's own address, each with a port of a channel of
+    # its own; the answer comes back on that port, the app's other messages from the parent.
+    assert 'postMessage({ type: "vigie-ask"' in source
+    assert "location.origin, [channel.port2]);" in source
+    assert "channel.port1.onmessage" in source and "pending[" not in source
     assert "event.source !== window.parent || event.origin !== location.origin" in source
     app_js = (ROOT / "src" / "vigie" / "ui" / "templates" / "_app.js.j2").read_text()
     assert "contentDocument" not in app_js
     assert 'event.source !== frame.contentWindow || event.origin !== "null"' in app_js
+    # The answer goes on the port that came with the question, never to the frame's window.
+    assert "event.ports.length === 1" in app_js and "port.postMessage(message)" in app_js
+    assert "asker" not in app_js
 
 
 def test_the_tour_asks_the_frames_and_never_reads_them():
