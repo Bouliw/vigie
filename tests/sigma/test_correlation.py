@@ -1,3 +1,5 @@
+import contextlib
+from collections import deque
 from datetime import timedelta
 from pathlib import Path
 
@@ -5,6 +7,7 @@ import pytest
 
 from vigie.collect import collect
 from vigie.models import Alert, RuleMeta
+from vigie.sigma import correlation as correlation_module
 from vigie.sigma.correlation import (
     CorrelationRule,
     Correlator,
@@ -194,6 +197,26 @@ def rule(kind, rules, threshold=0, value_field=None, group_by=("src_ip",), minut
     )
 
 
+@contextlib.contextmanager
+def walk_budget(monkeypatch, steps):
+    """Fail as soon as the correlation windows, all together, have been walked over more
+    than ``steps`` items: a window walked again on every push (quadratic) runs past any
+    budget proportional to the occurrences, a window kept up to date (linear) never."""
+    left = [steps]
+
+    class Counted(deque):
+        def __iter__(self):
+            for item in super().__iter__():
+                left[0] -= 1
+                if left[0] < 0:
+                    raise AssertionError(f"more than {steps} steps through the windows")
+                yield item
+
+    monkeypatch.setattr(correlation_module, "deque", Counted)
+    yield
+    monkeypatch.undo()
+
+
 class TestEventCount:
     def test_burst_fires_once(self, occurrence):
         failures = [occurrence(7 * i, src_ip="203.0.113.45") for i in range(12)]
@@ -260,8 +283,41 @@ class TestValueCount:
             correlate(rule("value_count", ["fail"], threshold=2, value_field="user"), inputs) == []
         )
 
+    def test_values_that_leave_the_window_stop_counting(self, occurrence):
+        # The window keeps running counts: a user seen only before the window
+        # no longer counts, one seen again inside it still does.
+        users = [(0, "u1"), (50, "u2"), (200, "u1"), (400, "u3")]
+        inputs = {"fail": [occurrence(t, src_ip="a", user=u) for t, u in users]}
+        spraying = rule("value_count", ["fail"], threshold=3, value_field="user")
+        assert correlate(spraying, inputs) == []  # at 400 s: u1 (200 s) and u3, u2 left
+        inputs["fail"].append(occurrence(410, src_ip="a", user="u4"))
+        (alert,) = correlate(spraying, inputs)
+        assert [e.get("user") for e in alert.events] == ["u1", "u3", "u4"]
+
+    def test_missing_values_are_not_counted(self, occurrence):
+        inputs = {"fail": [occurrence(i, src_ip="a") for i in range(5)]}
+        inputs["fail"] += [occurrence(10, src_ip="a", user="root")]
+        assert (
+            correlate(rule("value_count", ["fail"], threshold=2, value_field="user"), inputs) == []
+        )
+
+    def test_a_group_hammering_under_its_threshold_stays_linear(self, occurrence, monkeypatch):
+        # 20,000 attempts in one window, always the same user: the count of
+        # distinct users is kept up to date, not rebuilt from the whole window
+        # on every attempt (which took minutes at this size).
+        inputs = {"fail": [occurrence(i / 100, src_ip="a", user="root") for i in range(20_000)]}
+        spraying = rule("value_count", ["fail"], threshold=2, value_field="user", minutes=10)
+        with walk_budget(monkeypatch, 2 * 20_000):
+            assert correlate(spraying, inputs) == []
+
 
 class TestTemporal:
+    def test_one_rule_hammering_alone_stays_linear(self, occurrence, monkeypatch):
+        # The other rule never comes: the window fills with 20,000 occurrences of one.
+        inputs = {"a": [occurrence(i / 100, src_ip="a") for i in range(20_000)]}
+        with walk_budget(monkeypatch, 2 * 20_000):
+            assert correlate(rule("temporal", ["a", "b"], minutes=10), inputs) == []
+
     def test_any_order_within_window(self, occurrence):
         inputs = {"b": [occurrence(0, src_ip="a")], "a": [occurrence(60, src_ip="a")]}
         (alert,) = correlate(rule("temporal", ["a", "b"]), inputs)
@@ -274,6 +330,21 @@ class TestTemporal:
     def test_one_rule_alone_is_not_enough(self, occurrence):
         inputs = {"a": [occurrence(i, src_ip="a") for i in range(5)]}
         assert correlate(rule("temporal", ["a", "b"]), inputs) == []
+
+    def test_completes_again_after_a_flush(self, occurrence):
+        inputs = {
+            "a": [occurrence(0, src_ip="a"), occurrence(10, src_ip="a")],
+            "b": [occurrence(5, src_ip="a"), occurrence(400, src_ip="a")],
+        }
+        # 0 + 5 completes; then a at 10 s and b at 400 s are too far apart.
+        (alert,) = correlate(rule("temporal", ["a", "b"]), inputs)
+        assert len(alert.events) == 2
+        inputs["a"].append(occurrence(401, src_ip="a"))
+        assert len(correlate(rule("temporal", ["a", "b"]), inputs)) == 2
+
+    def test_a_reference_listed_twice_counts_once(self, occurrence):
+        inputs = {"a": [occurrence(0, src_ip="a")], "b": [occurrence(1, src_ip="a")]}
+        assert len(correlate(rule("temporal", ["a", "b", "a"]), inputs)) == 1
 
 
 class TestTemporalOrdered:

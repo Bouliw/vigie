@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+import flood_logs
+
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from vigie.ui import server as ui  # noqa: E402
@@ -260,6 +262,38 @@ def test_the_report_runs_sandboxed_with_all_its_features(page, app, monkeypatch)
         }"""
     )
     assert clicked == [["_blank", "noopener noreferrer"], [None, None]]
+
+
+def test_the_search_of_a_report_finds_a_source_without_a_card(page, app, tmp_path):
+    """A flooded rule's sources are all listed in the report of the app, and its search box
+    finds one that has no card: the attacker hidden among 30 others."""
+    folder = tmp_path / "flooded"
+    folder.mkdir()
+    (folder / "auth.log").write_text(flood_logs.lost_in_the_middle(), encoding="utf-8")
+    page.fill("#path", str(folder))
+    page.click("#path-form button[type=submit]")
+    until(page, "/^#\\/report\\//.test(location.hash)", timeout=60)
+    report = frame_at(page, "/reports/")
+    report.wait_for_selector(".sources-card")
+    assert "The app has no way to show every alert" in report.text_content("#grouped")
+    report.fill("#q", flood_logs.ATTACKER)
+    # No card of alerts matches: the list of sources does, and the count says so.
+    until(
+        report,
+        "document.querySelector('#count').textContent === "
+        "'Showing 0 of 25 cards, and 1 source found in the lists of sources'",
+    )
+    listing = report.locator(".sources-card")
+    assert listing.is_visible()
+    listing.locator(".why").click()
+    rows = listing.locator("table.sources tbody tr")
+    until(report, "document.querySelectorAll('table.sources tbody tr:not([hidden])').length === 1")
+    shown = [rows.nth(i) for i in range(rows.count()) if rows.nth(i).is_visible()]
+    assert len(shown) == 1 and flood_logs.ATTACKER in shown[0].text_content()
+    assert "none" in shown[0].text_content()  # no card of its own
+    # A search for the rule keeps every row of its list.
+    report.fill("#q", "brute force")
+    until(report, "document.querySelectorAll('table.sources tbody tr:not([hidden])').length === 31")
 
 
 def test_the_assessment_runs_sandboxed_and_exports(page, app):

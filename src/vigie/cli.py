@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import shutil
@@ -10,7 +11,8 @@ import sys
 import tempfile
 import time
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
@@ -57,8 +59,8 @@ from vigie.i18n import LANGS
 from vigie.models import LEVELS
 from vigie.packs import Pack, PackError, find_pack
 from vigie.parsers import unifiedlog
-from vigie.report.builder import Report, build_report
-from vigie.report.render import render_html, render_json, render_markdown
+from vigie.report.builder import CARDS_PER_RULE, Report, build_report
+from vigie.report.render import write_html, write_json, write_markdown
 from vigie.rules import RULES_DIR
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.term import (
@@ -89,7 +91,7 @@ from vigie.watch import (
     windows_wevtutil,
 )
 
-RENDERERS = {"html": render_html, "md": render_markdown, "json": render_json}
+RENDERERS = {"html": write_html, "md": write_markdown, "json": write_json}
 EXIT_USAGE = 2
 DEFAULT_TIMELINE_LIMIT = 5000
 DEFAULT_REFRESH = 5
@@ -250,8 +252,16 @@ def _parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_TIMELINE_LIMIT,
         metavar="N",
-        help=f"most events listed in the timeline (default: {DEFAULT_TIMELINE_LIMIT}); "
-        "the report says how many were left out",
+        help=f"most events listed in the timeline (default: {DEFAULT_TIMELINE_LIMIT}): "
+        "the first and the last ones; the report says how many were left out",
+    )
+    run.add_argument(
+        "--all-alerts",
+        action="store_true",
+        help="give every alert its own card in the HTML and Markdown reports; by default, "
+        f"a rule with more than {CARDS_PER_RULE} alerts gets at most {CARDS_PER_RULE} cards, "
+        "its alerts grouped by source, and a list of all its sources (the JSON report always "
+        "lists every alert)",
     )
     _rules_argument(run)
     run.add_argument(
@@ -344,6 +354,13 @@ def _parser() -> argparse.ArgumentParser:
         help="folder of the live report.html (default: ./vigie-report)",
     )
     _min_level_argument(watch, shown="printed and shown in the report")
+    watch.add_argument(
+        "--all-alerts",
+        action="store_true",
+        help="give every alert its own card in the live report; by default, a rule with more "
+        f"than {CARDS_PER_RULE} alerts gets at most {CARDS_PER_RULE} cards and a list of all "
+        "its sources (every alert is printed either way)",
+    )
     watch.add_argument(
         "--notify-level",
         choices=[*LEVELS, "off"],
@@ -755,24 +772,27 @@ def _analyze(args: argparse.Namespace) -> int:
     ruleset = _load_ruleset(args.rules, console)
 
     _header(console, f"analyzing {args.logs}")
-    report, elapsed = _run(
-        console,
-        args.logs,
-        ruleset,
-        year=args.year,
-        tz=tz,
-        min_level=args.min_level,
-        full_timeline=args.full_timeline,
-        timeline_limit=args.timeline_limit,
-    )
-    written = _write(report, args.output, formats, lang, pack)
+    with _collector_paused():
+        report, elapsed = _run(
+            console,
+            args.logs,
+            ruleset,
+            year=args.year,
+            tz=tz,
+            min_level=args.min_level,
+            full_timeline=args.full_timeline,
+            timeline_limit=args.timeline_limit,
+            cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
+            # The pages send their reader to report.json only when it is written with them.
+            elsewhere="json" if "json" in formats else "analyze",
+        )
+        written = _write(report, args.output, formats, lang, pack)
     _summary(
         console,
         report,
         written,
         source=args.logs,
         min_level=args.min_level,
-        timeline_limit=args.timeline_limit,
         elapsed=elapsed,
         browse=args.output / "report.html" if args.open else None,
         tip="add --open to open the report in your browser when the analysis is done"
@@ -817,12 +837,29 @@ def _demo(args: argparse.Namespace) -> int:
         written,
         source=example.logs,
         min_level="low",
-        timeline_limit=DEFAULT_TIMELINE_LIMIT,
         elapsed=elapsed,
         browse=None if args.no_open else output / "report.html",
         tip=None,
     )
     return 0
+
+
+@contextmanager
+def _collector_paused() -> Iterator[None]:
+    """Pause the cyclic garbage collector for one batch analysis.
+
+    An analysis builds millions of objects that live until it ends (events, alerts,
+    report views) and hold no reference cycle, so reference counting frees them;
+    the collector only walked them again and again, for about a fifth of the CPU
+    time on large inputs, with the same peak memory. It runs again afterwards.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def _check_output(output: Path) -> None:
@@ -851,6 +888,8 @@ def _run(
     min_level: str,
     full_timeline: bool,
     timeline_limit: int,
+    cards_per_rule: int | None = CARDS_PER_RULE,
+    elsewhere: str = "analyze",
 ) -> tuple[Report, float]:
     """Analyze and build the report, with a progress line on a terminal."""
     started = time.monotonic()
@@ -866,6 +905,8 @@ def _run(
         min_level=min_level,
         full_timeline=full_timeline,
         timeline_limit=timeline_limit,
+        cards_per_rule=cards_per_rule,
+        elsewhere=elsewhere,
     )
     return report, time.monotonic() - started
 
@@ -877,13 +918,15 @@ def _write(
     written = []
     for fmt in formats:
         path = output / f"report.{fmt}"
-        # The HTML page is written in the chosen language; Markdown and JSON stay in English.
-        text = (
-            render_html(report, lang=lang, pack=pack) if fmt == "html" else RENDERERS[fmt](report)
-        )
         # Lone surrogates (a non UTF-8 file name, "\ud800" in JSON logs) cannot be
         # encoded: write them as escapes rather than fail halfway through a file.
-        safeio.write_text(path, text, errors="backslashreplace")
+        # Written as it is rendered, so a large report is never held as one string.
+        with safeio.open_private(path, errors="backslashreplace") as handle:
+            # The HTML page is written in the chosen language; Markdown and JSON stay in English.
+            if fmt == "html":
+                write_html(report, handle, lang=lang, pack=pack)
+            else:
+                RENDERERS[fmt](report, handle)
         written.append(path)
     return written
 
@@ -895,7 +938,6 @@ def _summary(
     *,
     source: Path,
     min_level: str,
-    timeline_limit: int,
     elapsed: float,
     browse: Path | None,
     tip: str | None,
@@ -924,10 +966,19 @@ def _summary(
             + (f" ({hidden} below {min_level} not shown)" if hidden else "")
             + "."
         )
+        cards = _cards_line(report, written)
+        if cards:
+            print(f"Cards: {cards}.")
         if report.timeline_omitted:
+            tail = len(report.timeline) - report.timeline_head
+            where = (
+                f"between the first {report.timeline_head} and the last {tail}"
+                if tail
+                else f"after the first {report.timeline_head}"
+            )
             print(
-                f"Timeline: {report.timeline_omitted} event(s) beyond the first "
-                f"{timeline_limit} left out (see --timeline-limit)."
+                f"Timeline: {report.timeline_omitted} event(s) {where} left out "
+                "(see --timeline-limit)."
             )
         if browse is not None:
             _browse(console, browse)
@@ -942,8 +993,14 @@ def _summary(
         notes.append(f"{warnings} parser warning(s), listed in the report")
     if report.skipped:
         notes.append(f"{len(report.skipped)} file(s) skipped, listed in the report")
+    cards = _cards_line(report, written, short=True)
+    if cards:
+        notes.append(cards)
     if report.timeline_omitted:
-        notes.append(f"timeline: {report.timeline_omitted} event(s) left out (--timeline-limit)")
+        notes.append(
+            f"timeline: {report.timeline_omitted} event(s) in the middle left out "
+            "(--timeline-limit)"
+        )
     count = report.alert_count
     show_summary(
         console,
@@ -959,6 +1016,52 @@ def _summary(
     elif tip:
         console.print(console.dim(f"Tip: {tip}."))
     console.print(f"{console.bold('Report:')} " + ", ".join(str(path) for path in written))
+
+
+def _cards_line(report: Report, written: list[Path], *, short: bool = False) -> str | None:
+    """What the cards of the HTML and Markdown files written hold, when some rule's
+    alerts were grouped; None otherwise (a JSON report alone has no cards)."""
+    pages = [
+        name for name, suffix in (("HTML", ".html"), ("Markdown", ".md")) if _has(written, suffix)
+    ]
+    if not report.grouped_rules or not pages:
+        return None
+    json_written = _has(written, ".json")
+    cards, sources = len(report.cards), report.source_count
+    listed = (
+        f"{sources - report.unlisted_sources:,} of the {sources:,} sources"
+        if report.unlisted_sources
+        else f"the {sources:,} source{'s' if sources != 1 else ''}"
+    )
+    if short:
+        return (
+            f"{report.alert_count:,} alerts in {cards:,} card{'s' if cards != 1 else ''}, "
+            f"{listed} listed"
+            + ("; report.json has every alert" if json_written else "")
+            + " (--all-alerts: a card each)"
+        )
+    rules = len(report.grouped_rules)
+    text = (
+        f"{report.alert_count:,} alerts in {cards:,} card{'s' if cards != 1 else ''} "
+        f"in the {' and '.join(pages)} report{'s' if len(pages) > 1 else ''}, "
+        f"which list {listed} of the grouped rule{'s' if rules != 1 else ''}"
+    )
+    # Alerts the pages hold no evidence of: those of the sources with neither a card nor a
+    # line (a correlation's, or those left out of a list), and those of a card or a source
+    # past its examples (a correlation) or past its lines (a rule on single events).
+    unshown = report.unshown_alerts
+    if unshown:
+        text += (
+            f"; they do not show the evidence of {unshown:,} alert{'s' if unshown != 1 else ''}"
+            + (", which report.json has" if json_written else "")
+            + ": those of sources with neither a card nor a line, and those of a card or a "
+            "source past its examples or its lines"
+        )
+    return text + " (--all-alerts gives each alert a card)"
+
+
+def _has(written: list[Path], suffix: str) -> bool:
+    return any(path.suffix == suffix for path in written)
 
 
 def _top_alerts(report: Report, limit: int = 3) -> list[TopAlert]:
@@ -1468,6 +1571,7 @@ def _watch(args: argparse.Namespace) -> int:
         console=console,
         lang=_lang(args.lang, watch_pack),
         pack=watch_pack,
+        cards_per_rule=None if args.all_alerts else CARDS_PER_RULE,
     )
     names = [str(path) for path in args.files]
     if args.windows:

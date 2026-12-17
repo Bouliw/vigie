@@ -269,8 +269,27 @@ def _header(raw: str, lineno: int, name: str, warnings: list[str]) -> _Line | No
 
 
 def _classic_timestamp(line: _Line, year: int, tz: tzinfo) -> datetime:
+    clock = line.clock  # HH:MM:SS, checked by the header regex
+    # The four digits strptime's %Y needs, and ASCII digits only: \d also matches
+    # Arabic-Indic or fullwidth digits, which int() reads and strptime refuses or takes
+    # by rules of its own ("1\u0662" is 12, "\u0661\u0662" an error): those clocks go to
+    # strptime, as they always have. The day is an int already, read by the header.
+    if year >= 1000 and clock.isascii():
+        try:
+            # Several times faster than strptime, for the same result.
+            return datetime(
+                year,
+                line.month,
+                line.day,
+                int(clock[:2]),
+                int(clock[3:5]),
+                int(clock[6:]),
+                tzinfo=tz,
+            )
+        except ValueError:
+            pass  # strptime below raises the error the warning has always quoted
     naive = datetime.strptime(
-        f"{year}-{line.month:02d}-{line.day:02d} {line.clock}", "%Y-%m-%d %H:%M:%S"
+        f"{year}-{line.month:02d}-{line.day:02d} {clock}", "%Y-%m-%d %H:%M:%S"
     )
     return naive.replace(tzinfo=tz)
 

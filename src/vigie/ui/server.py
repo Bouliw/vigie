@@ -378,7 +378,8 @@ class Analysis:
             ruleset = self.app.ruleset()
             self.channel.emit("progress", {"stage": "start", "rules": rule_count(ruleset)})
             result = analyze(path, rules=ruleset, year=source.get("year"), progress=progress)
-            report = build_report(result, generated_at=datetime.now(UTC))
+            # The app writes no JSON report and has no --all-alerts: the page says so.
+            report = build_report(result, generated_at=datetime.now(UTC), elsewhere="app")
             folder = private_dir(self.app.reports_dir / self.id)
             # In the language of the app when the analysis started, as the page showed it.
             lang = source.get("lang") or self.app.lang()
@@ -442,6 +443,7 @@ class WatchSession:
             notifier=lambda title, message: None,
             lang=lang,
             pack=app.pack,
+            elsewhere="app",
         )
         self.started = time.monotonic()
         self.thread = threading.Thread(target=self.run, daemon=True)

@@ -27,6 +27,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from vigie.sigma.prefilter import literal_test, required_literals
+
 FieldValue = str | tuple[str, ...] | None
 Lookup = Callable[[str], FieldValue]
 Test = Callable[[str], bool]
@@ -203,6 +205,9 @@ def _value_test(spec: str, kind: str, flags: set[str], value: Any) -> Test:
             pattern = re.compile(str(value), regex_flags)
         except re.error as exc:
             raise SigmaError(f"'{spec}': invalid regular expression ({exc})") from exc
+        literals = required_literals(pattern)
+        if literals:  # a quick substring search rules most texts out (same results)
+            return literal_test(pattern, literals)
         return lambda text: pattern.search(text) is not None
 
     if kind == "cidr":

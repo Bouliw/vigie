@@ -102,13 +102,18 @@
     try {
       var session = window.sessionStorage;
       session.getItem(KEY);
-      return { get: function () { return session.getItem(KEY); }, set: function (v) { session.setItem(KEY, v); } };
+      return {
+        get: function () { return session.getItem(KEY); },
+        set: function (v) { session.setItem(KEY, v); },
+        drop: function () { session.removeItem(KEY); }
+      };
     } catch (e) {
       return {
         get: function () {
           try { var all = JSON.parse(window.name || "{}"); return typeof all[KEY] === "string" ? all[KEY] : null; } catch (x) { return null; }
         },
-        set: function (v) { var all = {}; all[KEY] = v; window.name = JSON.stringify(all); }
+        set: function (v) { var all = {}; all[KEY] = v; window.name = JSON.stringify(all); },
+        drop: function () { window.name = ""; }
       };
     }
   })();
@@ -116,11 +121,17 @@
   try { saved = JSON.parse(store.get() || "null"); } catch (e) { saved = null; }
   if (!saved || typeof saved !== "object") { saved = null; }
   var returning = !!(refresh && saved && saved.live);
-  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, seen: {}, paused: false };
+  var state = { levels: [], q: "", fw: "all", facet: null, open: {}, paused: false };
   if (saved) {
-    ["levels", "q", "fw", "facet", "open", "seen", "paused"].forEach(function (k) {
+    ["levels", "q", "fw", "facet", "open", "paused"].forEach(function (k) {
       if (saved[k] !== undefined && saved[k] !== null) { state[k] = saved[k]; }
     });
+  }
+  // What a live page keeps of itself for the next reload (see "Live reload"): a function
+  // of ``lean``, true for the small part only.
+  var memory = null;
+  function put(copy) {
+    try { store.set(JSON.stringify(copy)); return true; } catch (e) { return false; }
   }
   function save(extra) {
     var copy = {};
@@ -128,7 +139,20 @@
     copy.live = !!refresh;
     copy.y = window.scrollY;
     if (extra) { Object.keys(extra).forEach(function (k) { copy[k] = extra[k]; }); }
-    try { store.set(JSON.stringify(copy)); } catch (e) { /* private mode */ }
+    if (memory) { copy.mem = memory(false); }
+    if (put(copy)) { return; }
+    // Too large for the storage of the tab (a flood of lines): without its lines, which
+    // the next reload then marks none of, rather than all; then without anything of the
+    // page, so the filters, the search, the opened cards and the scroll still stay, and
+    // the next reload marks nothing.
+    if (memory) {
+      copy.mem = memory(true);
+      if (put(copy)) { return; }
+      delete copy.mem;
+      if (put(copy)) { return; }
+    }
+    // An older state would mark old alerts as new again: none is better (or private mode).
+    try { store.drop(); } catch (e) { /* nothing kept */ }
   }
 
   // ---- Theme ----
@@ -266,6 +290,77 @@
     }
     return true;
   }
+  // In a list of one line per source or per alert (the sources of a grouped rule, the
+  // alerts of a grouped card or of the sources without a card), the lines the search words
+  // are in, when some are (a search for the rule's title keeps every line). A line is
+  // searched with what its card's alerts share (data-key: the source), which it does not
+  // repeat, and a source is found when one of its lines is. A line that says how many are
+  // left out (tr.gap) is never a match: it stays, unless it counts the alerts of a source
+  // (data-source) none of whose lines the search shows.
+  var lineCards = cards.filter(function (card) { return !!$("table.sources, table.alert-rows", card); });
+  var lineText = new Map();
+  var narrowed = [];  // the tables whose lines a search hid
+  var sourceHits = 0;  // rows of the visible lists of sources the search finds
+  function lineOf(row, table) {
+    var text = lineText.get(row);
+    if (text === undefined) {
+      text = (row.textContent + " " + (table.getAttribute("data-key") || "")).toLowerCase();
+      lineText.set(row, text);
+    }
+    return text;
+  }
+  // Hides the lines of ``table`` the search words are not in, when some are; ``found``
+  // holds the ids of rows found by their lines. Gives the rows found.
+  function narrowTable(table, terms, found, done) {
+    var all = $$("tbody tr", table);
+    var gaps = all.filter(function (row) { return row.classList.contains("gap"); });
+    var rows = all.filter(function (row) { return !row.classList.contains("gap"); });
+    var hits = rows.map(function (row) {
+      var text = lineOf(row, table);
+      return terms.every(function (term) { return text.indexOf(term) >= 0; }) ||
+        !!(found && found[row.getAttribute("data-id")]);
+    });
+    var any = hits.indexOf(true) >= 0;
+    var shown = {};  // the sources some line of which the search shows
+    rows.forEach(function (row, i) {
+      row.hidden = any && !hits[i];
+      if (hits[i]) { shown[row.getAttribute("data-source")] = true; }
+    });
+    gaps.forEach(function (gap) {
+      var source = gap.getAttribute("data-source");
+      gap.hidden = any && source !== null && !shown[source];
+    });
+    done.add(table);
+    if (any) { narrowed.push(table); }
+    return rows.filter(function (row, i) { return hits[i]; });
+  }
+  function narrowLines() {
+    var terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+    var before = narrowed;
+    var done = new Set();
+    sourceHits = 0;
+    narrowed = [];
+    if (terms.length) {
+      lineCards.forEach(function (card) {
+        if (card.hidden) { return; }  // done again when it shows
+        var found = {};
+        $$("table.alert-rows", card).forEach(function (table) {
+          narrowTable(table, terms, null, done).forEach(function (row) {
+            var source = row.getAttribute("data-source");
+            if (source) { found[source] = true; }
+          });
+        });
+        $$("table.sources", card).forEach(function (table) {
+          sourceHits += narrowTable(table, terms, found, done).length;
+        });
+      });
+    }
+    // Every line shows again in the tables the search no longer narrows (without reading
+    // the text of any line when the search is empty).
+    before.forEach(function (table) {
+      if (!done.has(table)) { $$("tbody tr", table).forEach(function (row) { row.hidden = false; }); }
+    });
+  }
   function filtering() { return state.levels.length > 0 || state.q !== "" || state.fw !== "all" || !!state.facet; }
 
   function rectsOf(items) {
@@ -317,7 +412,8 @@
       card.hidden = !ok;
       if (ok) { shown++; }
     });
-    syncCount(shown);
+    narrowLines();
+    syncCount();
     emptyEl.hidden = shown > 0;
     clearBtn.hidden = !filtering();
     $$(".chip-sev").forEach(function (chip) {
@@ -333,10 +429,20 @@
     syncExpandAll();
     save();
   }
-  function syncCount(shown) {
+  // The cards of alerts, which the count gives: not the lists of a grouped rule's sources.
+  var alertCards = cards.filter(function (card) { return !card.classList.contains("sources-card"); });
+  function syncCount() {
     if (!countEl) { return; }
-    if (shown === undefined) { shown = visible().length; }
-    countEl.textContent = T(cards.length === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing", { n: shown, total: cards.length });
+    var shown = alertCards.filter(function (card) { return !card.hidden; }).length;
+    var total = alertCards.length;
+    // A report that grouped the alerts of busy rules counts cards, not alerts.
+    var key = countEl.getAttribute("data-noun") === "cards"
+      ? (total === 1 ? "report.toolbar.showing_cards_one" : "report.toolbar.showing_cards")
+      : (total === 1 ? "report.toolbar.showing_one" : "report.toolbar.showing");
+    var text = T(key, { n: shown, total: total });
+    // A source without a card is found in its rule's list, which the count leaves out.
+    if (sourceHits) { text = T("report.toolbar.and_sources", { shown: text, n: sourceHits }); }
+    countEl.textContent = text;
   }
   // The label of the filter set from a chip, a tactic or a rule, in the page's language.
   function facetLabel(facet) {
@@ -479,8 +585,8 @@
         frag.appendChild(el("p", "p-sub", T("report.pop.tactics", { n: names.length, list: VigieI18n.list(names) })));
       }
       if (item.summary) { frag.appendChild(sourced(el("p", "", source(technique, "summary", item.summary)), technique, "summary")); }
-      var n = cards.filter(function (c) { return has(c.getAttribute("data-techniques"), technique); }).length;
-      var filter = el("button", "btn", T("report.pop.show_alerts", { n: n }));
+      // Alerts, not cards, counted with the page: those of sources without a card too.
+      var filter = el("button", "btn", T("report.pop.show_alerts", { n: item.count || 0 }));
       filter.type = "button";
       filter.addEventListener("click", function () { closePop(false); setFacet("technique", technique); });
       actions.appendChild(filter);
@@ -611,8 +717,19 @@
       return { text: btn.getAttribute("data-copy"), node: btn.previousElementSibling || btn.parentNode };
     }
     if (btn.hasAttribute("data-copy-table")) {
-      var events = btn.closest(".c-evid").querySelector(".events");
-      return { text: $$(".ev", events).map(eventText).join("\n\n"), node: events };
+      var box = btn.closest(".c-evid");  // a grouped card has one list per example alert
+      var table = box.querySelector("table.alert-rows");
+      if (table) {  // or a line per alert: those the search leaves, a gap line included
+        var lines = $$("tbody tr", table).filter(function (row) { return !row.hidden; }).map(function (row) {
+          return $$("td", row).map(function (cell) {
+            var bare = cell.cloneNode(true);  // without the "New" mark of vigie watch
+            $$(".new-badge", bare).forEach(function (badge) { badge.remove(); });
+            return bare.textContent.trim();
+          }).join("  ");
+        });
+        return { text: lines.join("\n"), node: table };
+      }
+      return { text: $$(".ev", box).map(eventText).join("\n\n"), node: box.querySelector(".events") };
     }
     var ev = btn.closest(".ev");
     return { text: eventText(ev), node: $(".ev-text", ev) };
@@ -660,26 +777,253 @@
   // Alerts that appeared since an earlier reload get a "New" badge for a minute, and the
   // ones that just appeared a short highlight.
   function markNew(card, fresh) {
+    if (card.classList.contains("is-new")) { return; }
     card.classList.add("is-new");
     if (!fresh) { card.style.animation = "none"; }
     var badge = el("span", "new-badge", T("report.live.new"));
     var title = $(".card-title", card);
     title.parentNode.insertBefore(badge, title.nextSibling);
   }
+  function markNewLine(row) {
+    row.classList.add("is-new");
+    row.firstElementChild.appendChild(el("span", "new-badge", T("report.live.new")));
+  }
+  // What a live page knows of the page before it, kept in the storage of the tab (see
+  // save): a short fingerprint of each card and line it showed, the alerts of each rule and
+  // of each listed source of a grouped rule, and what it marked new in the last minute.
+  // Fingerprints, not the ids themselves, so that a flood of lines stays within the
+  // storage; salted for the tab, so that whoever writes the logs cannot make a new line
+  // look like an old one.
+  var ALPHA = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+  function keysOf(text) {
+    var keys = new Set();
+    if (typeof text !== "string") { return keys; }
+    for (var i = 0; i + 6 <= text.length; i += 6) { keys.add(text.substr(i, 6)); }
+    return keys;
+  }
+  // The last of ``items`` by time (and by place on the page), at most ``limit`` of them.
+  function latest(items, limit) {
+    if (limit <= 0) { return []; }
+    if (items.length <= limit) { return items; }
+    return items.slice().sort(function (a, b) {
+      return a.time < b.time ? -1 : a.time > b.time ? 1 : a.order - b.order;
+    }).slice(items.length - limit);
+  }
+  function groupBy(items, name) {
+    var groups = new Map();
+    items.forEach(function (item) {
+      var group = groups.get(item[name]);
+      if (!group) { groups.set(item[name], group = []); }
+      group.push(item);
+    });
+    return groups;
+  }
+  function timeOf(row) {  // the last time a line or a row gives
+    var times = $$("td.time", row);
+    return times.length ? times[times.length - 1].textContent : "";
+  }
   if (refresh) {
     var now = Date.now();
-    var first = !saved || !saved.live;
-    cards.forEach(function (card) {
-      if (!(card.id in state.seen)) {
-        state.seen[card.id] = first ? 0 : now;
-        if (!first) { newCount++; markNew(card, true); }
-      } else if (state.seen[card.id] && now - state.seen[card.id] < 60000) {
-        markNew(card, false);
+    var mem = saved && saved.live ? saved.mem : null;
+    if (!mem || typeof mem !== "object" || mem.v !== 2 || typeof mem.salt !== "number" ||
+        typeof mem.at !== "number" || typeof mem.cards !== "string" ||
+        typeof mem.counts !== "string") { mem = null; }
+    var first = !mem;  // the first page of this tab: nothing on it is new
+    var salt = mem ? mem.salt >>> 0 : (window.crypto && crypto.getRandomValues
+      ? crypto.getRandomValues(new Uint32Array(1))[0] : Math.floor(Math.random() * 4294967296));
+    var fp = function (text) {
+      var h = salt;
+      for (var i = 0; i < text.length; i++) { h = Math.imul(h ^ text.charCodeAt(i), 16777619); }
+      h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+      var key = "";
+      for (var j = 0; j < 6; j++) { key += ALPHA.charAt((h >>> (6 * j)) & 63); }
+      return key;
+    };
+    var oldCards = keysOf(mem && mem.cards);
+    // Without the lines of the page before (too many to keep), no line is marked.
+    var oldLines = mem && typeof mem.lines === "string" ? keysOf(mem.lines) : null;
+    var recent = new Map();  // what was marked new in the last minute, and since when
+    if (mem && typeof mem.recent === "string") {
+      for (var i = 0; i + 7 <= mem.recent.length; i += 7) {
+        var age = ALPHA.indexOf(mem.recent.charAt(i + 6));
+        if (age >= 0) { recent.set(mem.recent.substr(i, 6), mem.at - 1000 * age); }
       }
+    }
+    // The alerts of each rule, now and on the page before: the new alerts, rule by rule,
+    // those of a card, a line, a source without a line, or no longer on the page alike.
+    var rules = {};
+    $$("#rules tr[data-rule]").forEach(function (row) {
+      rules[row.getAttribute("data-rule")] = Number(row.getAttribute("data-alerts")) || 0;
     });
-    var keep = {};
-    cards.forEach(function (card) { keep[card.id] = state.seen[card.id]; });
-    state.seen = keep;
+    var oldRules = mem && mem.rules && typeof mem.rules === "object" ? mem.rules : {};
+    var gainedRule = function (id) {
+      if (first) { return 0; }
+      return Math.max(0, (rules[id] || 0) - (typeof oldRules[id] === "number" ? oldRules[id] : 0));
+    };
+    Object.keys(rules).forEach(function (id) { newCount += gainedRule(id); });
+    // The alerts of each listed source of a grouped rule (its row in the rule's list), now
+    // and on the page before: all of them are gained by a source the page before did not
+    // count (a new one, or one it did not list).
+    var oldCounts = new Map();
+    if (mem) {
+      mem.counts.split(",").forEach(function (entry) {
+        var n = parseInt(entry.slice(6), 36);
+        if (n >= 0) { oldCounts.set(entry.slice(0, 6), n); }
+      });
+    }
+    var counts = {}, sourceKeys = {}, lastSeen = {}, countText = "";
+    $$("table.sources tr[data-id]").forEach(function (row) {
+      var id = row.getAttribute("data-id");
+      counts[id] = Number(row.getAttribute("data-alerts")) || 0;
+      sourceKeys[id] = fp("n" + id);
+      lastSeen[id] = timeOf(row);
+      countText += sourceKeys[id] + counts[id].toString(36) + ",";
+    });
+    var counted = function (source) { return oldCounts.has(sourceKeys[source]); };
+    var gained = function (source) {
+      if (first) { return 0; }
+      return Math.max(0, (counts[source] || 0) - (oldCounts.get(sourceKeys[source]) || 0));
+    };
+    var known = function (key) { return oldCards.has(key) || (!!oldLines && oldLines.has(key)); };
+    // When what ``key`` stands for (or ``other``, what it was on the page before) was
+    // marked new, if that was in the last minute: a mark stays a minute, whatever moved.
+    var markedAt = function (key, other) {
+      var at = recent.get(key) || (other && recent.get(other)) || 0;
+      return at && now - at < 60000 ? at : 0;
+    };
+    var cardKeys = [], lineKeys = [], marked = new Map(), showing = new Map();
+    var lines = [], rows = [], grown = [], order = 0;  // what may be new, weighed below
+    var freshSources = new Set();  // the sources with a line or a card new on this page
+    var markLine = function (row, key, at) {
+      markNewLine(row);
+      marked.set(key, at);
+      var card = row.closest(".card");
+      showing.set(card, showing.get(card) || at === now);
+    };
+    cards.forEach(function (card) {
+      var rule = card.getAttribute("data-rule");
+      var source = card.getAttribute("data-source");  // that of a card of a grouped rule
+      var isList = card.classList.contains("sources-card");
+      // A card goes by the line of its first alert, the line a card that lists its alerts
+      // gives it: a source whose one alert had a card is not new once it has two, nor its
+      // first alert; nor are the cards of a rule that passes 25 alerts, whose alerts had
+      // a card each.
+      var line = card.getAttribute("data-line");
+      var key = fp("c" + (line || card.id));
+      var other = line ? fp(line) : null;
+      cardKeys.push(key);
+      // A card the page before did not have is new when the count behind it grew: the
+      // list of a rule new to the page; the card of a source it did not count, when its
+      // rule gained as many alerts as the source has; the card of an alert of another
+      // rule, when that rule gained alerts.
+      var when = 0;
+      if (first) {
+        when = 0;
+      } else if (known(key) || (other && known(other))) {
+        when = markedAt(key, other);
+      } else if (isList) {
+        when = typeof oldRules[rule] === "number" ? 0 : now;
+      } else if (source !== null) {
+        when = !counted(source) && (counts[source] || 0) <= gainedRule(rule) ? now : 0;
+      } else {
+        when = gainedRule(rule) ? now : 0;
+      }
+      if (when) { markNew(card, when === now); marked.set(key, when); }
+      if (when === now && source !== null) { freshSources.add(source); }
+      var listed = isList && known(key);  // a list of sources the page before had too
+      // A card of a source the page before counted, which gained alerts since, shows them
+      // in its lines or its count.
+      if (!when && source !== null && counted(source) && gained(source)) {
+        grown.push({ card: card, key: key, rule: rule, time: lastSeen[source] || "", order: order++ });
+      }
+      // A new card is marked whole; without the lines of the page before, no line is.
+      var weigh = !!oldLines && when !== now;
+      $$("tr[data-id]", card).forEach(function (row) {
+        var id = row.getAttribute("data-id");
+        var count = row.getAttribute("data-alerts");
+        var at;
+        if (count !== null) {
+          // A row of a list of sources: new when its source gained alerts (see below).
+          var rowKey = fp(id + "#" + count);
+          if (!weigh) { return; }
+          at = markedAt(rowKey);
+          if (at) { markLine(row, rowKey, at); } else if (gained(id)) {
+            rows.push({
+              row: row, key: rowKey, rule: rule, source: id, listed: listed,
+              time: timeOf(row), order: order++
+            });
+          }
+          return;
+        }
+        // A line goes by its id, which stays the same when vigie watch rewrites the page: it
+        // may be new when it was not there before, as a line or as the card of its alert.
+        // It keeps the mark of that card (not that of the card it is in: the card of its
+        // first alert has the key of its first line's card, and is marked itself).
+        var lineKey = fp(id), cardOf = fp("c" + id);
+        lineKeys.push(lineKey);
+        if (!weigh) { return; }
+        if (known(lineKey) || known(cardOf)) {
+          at = markedAt(lineKey, cardOf !== key ? cardOf : null);
+          if (at) { markLine(row, lineKey, at); }
+          return;
+        }
+        lines.push({
+          row: row, key: lineKey, rule: rule, source: row.getAttribute("data-source") || source,
+          time: timeOf(row), order: order++
+        });
+      });
+    });
+    // What may be new is new only as far as the counts behind it grew, not because the
+    // lines around it moved (a budget of lines that shifts brings old alerts into view): at
+    // most as many lines of a source as it gained alerts, and as many lines, rows of
+    // sources and cards of a rule as it gained, the last ones by time. A source the page
+    // before did not count gains all of its alerts: an old one that the list did not have
+    // (as another arrives) can take the place of the new one.
+    var kept = [];
+    groupBy(lines, "source").forEach(function (items, source) {
+      latest(items, gained(source)).forEach(function (item) { kept.push(item); });
+    });
+    groupBy(kept, "rule").forEach(function (items, rule) {
+      latest(items, gainedRule(rule)).forEach(function (item) {
+        markLine(item.row, item.key, now);
+        freshSources.add(item.source);
+      });
+    });
+    // A row of a list of sources is new when its source has a new line or card; and else,
+    // as far as its rule gained alerts, when its source gained alerts since a page that
+    // counted it, or had the list and did not list it (a new source, or one left out).
+    groupBy(rows, "rule").forEach(function (items, rule) {
+      var left = gainedRule(rule), rest = [];
+      items.forEach(function (item) {
+        if (freshSources.has(item.source)) {
+          markLine(item.row, item.key, now);
+          left--;
+        } else if (item.listed || counted(item.source)) {
+          rest.push(item);
+        }
+      });
+      latest(rest, left).forEach(function (item) { markLine(item.row, item.key, now); });
+    });
+    groupBy(grown, "rule").forEach(function (items, rule) {
+      latest(items, gainedRule(rule)).forEach(function (item) {
+        markNew(item.card, true);
+        marked.set(item.key, now);
+      });
+    });
+    showing.forEach(function (fresh, card) { markNew(card, fresh); });
+    var cardText = cardKeys.join(""), linesText = lineKeys.join(""), cardSet = new Set(cardKeys);
+    memory = function (lean) {
+      var at = Date.now();
+      var marks = "";
+      marked.forEach(function (when, key) {
+        var age = Math.max(0, Math.round((at - when) / 1000));
+        if (age < 60 && (!lean || cardSet.has(key))) { marks += key + ALPHA.charAt(age); }
+      });
+      return {
+        v: 2, salt: salt, at: at, cards: cardText, lines: lean ? null : linesText,
+        counts: countText, recent: marks, rules: rules
+      };
+    };
     if ("scrollRestoration" in history) { history.scrollRestoration = "manual"; }
     var banner = $("#live");
     var pauseBtn = $("#pause");
@@ -714,6 +1058,7 @@
     relabelTexts();
     syncTheme();
     textOf = new Map();
+    lineText = new Map();
     $$(".ev-meta .copy").forEach(function (btn) { btn.setAttribute("aria-label", T("report.copy.event")); });
     $$(".new-badge").forEach(function (badge) { badge.textContent = T("report.live.new"); });
     var pause = $("#pause");

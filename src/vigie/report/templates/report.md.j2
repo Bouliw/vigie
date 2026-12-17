@@ -1,4 +1,7 @@
 {% set r = report %}
+{# "1 alert", "2 alerts": the word for one or for several, after the number. #}
+{% macro n_of(n, one, other) %}{{ n }} {{ one if n == 1 else other }}{% endmacro %}
+{% macro every_alert(elsewhere) %}{% if elsewhere == "json" %}report.json, written next to this file, lists every alert with its evidence; `vigie analyze LOGS --all-alerts` gives each one its own card in this file, which can then get very large.{% elif elsewhere == "watch" %}Every alert is printed in the terminal where `vigie watch` runs; `vigie watch --all-alerts` gives each one its own card.{% elif elsewhere == "app" %}The app has no way to show every alert of these rules. To see them all with their evidence, analyze the same logs with `vigie analyze LOGS --all-alerts`, which gives each one its own card, or with `--format html,json`, which writes a report.json that lists them all.{% else %}No JSON report was written with this file. To see every alert with its evidence, run `vigie analyze LOGS --all-alerts`, which gives each one its own card in this file (it can then get very large), or add json to `--format` (for example `--format html,md,json`) for a report.json that lists them all.{% endif %}{% endmacro %}
 # Vigie report
 
 Generated on {{ r.generated_at | ts }} by Vigie {{ r.vigie_version | md }}. Alerts are mapped to MITRE ATT&CK {{ r.attack_version | md }}{% if r.atlas_tactics %} and MITRE ATLAS {{ r.atlas_version | md }}{% endif %}{% if r.owasp %}, and to the {{ r.owasp | map(attribute="list.title") | join(" and the ") }}{% endif %}. All times are UTC.
@@ -101,6 +104,19 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% endif %}
 ## Alerts
 
+{% if r.grouped_rules %}
+{% set rules = r.grouped_rules | length %}
+**{{ n_of(rules, "rule", "rules") }} raised more than {{ r.cards_per_rule }} alerts: {{ "its" if rules == 1 else "their" }} alerts are grouped by source, and {% if r.unlisted_sources %}{{ "its" if rules == 1 else "their" }} sources are listed, even those without a card; past {{ sources_per_rule }} sources for a rule, its list keeps the first and the last ones, and every one with a card.{% else %}every source is listed, even those without a card.{% endif %}** A source is what the alerts of a card share: the values a correlation groups by (such as one source address), or for a rule that matches single events, the host (and the user, for AI agent records). Before its cards, each of these rules has a list of its sources, with their alerts and when they were seen. At most {{ r.cards_per_rule }} {{ "source per rule gets a card of its own: the one with the most alerts" if r.cards_per_rule == 1 else "sources per rule get a card of their own, picked in turn: the one with the most alerts, the one active last, the one active first, and the one with the fewest alerts" }}. A grouped card gives the number of its alerts, their time range and events. For a rule that matches single events, every alert is listed, one line each: in the card of its source, or after the list of sources for a source without a card (past {{ rows_per_rule }} lines for a rule, the first and the last ones of each source); for a correlation, a card shows the evidence of its first alerts and its last one. Cards are numbered by their first alert, counting every alert, most severe first.
+
+{{ every_alert(r.elsewhere) }}
+
+| Rule | Alerts | Sources | Cards | Alerts in the cards | Alerts whose evidence is not shown |
+|---|---|---|---|---|---|
+{% for g in r.grouped_rules %}
+| {{ g.rule.title | md }} ({{ g.rule.level }}) | {{ g.alert_count }} | {{ g.group_count }} | {{ g.card_count }} | {{ g.shown_alerts }} | {{ g.unshown_alerts }} |
+{% endfor %}
+
+{% endif %}
 {% if r.alerts %}
 | Severity | Rule | Alerts | First seen | Last seen |
 |---|---|---|---|---|
@@ -108,8 +124,53 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 | {{ s.rule.level }} | {{ s.rule.title | md }} | {{ s.alert_count }} | {{ s.first_seen | ts }} | {{ s.last_seen | ts }} |
 {% endfor %}
 
-{% for a in r.alerts %}
-### {{ loop.index }}. {{ a.rule.title | md }} ({{ a.rule.level }})
+{% for a in r.cards %}
+{% for g in r.grouped_rules if g.first_card == a.number %}
+### {{ g.rule.title | md }} ({{ g.rule.level }}): every source
+
+{% if g.unlisted %}{{ g.sources | length }} of the {{ g.group_count }} sources of this rule's {{ g.alert_count }} alerts, in time order: the first ones, the last ones and every one with a card{% elif g.group_count == 1 %}The one source of this rule's {{ g.alert_count }} alerts{% else %}The {{ g.group_count }} sources of this rule's {{ g.alert_count }} alerts, in time order{% endif %}; {% if g.group_count == 1 %}it has a card, below{% elif g.card_count == 1 %}one of them has a card, below{% else %}{{ g.card_count }} of them have a card, below{% endif %}.
+
+| Source | Alerts | Events | First seen | Last seen | Card |
+|---|---|---|---|---|---|
+{% for s in g.sources %}
+{% if s.skipped_before %}
+| … | | | | | {{ n_of(s.skipped_before, "source is", "sources are") }} not listed here |
+{% endif %}
+| {% for name, value in s.key %}{{ name | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% else %}no key{% endfor %} | {{ s.alert_count }} | {{ s.event_count }} | {{ s.first_seen | ts }} | {{ s.last_seen | ts }} | {{ ("#" ~ s.card) if s.card else "none" }} |
+{% endfor %}
+{% if g.unlisted %}
+
+{% if g.unlisted_first == g.unlisted_last %}{{ n_of(g.unlisted, "source", "sources") }} of this rule, {{ "" if g.unlisted == 1 else "all " }}first seen at {{ g.unlisted_first | ts }}, {{ "is" if g.unlisted == 1 else "are" }} not listed{% else %}{{ n_of(g.unlisted, "source", "sources") }} of this rule, first seen from {{ g.unlisted_first | ts }} to {{ g.unlisted_last | ts }}, {{ "is" if g.unlisted == 1 else "are" }} not listed{% endif %}: past {{ sources_per_rule }} sources, the list keeps the first and the last ones, and every one with a card. {{ every_alert(r.elsewhere) }}
+{% endif %}
+{% if g.lined_sources %}
+{% set left = g.lines_omitted %}
+
+{% if left %}The alerts of the listed sources without a card, one line each, source by source in the order of the list: all those of a source when the page has room for them, its first and its last ones otherwise; {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out between them {{ "is" if left == 1 else "are" }} not listed.{% else %}Every alert of the listed sources without a card, one line each, source by source in the order of the list.{% endif %}
+
+
+| Source | Time | Origin | Event |
+|---|---|---|---|
+{% for s in g.lined_sources %}
+{% set source_key %}{% for name, value in s.key %}{{ name | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% else %}no key{% endfor %}{% endset %}
+{% for x in s.rows %}
+{% if s.rows_omitted and loop.index0 == s.rows_head %}
+| … | | | {{ n_of(s.rows_omitted, "alert", "alerts") }} of this source, from {{ s.rows[loop.index0 - 1].first_seen | ts }} to {{ x.first_seen | ts }}, {{ "is" if s.rows_omitted == 1 else "are" }} not listed |
+{% endif %}
+| {{ source_key }} | {{ x.first_seen | ts }} | {% if x.evidence %}{{ x.evidence[0].origin | md }} | {{ x.evidence[0].summary | md }}{% else %}- | -{% endif %} |
+{% endfor %}
+{% if s.rows_omitted and s.rows_head == s.rows | length %}
+| … | | | {{ n_of(s.rows_omitted, "alert", "alerts") }} of this source, from {{ (s.rows[-1].first_seen if s.rows else s.first_seen) | ts }} to {{ s.last_seen | ts }}, {{ "is" if s.rows_omitted == 1 else "are" }} not listed |
+{% endif %}
+{% endfor %}
+{% if left %}
+
+{% if r.elsewhere == "json" %}report.json, next to this file, lists {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out, with {{ "its" if left == 1 else "their" }} evidence.{% else %}{{ "The alert" if left == 1 else "The " ~ left ~ " alerts" }} left out {{ "is" if left == 1 else "are" }} not in this file: the note at the top of the alerts says how to see {{ "it" if left == 1 else "them" }}.{% endif %}
+{% endif %}
+{% endif %}
+
+{% endfor %}
+### {{ a.number }}. {{ a.rule.title | md }} ({{ a.rule.level }}){% if a.grouped %}, {{ a.alert_count }} alerts{% endif %}
+
 
 - **When:** {{ a.first_seen | ts }}{% if a.last_seen != a.first_seen %} to {{ a.last_seen | ts }}{% endif %}
 
@@ -117,6 +178,9 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% if a.group %}
 - **Grouped by:** {% for key, value in a.group.items() %}{{ key | md }} = {{ value | md }}{% if not loop.last %}, {% endif %}{% endfor %}
 
+{% endif %}
+{% if a.grouped %}
+- **Alerts:** {{ a.alert_count }} alerts of this rule{% for name, value in a.key %}{{ " with" if loop.first else "," }} {{ name | md }} = {{ value | md }}{% endfor %}, {{ a.event_count }} events
 {% endif %}
 {% if a.attack.tactics or not a.atlas.tactics %}
 - **ATT&CK:** {% for t in a.attack.techniques %}[{{ t.id }}]({{ t.url }}) {{ t.display_name | md }}{% if not loop.last %}; {% endif %}{% endfor %}{% if a.attack.tactics %} ({{ a.attack.tactics | map(attribute="name") | join(", ") }}){% endif %}
@@ -138,6 +202,47 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 - **Possible false positives:** {{ a.rule.falsepositives | map("md") | join("; ") }}
 {% endif %}
 
+{% if a.rows %}
+{% set tail = a.rows | length - a.rows_head %}
+{% if a.rows_omitted %}
+The alerts of this card, one line each, in time order: {{ "the first one" if a.rows_head == 1 else "the first " ~ a.rows_head }} and {{ "the last one" if tail == 1 else "the last " ~ tail }}; {{ "the one" if a.rows_omitted == 1 else "the " ~ a.rows_omitted }} between them {{ "is" if a.rows_omitted == 1 else "are" }} not listed.
+{% else %}
+Every alert of this card, one line each, in time order.
+{% endif %}
+
+| Time | Origin | Event |
+|---|---|---|
+{% for x in a.rows %}
+{% if a.rows_omitted and loop.index0 == a.rows_head %}
+| … | | {{ n_of(a.rows_omitted, "alert", "alerts") }} from {{ a.rows[loop.index0 - 1].first_seen | ts }} to {{ x.first_seen | ts }} {{ "is" if a.rows_omitted == 1 else "are" }} not listed |
+{% endif %}
+| {{ x.first_seen | ts }} | {% if x.evidence %}{{ x.evidence[0].origin | md }} | {{ x.evidence[0].summary | md }}{% else %}- | -{% endif %} |
+{% endfor %}
+{% if a.rows_omitted %}
+
+{% if r.elsewhere == "json" %}report.json, next to this file, lists {{ "the alert" if a.rows_omitted == 1 else "the " ~ a.rows_omitted ~ " alerts" }} left out, with {{ "its" if a.rows_omitted == 1 else "their" }} evidence.{% else %}{{ "The alert" if a.rows_omitted == 1 else "The " ~ a.rows_omitted ~ " alerts" }} left out {{ "is" if a.rows_omitted == 1 else "are" }} not in this file: the note at the top of the alerts says how to see {{ "it" if a.rows_omitted == 1 else "them" }}.{% endif %}
+{% endif %}
+{% elif a.grouped %}
+{% for x in a.examples %}
+Alert {{ a.alert_count if loop.last else loop.index }} of {{ a.alert_count }}: {{ x.first_seen | ts }}{% if x.last_seen != x.first_seen %} to {{ x.last_seen | ts }}{% endif %}, {{ n_of(x.event_count, "event", "events") }}{% if x.hosts %}, {{ x.hosts | join(", ") | md }}{% endif %}.
+
+| Time | Host | Origin | Event |
+|---|---|---|---|
+{% for e in x.evidence %}
+| {{ e.timestamp | ts }} | {{ (e.host or "-") | md }} | {{ e.origin | md }} | {{ e.summary | md }} |
+{% endfor %}
+{% if x.event_count > x.evidence | length %}
+
+{% set left = x.event_count - x.evidence | length %}
+{{ n_of(left, "event", "events") }} between the first {{ x.evidence | length - 1 }} and the last one {{ "is" if left == 1 else "are" }} not shown.
+{% endif %}
+
+{% endfor %}
+{% if a.alert_count > a.examples | length %}
+{% set others = a.alert_count - a.examples | length %}
+The evidence of {{ "the other alert" if others == 1 else "the other " ~ others ~ " alerts" }} of this card is {% if r.elsewhere == "json" %}in report.json, next to this file{% else %}not in this file: the note at the top of the alerts says how to see it{% endif %}.
+{% endif %}
+{% else %}
 | Time | Host | Origin | Event |
 |---|---|---|---|
 {% for e in a.evidence %}
@@ -147,6 +252,7 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 
 {{ a.event_count - a.evidence | length }} event(s) between the first {{ a.evidence | length - 1 }} and the last one are not shown.
 {% endif %}
+{% endif %}
 
 {% endfor %}
 {% else %}
@@ -155,13 +261,18 @@ No alert at level {{ r.min_level }} or above.
 {% endif %}
 ## Timeline
 
+{% set tail = r.timeline | length - r.timeline_head %}
+{% set left = r.timeline_omitted %}
 {% if r.full_timeline %}
-Every event read{% else %}Events behind the alerts above{% endif %}, in time order{% if r.timeline_omitted %}; the last {{ r.timeline_omitted }} are not shown{% endif %}.
+Every event read{% else %}Events behind the alerts above{% endif %}, in time order{% if left %}: {{ "the first one" if r.timeline_head == 1 else "the first " ~ r.timeline_head }}{% if tail %} and {{ "the last one" if tail == 1 else "the last " ~ tail }}; {{ "the one" if left == 1 else "the " ~ left }} in between {{ "is" if left == 1 else "are" }} not shown{% else %}; {{ "the one that follows is" if left == 1 else "the " ~ left ~ " that follow are" }} not shown{% endif %} (`--timeline-limit` sets how many are){% endif %}.
 
 {% if r.timeline %}
 | Time | Host | Source | ID | Event | Alerts |
 |---|---|---|---|---|---|
 {% for e in r.timeline %}
+{% if r.timeline_omitted and loop.index0 == r.timeline_head %}
+| … | | | | {{ n_of(r.timeline_omitted, "event", "events") }} from {{ r.timeline[loop.index0 - 1].timestamp | ts }} to {{ e.timestamp | ts }} {{ "is" if r.timeline_omitted == 1 else "are" }} not shown | |
+{% endif %}
 | {{ e.timestamp | ts }} | {{ (e.host or "-") | md }} | {{ e.source | md }} | {{ e.event_id if e.event_id is not none else "-" }} | {{ e.summary | md }} | {{ e.alert_titles | map("md") | join("; ") or "-" }} |
 {% endfor %}
 {% else %}

@@ -21,13 +21,15 @@ browser (:mod:`vigie.i18n`); the Markdown and JSON outputs stay in English.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, TextIO
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
@@ -37,12 +39,23 @@ from vigie.attack import AttackMapping, default_attack_data
 from vigie.i18n import Texts, format_number, lookup
 from vigie.i18n.sources import related_fr
 from vigie.models import LEVELS, RuleMeta
+from vigie.owasp import OwaspMapping
 from vigie.packs import Pack, template_values
-from vigie.report.builder import AlertView, Report
+from vigie.report.builder import (
+    ROWS_PER_RULE,
+    SOURCES_PER_RULE,
+    AlertCard,
+    AlertView,
+    CardKey,
+    EventView,
+    GroupedRule,
+    Report,
+)
 from vigie.rules import RULES_DIR
 from vigie.safeio import visible
 
-_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#])")
+# "&" too: a Markdown viewer reads "&ZeroWidthSpace;" as the invisible character it names.
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|#&])")
 
 
 def md(value: Any) -> str:
@@ -117,16 +130,37 @@ def _environment(autoescape: bool, lang: str = "en") -> Environment:
     env.globals["LEVELS"] = LEVELS
     env.globals["rule_path"] = rule_path
     env.globals["safe_url"] = safe_url
+    env.globals["sources_per_rule"] = SOURCES_PER_RULE
+    env.globals["rows_per_rule"] = ROWS_PER_RULE
     return env
 
 
 def render_markdown(report: Report) -> str:
-    return _environment(autoescape=False).get_template("report.md.j2").render(report=report)
+    return "".join(_markdown_chunks(report))
 
 
 def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -> str:
     """The interactive report, written in ``lang`` ("en" or "fr"); it switches in the page.
     ``pack`` dresses it in an organization's colors, font and logo."""
+    return "".join(_html_chunks(report, lang=lang, pack=pack))
+
+
+def write_markdown(report: Report, out: TextIO) -> None:
+    """Write the Markdown report to ``out`` as it is rendered, without holding it all."""
+    _write_chunks(_markdown_chunks(report), out)
+
+
+def write_html(report: Report, out: TextIO, *, lang: str = "en", pack: Pack | None = None) -> None:
+    """Write the HTML report to ``out`` as it is rendered, without holding it all
+    (the text of :func:`render_html`)."""
+    _write_chunks(_html_chunks(report, lang=lang, pack=pack), out)
+
+
+def _markdown_chunks(report: Report) -> Iterator[str]:
+    return _environment(autoescape=False).get_template("report.md.j2").generate(report=report)
+
+
+def _html_chunks(report: Report, *, lang: str, pack: Pack | None) -> Iterator[str]:
     texts = Texts(lang, ("common", "glossary", "report"))
     view = html_view(report)
     # The popovers show these names and summaries: embed their French for the page's script.
@@ -142,7 +176,7 @@ def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -
         texts.use_source(tactic["id"], "summary")
     attack, atlas = default_attack_data(), default_atlas_data()
     template = _environment(autoescape=True, lang=texts.lang).get_template("report.html.j2")
-    return template.render(
+    return template.generate(
         report=report,
         view=view,
         tr=_late_texts(texts),
@@ -152,6 +186,17 @@ def render_html(report: Report, *, lang: str = "en", pack: Pack | None = None) -
         **template_values(pack),
         **texts.globals(),
     )
+
+
+def _write_chunks(chunks: Iterable[str], out: TextIO, size: int = 1 << 16) -> None:
+    # Templates yield many small strings: write them in batches.
+    batch: list[str] = []
+    for chunk in chunks:
+        batch.append(chunk)
+        if len(batch) >= size:
+            out.write("".join(batch))
+            batch.clear()
+    out.write("".join(batch))
 
 
 def _has_text(key: str) -> bool:
@@ -197,9 +242,20 @@ def html_view(report: Report) -> dict[str, Any]:
     techniques: dict[str, dict[str, Any]] = {}
     tactics: dict[str, dict[str, Any]] = {}
     strips = []
+    # Alerts per technique, for its popover: every alert, as the tactics count them, not
+    # only those of the cards shown (a source without a card has alerts too).
+    first_cards: dict[str, AlertCard] = {}
+    for card in report.cards:
+        first_cards.setdefault(card.rule.id, card)
+    technique_counts: Counter[str] = Counter()
+    for summary in report.rules:
+        if (first := first_cards.get(summary.rule.id)) is not None:
+            for technique in (*first.attack.techniques, *first.atlas.techniques):
+                technique_counts[technique.id] += summary.alert_count
     for key, label, data, seen, pick in frameworks:
-        for alert in report.alerts:
-            mapping: AttackMapping = pick(alert)
+        # Every rule that fired has a card, and its techniques are those of the rule.
+        for card in report.cards:
+            mapping: AttackMapping = pick(card)
             for technique in mapping.techniques:
                 techniques.setdefault(
                     technique.id,
@@ -217,6 +273,7 @@ def html_view(report: Report) -> dict[str, Any]:
                         "url": technique.url,
                         "source": label,
                         "fw": key,
+                        "count": technique_counts[technique.id],
                     },
                 )
         show = bool(seen) if key == "atlas" else bool(seen) or not report.atlas_tactics
@@ -265,6 +322,7 @@ def html_view(report: Report) -> dict[str, Any]:
             }
         )
 
+    grouped = {group.rule.id for group in report.grouped_rules}
     cards = [
         {
             "anchor": anchor,
@@ -277,11 +335,47 @@ def html_view(report: Report) -> dict[str, Any]:
                 for name, mapping in (("attack", alert.attack), ("atlas", alert.atlas))
                 if mapping.techniques or mapping.tactics
             ),
+            # An id per line of a card that lists its alerts, which stays the same when
+            # vigie watch rewrites the page, and that of the card's first alert: the
+            # line it gets when its card lists its alerts.
+            "row_ids": line_ids(list(alert.rows)),
+            "line": line_ids([alert.alert])[0],
+            # What its alerts share, which a line of the card does not repeat: the search
+            # box finds a line by it too.
+            "key": " ".join(f"{name} = {value}" for name, value in alert.key),
+            # For a card of a grouped rule, the id of its source's row in the rule's list
+            # of sources: a live page tells by its count whether its lines can be new.
+            "source": source_id(alert.rule.id, alert.key) if alert.rule.id in grouped else "",
         }
-        for anchor, alert in zip(alert_anchors(report.alerts), report.alerts, strict=True)
+        for anchor, alert in zip(card_anchors(report.cards), report.cards, strict=True)
     ]
+    # The card that lists every source of a grouped rule goes before the rule's first card.
+    links = {card.number: view["anchor"] for card, view in zip(report.cards, cards, strict=True)}
+    first = {card.number: view for card, view in zip(report.cards, cards, strict=True)}
+    sources = {}
+    for group in report.grouped_rules:
+        row_ids = source_row_ids(group)
+        # The lines of the alerts of the sources without a card, source by source.
+        lined = [
+            (source, row_id)
+            for source, row_id in zip(group.sources, row_ids, strict=True)
+            if source.lined
+        ]
+        ids = iter(line_ids([alert for source, _ in lined for alert in source.rows]))
+        sources[group.first_card] = {
+            **first[group.first_card],
+            "group": group,
+            "anchor": source_anchor(group),
+            "links": links,
+            "row_ids": row_ids,
+            "lines": [
+                {"source": source, "id": row_id, "line_ids": [next(ids) for _ in source.rows]}
+                for source, row_id in lined
+            ],
+        }
     return {
         "cards": cards,
+        "sources": sources,
         "strips": strips,
         "summary": lambda object_id: attack.summary(object_id) or atlas.summary(object_id),
         "context": {context.technique.id: context for context in report.atlas_context},
@@ -306,44 +400,119 @@ def _heat(count: int, peak: int) -> int:
     return max(1, min(4, round(4 * count / peak)))
 
 
+def card_anchors(cards: list[AlertCard]) -> list[str]:
+    """The anchor of each card: that of its (first) alert."""
+    return alert_anchors([card.alert for card in cards])
+
+
+def source_anchor(group: GroupedRule) -> str:
+    """The anchor of the card that lists the sources of a grouped rule: one per rule."""
+    return "s-" + _digest(group.rule.id, 12)
+
+
+def _digest(text: str, size: int) -> str:
+    """The first ``size`` hex digits of the SHA-1 of ``text``: an id, no security use."""
+    digest = hashlib.sha1(text.encode("utf-8", "backslashreplace"), usedforsecurity=False)
+    return digest.hexdigest()[:size]
+
+
+def _unique(bases: Iterable[str]) -> list[str]:
+    """``bases`` made unique: the second ``x`` becomes ``x-2``, the third ``x-3``...
+
+    A counter per base keeps it linear, however many alerts share one (whoever writes
+    the logs chooses what an id is made of). A base is a prefix and bare hex digits, so a
+    suffixed id never equals another base."""
+    counts: Counter[str] = Counter()
+    unique = []
+    for base in bases:
+        n = counts[base]
+        counts[base] += 1
+        unique.append(f"{base}-{n + 1}" if n else base)
+    return unique
+
+
+def source_row_ids(group: GroupedRule) -> list[str]:
+    """An id per row of the list of a grouped rule's sources, which stays the same when
+    ``vigie watch`` rewrites the page, so a row that appears can be marked as new. Long
+    enough (80 bits) that whoever writes the logs cannot make a new source take the id
+    of one already on the page."""
+    return [source_id(group.rule.id, source.key) for source in group.sources]
+
+
+def source_id(rule_id: str, key: CardKey) -> str:
+    """The id of the source of ``key`` of a grouped rule (see :func:`source_row_ids`)."""
+    return _digest(json.dumps([rule_id, key], ensure_ascii=False), 20)
+
+
 def alert_anchors(alerts: list[AlertView]) -> list[str]:
-    """An id per alert that stays the same when ``vigie watch`` rewrites the page."""
-    anchors, seen = [], set()
-    for alert in alerts:
-        key = "|".join(
-            [
-                alert.rule.id,
-                alert.first_seen.isoformat(),
-                json.dumps(alert.group, sort_keys=True),
-                alert.evidence[0].origin if alert.evidence else "",
-            ]
+    """An id per alert that stays the same when ``vigie watch`` rewrites the page: the
+    anchor of its card."""
+    return _unique(
+        "a-"
+        + _digest(
+            "|".join(
+                [
+                    alert.rule.id,
+                    alert.first_seen.isoformat(),
+                    json.dumps(alert.group, sort_keys=True),
+                    alert.evidence[0].origin if alert.evidence else "",
+                ]
+            ),
+            12,
         )
-        digest = hashlib.sha1(key.encode("utf-8", "backslashreplace"), usedforsecurity=False)
-        anchor = "a-" + digest.hexdigest()[:12]
-        unique, n = anchor, 2
-        while unique in seen:
-            unique, n = f"{anchor}-{n}", n + 1
-        seen.add(unique)
-        anchors.append(unique)
-    return anchors
+        for alert in alerts
+    )
+
+
+def line_ids(alerts: list[AlertView]) -> list[str]:
+    """An id per line of a list of alerts (one per alert), which stays the same when
+    ``vigie watch`` rewrites the page, so a line that appears can be marked as new.
+
+    It covers what the line shows (its time, hosts, place in the logs and event), and is
+    long enough (80 bits) that whoever writes the logs cannot make a new alert take the
+    id of one already on the page; a card's anchor stays as it was."""
+    return _unique(
+        "l-"
+        + _digest(
+            json.dumps(
+                [
+                    alert.rule.id,
+                    alert.first_seen.isoformat(),
+                    alert.group,
+                    alert.hosts,
+                    alert.evidence[0].origin if alert.evidence else "",
+                    alert.evidence[0].summary if alert.evidence else "",
+                ],
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            20,
+        )
+        for alert in alerts
+    )
 
 
 def agent_facts(report: Report) -> dict[str, dict[str, Any]]:
-    """What the agent mode is told about each alert that maps to ATLAS, by alert anchor.
+    """What the agent mode is told about each card that maps to ATLAS, by card anchor.
 
     The app keeps it next to the report it serves, so a question asked from the page
-    names an alert and never carries the events itself.
+    names a card and never carries the events itself. A card of several alerts gives
+    the evidence of the alerts it shows.
     """
     return {
         anchor: {
-            "title": alert.rule.title,
-            "level": alert.rule.level,
-            "description": alert.rule.description,
-            "techniques": [t.id for t in alert.atlas.techniques],
-            "events": [event.summary for event in alert.evidence],
+            "title": card.rule.title,
+            "level": card.rule.level,
+            "description": card.rule.description,
+            "techniques": [t.id for t in card.atlas.techniques],
+            "events": [
+                event.summary
+                for alert in (card.examples or (card.alert,))
+                for event in alert.evidence
+            ],
         }
-        for anchor, alert in zip(alert_anchors(report.alerts), report.alerts, strict=True)
-        if alert.atlas.techniques
+        for anchor, card in zip(card_anchors(report.cards), report.cards, strict=True)
+        if card.atlas.techniques
     }
 
 
@@ -352,21 +521,62 @@ def safe_url(value: str) -> str | None:
     return value if re.match(r"^https?://[^\s\"'<>]+$", value) else None
 
 
+# Report fields only the HTML and Markdown reports use: the JSON output lists every alert.
+JSON_EXCLUDED = frozenset({"cards", "cards_per_rule", "grouped_rules", "elsewhere"})
+# Lists written one item at a time, so a large report is never held as one string.
+_STREAMED = frozenset({"alerts", "timeline"})
+
+
 def render_json(report: Report) -> str:
-    return json.dumps(to_dict(report), indent=2, ensure_ascii=False) + "\n"
+    return "".join(_json_chunks(report))
 
 
-def to_dict(report: Report) -> dict[str, Any]:
-    """A plain, JSON-ready view of the report (datetimes as ISO 8601 UTC strings)."""
-    data = _plain(report)
-    data["alert_count"] = report.alert_count
-    return data
+def write_json(report: Report, out: TextIO) -> None:
+    """Write the JSON report to ``out`` piece by piece: the text of :func:`render_json`."""
+    for chunk in _json_chunks(report):
+        out.write(chunk)
 
 
+def _json_fields(report: Report) -> Iterator[tuple[str, Any]]:
+    for f in dataclasses.fields(report):
+        if f.name not in JSON_EXCLUDED:
+            yield f.name, getattr(report, f.name)
+    yield "alert_count", report.alert_count
+
+
+def _json_chunks(report: Report) -> Iterator[str]:
+    """The report as ``json.dumps(..., indent=2)`` of its plain form (datetimes as ISO 8601
+    UTC strings) would give it, produced one top-level item at a time.
+
+    Each piece goes through the fast one-shot encoder, re-indented for its depth: JSON
+    text has no raw line break inside a string, so shifting every line is safe.
+    """
+    plain = _Plain()
+    yield "{"
+    for index, (name, value) in enumerate(_json_fields(report)):
+        yield ("," if index else "") + "\n  " + _dumps(name) + ": "
+        if name in _STREAMED and value:
+            yield "["
+            for position, item in enumerate(value):
+                text = _dumps(plain.convert(item)).replace("\n", "\n    ")
+                yield ("," if position else "") + "\n    " + text
+            yield "\n  ]"
+        else:
+            yield _dumps(plain.convert(value)).replace("\n", "\n  ")
+    yield "\n}\n"
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+@functools.lru_cache(maxsize=4096)
 def rule_path(path: str) -> str:
     """Where a rule comes from, without the absolute path of the install or home folder.
 
     Shipped rules become ``vigie/rules/<folder>/<file>``, other rules their file name.
+    Cached: thousands of alerts share a few dozen rules, and resolving a path costs
+    several system calls.
     """
     if not path:
         return ""
@@ -376,19 +586,78 @@ def rule_path(path: str) -> str:
         return Path(path).name
 
 
-def _plain(value: Any) -> Any:
-    if isinstance(value, RuleMeta):
-        return {**_fields(value), "path": rule_path(value.path)}
-    if isinstance(value, datetime):
-        return value.isoformat().replace("+00:00", "Z")
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _fields(value)
-    if isinstance(value, dict):
-        return {str(key): _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    return value
+class _Plain:
+    """Turns report values into JSON-ready ones: dataclasses into dicts, datetimes into text.
+
+    Alerts and events, the bulk of a large report, are converted field by field; a
+    rule and its framework mappings are shared by every alert of the rule, so each
+    is converted once.
+    """
+
+    _SHARED = (RuleMeta, AttackMapping, OwaspMapping)
+    _names: ClassVar[dict[type, tuple[str, ...]]] = {}
+
+    def __init__(self) -> None:
+        self._shared: dict[int, Any] = {}
+
+    def convert(self, value: Any) -> Any:
+        if value is None or isinstance(value, (str, int, float)):
+            return value
+        if isinstance(value, datetime):
+            return _iso(value)
+        if isinstance(value, EventView):
+            return self._event(value)
+        if isinstance(value, AlertView):
+            return self._alert(value)
+        if isinstance(value, self._SHARED):
+            found = self._shared.get(id(value))
+            if found is None:
+                found = self._shared[id(value)] = self._dataclass(value)
+                if isinstance(value, RuleMeta):
+                    found["path"] = rule_path(value.path)
+            return found
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            return self._dataclass(value)
+        if isinstance(value, dict):
+            return {str(key): self.convert(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.convert(item) for item in value]
+        return value
+
+    def _dataclass(self, value: Any) -> dict[str, Any]:
+        names = self._names.get(type(value))
+        if names is None:
+            names = self._names[type(value)] = tuple(f.name for f in dataclasses.fields(value))
+        return {name: self.convert(getattr(value, name)) for name in names}
+
+    def _event(self, event: EventView) -> dict[str, Any]:
+        # The fields of EventView, in order (a test checks they stay in step).
+        return {
+            "timestamp": _iso(event.timestamp),
+            "source": event.source,
+            "event_id": event.event_id,
+            "host": event.host,
+            "origin": event.origin,
+            "summary": event.summary,
+            "alert_titles": list(event.alert_titles),
+            "level": event.level,
+        }
+
+    def _alert(self, alert: AlertView) -> dict[str, Any]:
+        # The fields of AlertView, in order (a test checks they stay in step).
+        return {
+            "rule": self.convert(alert.rule),
+            "attack": self.convert(alert.attack),
+            "atlas": self.convert(alert.atlas),
+            "owasp": self.convert(alert.owasp),
+            "first_seen": _iso(alert.first_seen),
+            "last_seen": _iso(alert.last_seen),
+            "hosts": list(alert.hosts),
+            "group": {str(key): self.convert(item) for key, item in alert.group.items()},
+            "event_count": alert.event_count,
+            "evidence": [self._event(event) for event in alert.evidence],
+        }
 
 
-def _fields(value: Any) -> dict[str, Any]:
-    return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+def _iso(value: datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")

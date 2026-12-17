@@ -278,6 +278,22 @@ h3 { font-size: 17px; margin: 22px 0 8px; }
 .ev-text { margin-top: 3px; font: 12.5px/1.55 var(--mono); color: var(--ink); overflow-wrap: anywhere;
   word-break: break-word; white-space: pre-wrap; }
 .note { font-size: 13.5px; color: var(--muted); }
+tr.gap td { text-align: center; color: var(--muted); font-style: italic; background: var(--raised); }
+/* A card's lists of one line per source or per alert: thousands of lines scroll in place,
+   under their header. */
+.scroll.rows { max-height: min(70vh, 560px); overflow: auto; }
+.scroll.rows thead th { position: sticky; top: 0; z-index: 1; box-shadow: inset 0 -1px 0 var(--line); }
+table.alert-rows td, table.sources td { padding-top: 6px; padding-bottom: 6px; }
+table.alert-rows td.nowrap { color: var(--ink-2); }
+table.alert-rows td.event { min-width: 240px; }
+tr.is-new td:first-child { box-shadow: inset 3px 0 0 var(--new); }
+td .new-badge { margin-left: 8px; vertical-align: 1px; font-style: normal; }
+.ex-head { font-size: 13.5px; color: var(--ink-2); margin: 12px 0 6px; }
+.alerts-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 600; color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap; }
+.grouped { border: 1px solid var(--line); border-radius: 12px; background: var(--raised); padding: 14px 16px;
+  margin: 0 0 16px; font-size: 14px; }
+.grouped p { margin: 0 0 10px; max-width: 100ch; }
 
 /* Tables */
 .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
@@ -388,6 +404,8 @@ footer p { margin: 0 0 6px; max-width: 110ch; }
   .card { break-inside: auto; }
   .card-head { break-after: avoid; }
   .scroll { overflow: visible; }
+  .scroll.rows { max-height: none; }
+  .scroll.rows thead th { position: static; }
   a { color: inherit; }
 }
 {% endraw %}

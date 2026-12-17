@@ -123,6 +123,8 @@ def test_md_filter():
     assert md("a|b") == "a\\|b"
     assert md("C:\\Windows\\x.exe") == "C:\\\\Windows\\\\x.exe"
     assert md("two\nlines  here") == "two lines here"
+    # A Markdown viewer reads an entity: "&ZeroWidthSpace;" would hide, "&lt;" would show "<".
+    assert md("a&ZeroWidthSpace;b &lt;x&gt; R&D") == "a\\&ZeroWidthSpace;b \\&lt;x\\&gt; R\\&D"
     assert md("[link](x) `code` #h _i_ {b}") == "\\[link\\](x) \\`code\\` \\#h \\_i\\_ \\{b\\}"
 
 

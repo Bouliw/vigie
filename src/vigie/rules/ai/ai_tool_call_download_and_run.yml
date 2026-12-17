@@ -21,8 +21,11 @@ detection:
     selection:
         type: tool_call
         arguments|re:
-            - '(?i)\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|z|da|k|fi)?sh\b'
-            - '(?i)\bbase64\s+(?:-d|--decode|-D)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b'
+            # The scan after a download command stops at the next one: only the last one
+            # before a separator can reach the pipe, so the result is the same, and a long
+            # hostile argument ("curl curl curl ...") costs linear time, not quadratic.
+            - '(?i)\b(?:curl|wget)\b(?:(?!\b(?:curl|wget)\b)[^|;&])*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|z|da|k|fi)?sh\b'
+            - '(?i)\bbase64\s+(?:-d|--decode|-D)\b(?:(?!\bbase64\s+(?:-d|--decode|-D)\b)[^|;&])*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b'
             - '(?i)\b(?:iex|invoke-expression)\b.{0,100}\b(?:downloadstring|invoke-webrequest|iwr|irm|invoke-restmethod)\b'
             - '(?i)\b(?:downloadstring|invoke-webrequest|iwr|irm)\b.{0,150}\|\s*(?:iex|invoke-expression)\b'
     condition: selection

@@ -39,6 +39,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from operator import itemgetter
 from types import MappingProxyType
 from typing import Any
 
@@ -145,11 +146,11 @@ def correlate(rule: CorrelationRule, inputs: Mapping[str, Sequence[Occurrence]])
     # Ties on time go to the rule listed first, so "A then B" holds when both share a timestamp.
     items = sorted(
         (
-            (occurrence.timestamp, rule.rules.index(ref), ref, occurrence)
-            for ref in dict.fromkeys(rule.rules)  # each distinct reference once, in order
+            (occurrence.timestamp, position, ref, occurrence)
+            for ref, position in _positions(rule).items()  # each distinct reference once, in order
             for occurrence in inputs.get(ref, ())
         ),
-        key=lambda item: item[:2],
+        key=itemgetter(0, 1),
     )
     correlator = Correlator(rule)
     return [alert for *_, ref, occurrence in items if (alert := correlator.push(ref, occurrence))]
@@ -171,11 +172,17 @@ class Correlator:
         self.rule = rule
         self._groups: dict[tuple[str | None, ...], _Tracker] = {}
         self._pushes = 0
+        # Worked out once per reference rather than once per occurrence.
+        self._positions = _positions(rule)
+        self._key_fields = {
+            ref: tuple(rule.field_for(name, ref) for name in rule.group_by)
+            for ref in self._positions
+        }
 
     def push(self, ref: str, occurrence: Occurrence) -> Alert | None:
         """Add an occurrence of the rule referenced as ``ref``; return the alert it completes."""
         rule = self.rule
-        key = tuple(occurrence.value(rule.field_for(name, ref)) for name in rule.group_by)
+        key = tuple(occurrence.value(name) for name in self._key_fields[ref])
         if None in key:
             return None
         self._pushes += 1
@@ -184,7 +191,7 @@ class Correlator:
         tracker = self._groups.get(key)
         if tracker is None:
             tracker = self._groups[key] = _TRACKERS[rule.type](rule)
-        window = tracker.push(rule.rules.index(ref), occurrence)
+        window = tracker.push(self._positions[ref], occurrence)
         if window is None:
             return None
         return Alert(rule.meta, _unique_events(window), dict(zip(rule.group_by, key, strict=True)))
@@ -221,18 +228,24 @@ class _EventCount(_Tracker):
 
 
 class _ValueCount(_Tracker):
+    def __init__(self, rule: CorrelationRule) -> None:
+        super().__init__(rule)
+        # The counted field of each referenced rule, by position (after aliases).
+        self.counted = [rule.field_for(rule.value_field or "", ref) for ref in rule.rules]
+
     def _push(self, position: int, occurrence: Occurrence) -> list[Occurrence] | None:
-        counted = self.rule.field_for(self.rule.value_field or "", self.rule.rules[position])
-        self.window.push(occurrence, occurrence.value(counted))
-        distinct = {tag for tag in self.window.tags() if tag is not None}
-        return self.window.flush() if len(distinct) >= self.rule.threshold else None
+        self.window.push(occurrence, occurrence.value(self.counted[position]))
+        return self.window.flush() if self.window.distinct() >= self.rule.threshold else None
 
 
 class _Temporal(_Tracker):
+    def __init__(self, rule: CorrelationRule) -> None:
+        super().__init__(rule)
+        self.needed = len(set(rule.rules))
+
     def _push(self, position: int, occurrence: Occurrence) -> list[Occurrence] | None:
         self.window.push(occurrence, position)
-        complete = len(set(self.window.tags())) == len(set(self.rule.rules))
-        return self.window.flush() if complete else None
+        return self.window.flush() if self.window.distinct() == self.needed else None
 
 
 class _TemporalOrdered(_Tracker):
@@ -277,27 +290,50 @@ _TRACKERS: dict[str, type[_Tracker]] = {
 
 
 class _Window:
-    """Occurrences within ``timespan`` of the newest one, each with an optional tag."""
+    """Occurrences within ``timespan`` of the newest one, each with an optional tag.
+
+    The window keeps a running count of the occurrences per tag (``None`` is not
+    counted), so the number of distinct tags in it costs nothing per push: a
+    group that stays under its threshold for a long time does not get slower.
+    """
 
     def __init__(self, timespan: timedelta) -> None:
         self.timespan = timespan
         self.items: deque[tuple[Occurrence, Any]] = deque()
+        self.counts: dict[Any, int] = {}
 
     def push(self, occurrence: Occurrence, tag: Any = None) -> None:
-        self.items.append((occurrence, tag))
-        while occurrence.timestamp - self.items[0][0].timestamp > self.timespan:
-            self.items.popleft()
+        items, counts = self.items, self.counts
+        items.append((occurrence, tag))
+        if tag is not None:
+            counts[tag] = counts.get(tag, 0) + 1
+        newest = occurrence.timestamp
+        while newest - items[0][0].timestamp > self.timespan:
+            _, old = items.popleft()
+            if old is not None:
+                left = counts[old] - 1
+                if left:
+                    counts[old] = left
+                else:
+                    del counts[old]
 
     def __len__(self) -> int:
         return len(self.items)
 
-    def tags(self) -> list[Any]:
-        return [tag for _, tag in self.items]
+    def distinct(self) -> int:
+        """How many different tags (``None`` aside) the window holds."""
+        return len(self.counts)
 
     def flush(self) -> list[Occurrence]:
         occurrences = [occurrence for occurrence, _ in self.items]
         self.items.clear()
+        self.counts.clear()
         return occurrences
+
+
+def _positions(rule: CorrelationRule) -> dict[str, int]:
+    """Each distinct reference of ``rule``, in order, with its first position in the list."""
+    return {ref: rule.rules.index(ref) for ref in dict.fromkeys(rule.rules)}
 
 
 def _unique_events(occurrences: list[Occurrence]) -> tuple[Event, ...]:

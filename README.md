@@ -559,7 +559,8 @@ Report: report/report.html, report/report.md
 | `--format html,md,json` | Output formats (default `html,md`) |
 | `--min-level LEVEL` | Lowest severity shown: `informational`, `low` (default), `medium`, `high`, `critical`. Hidden alerts are still counted. |
 | `--full-timeline` | Put every event in the timeline, not only those behind the alerts |
-| `--timeline-limit N` | Most events listed in the timeline (default 5000); the report and the summary say how many were left out |
+| `--timeline-limit N` | Most events listed in the timeline (default 5000): the first and the last ones, so the end of an attack is not cut; the report and the summary say how many were left out in between. In `report.json`, `timeline` holds the first `timeline_head` events then the last ones, and `timeline_omitted` counts those left out between them |
+| `--all-alerts` | One card per alert in the HTML and Markdown reports. By default, a rule with more than 25 alerts has its alerts grouped by source (the correlation's group-by values, or the host) and at most 25 cards, given in turn to the busiest source, the one active last, the one active first and the quietest; a list before its cards names its sources with their alerts and times, and for a rule on single events every alert gets a line, in the card of its source or, for a source without a card, after that list, so none drops out of the page and the search box finds it. Past 5,000 sources for a rule, the list keeps the first and the last ones (and every one with a card); past 10,000 lines, each listed source keeps its first and its last alerts (at most 10,050 lines); those between them are counted. The report says what it grouped, and where every alert is: `report.json` when it is written, which always lists them all |
 | `--rules PATH` | Use these Sigma rules (file or folder, repeatable) instead of the shipped ones |
 | `--year YEAR` | Year of the first line of classic syslog files, which carry no year; later lines follow on, moving to the next year when the month goes back (default: guessed from the file's modification date) |
 | `--tz ZONE` | Time zone of classic syslog lines, for example `Europe/Berlin` (default `UTC`) |
@@ -673,6 +674,7 @@ the toast XML, plain text for `notify-send`.
 | `--min-level LEVEL` | Lowest severity printed and shown in the report (default `low`) |
 | `--notify-level LEVEL` | Lowest severity that raises a desktop notification, or `off` (default `high`); one rule notifies at most once a minute |
 | `--refresh SECONDS` | How often the report reloads in the browser (default 5) |
+| `--all-alerts` | One card per alert in the report; by default its cards are grouped as with `vigie analyze`, and every alert is printed |
 | `--predicate TEXT` | Which unified log entries `log stream` reads (default: those the shipped rules use) |
 | `--rules PATH`, `--tz ZONE`, `--plain` | As for `vigie analyze` |
 
@@ -1207,6 +1209,7 @@ tagged commit.
   and Defender, Linux auth.log, the macOS unified log and AI agent logs.
 - Everything runs in memory: fine for an investigation folder, not for months
   of logs from a whole company.
+  [docs/benchmark.md](docs/benchmark.md) gives times, memory and report sizes up to 1M lines.
 - Public data holds no slow or distributed Windows brute force, so the time
   windows of the Windows correlations are pinned by tests rather than proven on
   data.
@@ -1255,6 +1258,18 @@ tagged commit.
   miss a correlation window.
 - An alert keeps at most 10 events as evidence: the first ones and always the
   last one.
+- A rule with more than 25 alerts gets at most 25 cards in the HTML and
+  Markdown reports. Its sources are still listed, and for a rule on single
+  events every alert gets a line, in the card of its source or, for a source
+  without a card, after the list of sources; a correlation's card shows the
+  evidence of a few of its alerts, and its sources without a card show none.
+  Past 5,000 sources for a rule, the list keeps the first and the last ones;
+  past 10,000 lines, each listed source keeps its first and its last alerts,
+  which can take a few lines more (at most 10,050); those between them are
+  counted, so a large enough flood can still keep an alert off the page (it
+  says how many, and where they are). The app writes no `report.json` and has
+  no `--all-alerts`: to see every alert of such a rule, run `vigie analyze` on
+  the same logs with `--all-alerts`, or with `--format html,json`.
 
 ## Development
 
