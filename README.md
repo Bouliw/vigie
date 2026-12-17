@@ -608,7 +608,7 @@ complete one to copy; [`docs/packs.md`](docs/packs.md) describes every file.
 vigie pack check ./my-pack                        # what it holds, what is wrong
 vigie assess --pack ./my-pack --preset ransomware-review
 vigie ui --pack ./my-pack                         # or set VIGIE_PACK once
-vigie pack messages de.json --from my-pack/locales/de.json   # the texts to give
+vigie pack messages de.json --pack ./my-pack   # the texts to give, Vigie's and the pack's own
 vigie mcp --pack ./my-pack --allow-dir ./audits   # its mapping library for the MCP tools
 ```
 

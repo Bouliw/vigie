@@ -184,7 +184,7 @@ def payload(
             "vigie_version": __version__,
             "generated_at": generated_at,
             "title": title,
-            "title_key": TITLE_KEYS.get(title),
+            "title_key": _title_key(title, pack),
             "source": questionnaire.source,
             "scale": questionnaire.scale,
             "levels": list(level_names(questionnaire.scale)),
@@ -314,6 +314,16 @@ def _framework(framework: Framework) -> dict[str, Any]:
             for technique in framework.techniques
         ],
     }
+
+
+def _title_key(title: str, pack: Pack | None) -> str | None:
+    """The key of a title the page can say in its language: Vigie's own, or a pack's."""
+    if title in TITLE_KEYS:
+        return TITLE_KEYS[title]
+    for item in pack.questionnaires if pack is not None else ():
+        if item.title == title:
+            return f"pack.questionnaires.{item.id}.title"
+    return None
 
 
 def _templates(pack: Pack | None) -> list[dict[str, Any]]:

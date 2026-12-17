@@ -37,7 +37,11 @@ Every entry but ``pack_format``, ``id`` and ``name`` is optional:
 - ``locales`` maps a language to a file of texts, by the keys of Vigie's own
   catalogs (``vigie pack messages`` lists them, with their English): a language
   Vigie has (``en``, ``fr``) takes the pack's wording where it gives one, and a
-  new language falls back to English for what it leaves out;
+  new language falls back to English for what it leaves out. The manifest's own
+  texts (its name and description, the titles and descriptions of its
+  questionnaires, presets and downloads, the footer of its theme) are written in
+  ``default_locale``; a locale gives them in its language by the keys ``pack.*``
+  (:func:`own_texts`);
 - ``mappings`` are mapping libraries, as ``vigie assess --links`` reads them
   (:mod:`vigie.assess.links`): their links come before any word is read.
 
@@ -66,6 +70,7 @@ import re
 import stat
 import sys
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -91,6 +96,8 @@ PACK_FORMAT = 1
 MANIFEST = "vigie-pack.json"
 # The manifest of an earlier, unreleased design: refused with how to convert it.
 OLD_MANIFEST = "pack.json"
+# The keys of a pack's own texts (own_texts), which its locales translate.
+OWN = "pack."
 ENVIRONMENT = "VIGIE_PACK"
 BUNDLED = "vigie_pack"
 MAX_PACK_BYTES = 60 * 1024 * 1024  # the whole pack, expanded
@@ -192,6 +199,17 @@ class Pack:
     def questionnaire(self, questionnaire_id: str) -> PackQuestionnaire | None:
         return next((q for q in self.questionnaires if q.id == questionnaire_id), None)
 
+    def own_texts(self) -> dict[str, str]:
+        """The manifest's own texts by the keys a locale translates them by."""
+        return own_texts(
+            self.name,
+            self.description,
+            self.questionnaires,
+            self.presets,
+            self.downloads,
+            self.theme.get("footer", ""),
+        )
+
     def css(self) -> str:
         """The style sheet that applies the pack to the pages, after their own tokens."""
         return page_css(self.theme)
@@ -242,11 +260,40 @@ def template_values(pack: Pack | None) -> dict[str, Any]:
     return pack.template_values() if pack else dict(NO_PACK_VALUES)
 
 
+def own_texts(
+    name: str,
+    description: str,
+    questionnaires_: Iterable[PackQuestionnaire],
+    presets: Iterable[Preset],
+    downloads: Iterable[Download],
+    footer: str = "",
+) -> dict[str, str]:
+    """A pack's own texts, in the words of its manifest, by key: ``pack.name``,
+    ``pack.presets.<id>.title``, ``pack.downloads.<n>.description`` (n from 1)...,
+    and ``pack.footer``, the footer of the client report its theme gives."""
+    texts = {f"{OWN}name": name, f"{OWN}description": description, f"{OWN}footer": footer}
+    for kind, items in (("questionnaires", questionnaires_), ("presets", presets)):
+        for item in items:
+            texts[f"{OWN}{kind}.{item.id}.title"] = item.title
+            texts[f"{OWN}{kind}.{item.id}.description"] = item.description
+    for number, item in enumerate(downloads, 1):
+        texts[f"{OWN}downloads.{number}.title"] = item.title
+        texts[f"{OWN}downloads.{number}.description"] = item.description
+    return {key: value for key, value in texts.items() if value}
+
+
 def texts_of(pack: Pack | None) -> dict[str, Any]:
-    """The arguments of :class:`vigie.i18n.Texts` that layer a pack's texts over Vigie's."""
+    """The arguments of :class:`vigie.i18n.Texts` that layer a pack's texts over Vigie's.
+
+    The manifest's own texts are in its default language, and stand for every language
+    that does not translate them (English's layer being the last fallback)."""
     if pack is None:
         return {}
-    return {"extra": pack.locales, "names": pack.locale_names}
+    extra = {lang: dict(values) for lang, values in pack.locales.items()}
+    own = pack.own_texts()
+    for lang in {i18n.DEFAULT_LANG, pack.default_locale or i18n.DEFAULT_LANG}:
+        extra[lang] = {**own, **extra.get(lang, {})}
+    return {"extra": extra, "names": pack.locale_names}
 
 
 # --------------------------------------------------------------------------- reading
@@ -480,7 +527,15 @@ class _Reader:
         }
         for key in sorted(set(m) - known):
             self.warnings.append(f"{MANIFEST}: unknown entry {key!r} ignored")
-        locales, names = self._locales(m.get("locales", {}))
+        description = self._text(m.get("description", ""), "description", 600)
+        locale_files = self._locale_files(m.get("locales", {}))
+        questionnaires_ = self._questionnaires(m.get("questionnaires", []))
+        presets = self._presets(m.get("presets", []), {q.id for q in questionnaires_})
+        downloads = self._downloads(m.get("downloads", []))
+        theme = self._theme(m.get("theme"))
+        self.warnings.extend(f"theme: {warning}" for warning in contrast_warnings(theme))
+        own = own_texts(name, description, questionnaires_, presets, downloads, theme["footer"])
+        locales, names = self._locales(locale_files, own)
         default_locale = m.get("default_locale", "")
         if default_locale and (
             not isinstance(default_locale, str)
@@ -490,15 +545,11 @@ class _Reader:
                 f"{MANIFEST}: default_locale {default_locale!r} is neither a language of Vigie "
                 f"({', '.join(i18n.LANGS)}) nor one of the pack's locales"
             )
-        questionnaires_ = self._questionnaires(m.get("questionnaires", []))
-        presets = self._presets(m.get("presets", []), {q.id for q in questionnaires_})
-        theme = self._theme(m.get("theme"))
-        self.warnings.extend(f"theme: {warning}" for warning in contrast_warnings(theme))
         return Pack(
             id=pack_id,
             name=name,
             version=version,
-            description=self._text(m.get("description", ""), "description", 600),
+            description=description,
             default_locale=default_locale,
             locales=locales,
             locale_names=names,
@@ -507,7 +558,7 @@ class _Reader:
             library=self._library(m.get("mappings", [])),
             keywords=self._keywords(m.get("keywords")),
             presets=presets,
-            downloads=self._downloads(m.get("downloads", [])),
+            downloads=downloads,
             warnings=tuple(self.warnings),
         )
 
@@ -531,23 +582,31 @@ class _Reader:
             raise PackError(f"{MANIFEST}: {where} has more than {MAX_ITEMS} entries")
         return value
 
-    def _locales(self, value: object) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-        """Each language's texts, by the keys of Vigie's catalogs, checked as the catalogs
-        are (vigie.i18n.check_text); a text that fails is left out, with a warning."""
+    def _locale_files(self, value: object) -> dict[str, str]:
+        """The ``locales`` entry, checked before any file is read: language -> file."""
         if not isinstance(value, dict):
             raise PackError(f"{MANIFEST}: locales must map a language code to a file")
         if len(value) > MAX_ITEMS:
             raise PackError(f"{MANIFEST}: locales has more than {MAX_ITEMS} entries")
-        english = i18n.catalog(i18n.NAMESPACES)[i18n.DEFAULT_LANG]
-        locales: dict[str, dict[str, Any]] = {}
-        names: dict[str, str] = {}
         for lang, name in value.items():
             if not isinstance(lang, str) or not LANG.match(lang):
                 raise PackError(
                     f"{MANIFEST}: locale {lang!r} must be a language code such as fr or pt-BR"
                 )
-            where = f"locales.{lang}"
-            data = _json(self.files, _relative(name, where))
+            _relative(name, f"locales.{lang}")
+        return value
+
+    def _locales(
+        self, value: dict[str, str], own: dict[str, str]
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+        """Each language's texts, by the keys of Vigie's catalogs and of the pack's own
+        texts (``own``), checked as the catalogs are (vigie.i18n.check_text); a text that
+        fails is left out, with a warning."""
+        english = {**i18n.catalog(i18n.NAMESPACES)[i18n.DEFAULT_LANG], **own}
+        locales: dict[str, dict[str, Any]] = {}
+        names: dict[str, str] = {}
+        for lang, name in value.items():
+            data = _json(self.files, _relative(name, f"locales.{lang}"))
             if not isinstance(data, dict):
                 raise PackError(f"{name}: expected a JSON object of text key -> text")
             label = data.get("_name")
@@ -570,8 +629,8 @@ class _Reader:
                 messages[key] = target
             if unknown:
                 self.warnings.append(
-                    f"{name}: {unknown} key(s) that Vigie's catalogs do not have, left out "
-                    "(vigie pack messages lists the keys)"
+                    f"{name}: {unknown} key(s) that neither Vigie's catalogs nor the pack "
+                    "have, left out (vigie pack messages lists the keys)"
                 )
             locales[lang] = messages
         return locales, names
@@ -734,15 +793,6 @@ class _Reader:
                 )
             )
         return tuple(found)
-
-
-def _text_of(data: bytes) -> str:
-    for encoding in ("utf-8-sig", "cp1252"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("latin-1")
 
 
 def _json(files: _Files, name: str, limit: int = MAX_FILE_BYTES) -> Any:

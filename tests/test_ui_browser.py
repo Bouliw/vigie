@@ -23,12 +23,14 @@ import flood_logs
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
+from vigie.packs import load_pack  # noqa: E402
 from vigie.ui import server as ui  # noqa: E402
 from vigie.updates import UpdateCheck  # noqa: E402
 
 CHROME = os.environ.get("VIGIE_TEST_CHROME") or shutil.which("google-chrome")
 pytestmark = pytest.mark.skipif(not CHROME, reason="needs Chrome (or VIGIE_TEST_CHROME)")
 FIXTURES = Path(__file__).parent / "fixtures"
+EXAMPLE_PACK = Path(__file__).parent.parent / "examples" / "pack"
 # Nothing leaves this machine, not even a connection Chrome opens ahead of a link it expects
 # to be followed, which no route sees: Chrome goes through no proxy and resolves no name.
 OFFLINE = ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
@@ -45,14 +47,17 @@ def browser():
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(request, tmp_path, monkeypatch):
+    """The app; with the example pack where a test asks for it (indirect "pack")."""
     monkeypatch.setenv("VIGIE_CONFIG_DIR", str(tmp_path / "config"))
     opened = []
+    pack = load_pack(EXAMPLE_PACK) if getattr(request, "param", None) == "pack" else None
     app = ui.App(
         reports_dir=tmp_path / "reports",
         opener=opened.append,
         reveal=lambda path: None,
         updates=UpdateCheck(environ={"VIGIE_NO_UPDATE_CHECK": "1"}),
+        pack=pack,
     )
     server = ui.make_server(app, 0)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
@@ -308,6 +313,43 @@ def test_the_assessment_runs_sandboxed_and_exports(page, app):
     with page.expect_download() as download:
         assess.click('[data-export="csv"]')
     assert download.value.suggested_filename.endswith(".csv")
+
+
+ACCENT = "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"
+
+
+@pytest.mark.parametrize("app", ["pack"], indirect=True)
+def test_a_pack_dresses_the_sandboxed_assessment_and_its_client_report(page, app):
+    """With a pack, the app and the sandboxed assessment page wear its theme, its texts
+    follow the app's language into the frame, and the client report downloads from the
+    frame, which may not submit a form."""
+    if page.locator("#welcome").is_visible():
+        page.click("#welcome-skip")
+    accent = page.evaluate(ACCENT)
+    assert accent == "#0f766e"
+    page.click('a[data-tab="assess"]')
+    assess = frame_at(page, "/assess/assessment.html")
+    assess.wait_for_selector("#pack-bar:not([hidden])")
+    assert assess.evaluate(ACCENT) == accent
+    assert assess.text_content("#pack-name") == "Example pack 1.0.0"
+    # The app's language reaches the frame, with the pack's own words in it.
+    page.click("#lang-btn")
+    page.check('#lang-panel input[name="vigie-lang"][value="fr"]')
+    page.keyboard.press("Escape")
+    until(assess, "document.documentElement.lang === 'fr'")
+    assert assess.text_content("#pack-name") == "Pack d'exemple 1.0.0"
+    assess.click("#presets-btn")
+    assert "Robustesse face aux attaques" in assess.text_content("#drawer-body")
+    assess.click("#drawer-body .preset >> nth=1")
+    until(assess, "document.getElementById('drawer').hidden")
+    assert assess.text_content("#q-title") == "Entretien court (exemple)"
+    for kind, suffix in (("report-pptx", ".pptx"), ("report-pdf", ".pdf")):
+        assess.click("#export-btn")
+        assess.click(f'[data-export="{kind}"]')
+        assess.fill("dialog.report-dialog input[name=client]", "Client")
+        with page.expect_download() as download:
+            assess.press("dialog.report-dialog input[name=client]", "Enter")
+        assert download.value.suggested_filename.endswith(suffix)
 
 
 def test_the_live_report_of_a_watch_reloads_sandboxed(page, app, tmp_path):

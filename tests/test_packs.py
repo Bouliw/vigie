@@ -453,7 +453,7 @@ def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
     """A pack's texts, by the keys of Vigie's catalogs: a text keeps the placeholders of its
     English, a count its two forms, markup only where the English has it, without
     attributes; an unknown key or a text that fails is left out, with a warning."""
-    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales").mkdir(exist_ok=True)
     (pack_dir / "locales" / "xx.json").write_text(
         json.dumps(
             {
@@ -484,14 +484,61 @@ def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
     warned = " ".join(pack.warnings)
     for key in ("preset_applied", "toast.loaded", "controls_1_html", "pack.files"):
         assert key in warned, key
-    assert "1 key(s) that Vigie's catalogs do not have" in warned
+    assert "1 key(s) that neither Vigie's catalogs nor the pack have" in warned
+
+
+def test_a_locale_gives_the_pack_s_own_texts_in_its_language(pack_dir):
+    """The manifest's own texts are in its default language, and stand for the others;
+    a locale gives them in its language by their pack.* keys, checked as the others."""
+    from vigie.i18n import Texts
+    from vigie.packs import texts_of
+
+    pack = load_pack(pack_dir)
+    own = pack.own_texts()
+    assert own["pack.name"] == "Example pack"
+    assert own["pack.presets.ai-attacks.title"] == "Resilience to attacks augmented by AI"
+    assert own["pack.questionnaires.short-interview.title"] == "Short interview (example)"
+    assert own["pack.downloads.1.title"] == "Interview guide"
+    assert own["pack.footer"] == "Example team · For the client only"
+    french = Texts("fr", ("assess",), **texts_of(pack))
+    assert french.tx("pack.presets.ai-attacks.title") == (
+        "Robustesse face aux attaques augmentées par l'IA"
+    )
+    english = Texts("en", ("assess",), **texts_of(pack))
+    assert english.tx("pack.presets.ai-attacks.title") == own["pack.presets.ai-attacks.title"]
+    page = json.loads(str(french.json()))
+    assert page["en"]["pack.name"] == "Example pack" and page["fr"]["pack.name"] == "Pack d'exemple"
+    # A pack written in French, with an English locale: French stays the words of the pages
+    # in French, English is the English locale's, and a third language falls back to English.
+    (pack_dir / "locales" / "en.json").write_text(
+        json.dumps({"pack.name": "Example pack, in English", "pack.presets.nope.title": "x"}),
+        encoding="utf-8",
+    )
+    data = manifest(pack_dir)
+    data.update(name="Pack d'exemple", default_locale="fr")
+    data["locales"] = {"en": "locales/en.json", "xx": "locales/fr.json"}
+    write_manifest(pack_dir, data)
+    pack = load_pack(pack_dir)
+    assert Texts("fr", ("assess",), **texts_of(pack)).tx("pack.name") == "Pack d'exemple"
+    assert Texts("en", ("assess",), **texts_of(pack)).tx("pack.name") == (
+        "Example pack, in English"
+    )
+    assert "1 key(s) that neither" in " ".join(pack.warnings)  # no preset 'nope'
+    # Its own texts keep the rules of the others: no markup.
+    (pack_dir / "locales" / "en.json").write_text(
+        json.dumps({"pack.name": "<b>Example</b>"}), encoding="utf-8"
+    )
+    pack = load_pack(pack_dir)
+    assert "pack.name: markup in a text that holds none" in " ".join(pack.warnings)
+    assert missing("en", pack.locales["en"], pack.own_texts(), "fr")[0].startswith("pack.")
+    assert missing("fr", {}, pack.own_texts(), "fr") == []
 
 
 def test_a_pack_language_falls_back_to_english_and_layers_over_vigie(pack_dir):
     from vigie.i18n import Texts
     from vigie.packs import texts_of
 
-    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales").mkdir(exist_ok=True)
     (pack_dir / "locales" / "xx.json").write_text('{"assess.undo": "[Undo]"}', encoding="utf-8")
     (pack_dir / "locales" / "fr.json").write_text('{"assess.undo": "Revenir"}', encoding="utf-8")
     data = manifest(pack_dir)
@@ -1017,6 +1064,12 @@ def test_the_catalog_lists_what_a_translator_needs():
     assert "assess.undo" not in missing("xx", {"assess.undo": "x"})
     assert "assess.pack.files" in missing("xx", {})
     assert missing("fr", {}) == [] and missing("en", {}) == []
+    # A pack's own texts, with --pack: the manifest's words as their English.
+    own = load_pack(EXAMPLE).own_texts()
+    mine = catalog({"pack.name": "Mon pack"}, own=own)
+    assert mine["pack.name"] == "Mon pack" and mine["pack.presets.ai-attacks.title"] == ""
+    assert mine["_english"]["pack.downloads.1.title"] == "Interview guide"
+    assert missing("fr", {}, own) == sorted(own) and missing("en", {}, own) == []
 
 
 I18N_HARNESS = """
@@ -1058,7 +1111,7 @@ def test_the_page_speaks_the_pack_language(tmp_path, pack_dir, lang, one):
     """A pack's texts reach the page's catalog: over Vigie's in French, as a language of
     their own otherwise; the page applies the pack's library to a questionnaire it starts
     from, keeping who validated each link."""
-    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales").mkdir(exist_ok=True)
     (pack_dir / "locales" / f"{lang}.json").write_text(
         json.dumps(
             {
@@ -1195,14 +1248,30 @@ def test_web_build_and_pack_commands(tmp_path, capsys, pack_dir):
     messages = json.loads((tmp_path / "messages.json").read_text(encoding="utf-8"))
     assert messages["assess.rule.weakest"] == "" and "_english" in messages
     # A language Vigie lacks: --strict fails until every text is given.
-    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales").mkdir(exist_ok=True)
     (pack_dir / "locales" / "xx.json").write_text('{"assess.undo": "[Undo]"}', encoding="utf-8")
     write_manifest(pack_dir, {**manifest(pack_dir), "locales": {"xx": "locales/xx.json"}})
     capsys.readouterr()
     assert run("pack", "check", str(pack_dir)) == 0
     assert run("pack", "check", "--strict", str(pack_dir)) == 1
     assert "xx: " in capsys.readouterr().out
-    # French: Vigie gives every text, so a pack that rewords a few passes --strict.
+    # French: Vigie gives every text, so a pack that rewords a few passes --strict once it
+    # gives its own texts in French too.
+    french = json.loads((EXAMPLE / "locales" / "fr.json").read_text(encoding="utf-8"))
     (pack_dir / "locales" / "fr.json").write_text('{"assess.undo": "Revenir"}', encoding="utf-8")
     write_manifest(pack_dir, {**manifest(pack_dir), "locales": {"fr": "locales/fr.json"}})
+    capsys.readouterr()
+    assert run("pack", "check", "--strict", str(pack_dir)) == 1
+    assert "fr: 11 text(s) left untranslated, e.g. pack.description" in capsys.readouterr().out
+    (pack_dir / "locales" / "fr.json").write_text(
+        json.dumps({**french, "assess.undo": "Revenir"}), encoding="utf-8"
+    )
     assert run("pack", "check", "--strict", str(pack_dir)) == 0
+    assert run("pack", "check", "--strict", str(EXAMPLE)) == 0
+    # pack messages --pack: the pack's own texts too, with the locale's kept.
+    out = tmp_path / "fr-messages.json"
+    from_ = str(EXAMPLE / "locales" / "fr.json")
+    assert run("pack", "messages", str(out), "--pack", str(EXAMPLE), "--from", from_) == 0
+    messages = json.loads(out.read_text(encoding="utf-8"))
+    assert messages["pack.name"] == "Pack d'exemple"
+    assert messages["_english"]["pack.name"] == "Example pack"

@@ -1,0 +1,14 @@
+{
+  "_about": "The pack's own texts in French, by the keys vigie pack messages --pack lists. A locale may also reword any text of Vigie by its key.",
+  "pack.name": "Pack d'exemple",
+  "pack.description": "Ce qu'un pack d'équipe peut contenir : un thème, un questionnaire d'entretien, des correspondances validées, des préréglages et un fichier à remettre. Copiez ce dossier pour commencer le vôtre.",
+  "pack.questionnaires.short-interview.title": "Entretien court (exemple)",
+  "pack.questionnaires.short-interview.description": "Douze questions en mots simples, reliées à MITRE par la bibliothèque de correspondances du pack.",
+  "pack.presets.ransomware-review.title": "Revue rançongiciel",
+  "pack.presets.ransomware-review.description": "Le maillon faible, face aux groupes qui ciblent les banques et les assureurs.",
+  "pack.presets.ai-attacks.title": "Robustesse face aux attaques augmentées par l'IA",
+  "pack.presets.ai-attacks.description": "L'entretien court, lu face aux techniques ATLAS où l'attaquant utilise l'IA.",
+  "pack.downloads.1.title": "Guide d'entretien",
+  "pack.downloads.1.description": "Comment mener l'entretien et noter les réponses.",
+  "pack.footer": "Équipe d'exemple · Réservé au client"
+}

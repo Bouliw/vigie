@@ -207,7 +207,8 @@ class Texts:
         pack's English, else Vigie's."""
         lang = lang or self.lang
         name, _, rest = key.partition(".")
-        texts = namespace(name)
+        # A pack's own texts (pack.*) are in no catalog of Vigie.
+        texts = namespace(name) if name in NAMESPACES else {DEFAULT_LANG: {}}
         if key in self.extra.get(lang, {}):
             return self.extra[lang][key]
         if rest in texts.get(lang, {}):
@@ -248,7 +249,7 @@ class Texts:
         for name, value in attributes.items():
             key, args = (value, {}) if isinstance(value, str) else value
             attr = name.replace("_", "-")
-            parts.append(f' {attr}="{escape(text(key, self.lang, **args))}"')
+            parts.append(f' {attr}="{escape(self.tx(key, **args))}"')
             spec[attr] = [key, args] if args else [key]
         data = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         return Markup("".join(parts) + f' data-i18n-attr="{escape(data)}"')
@@ -298,9 +299,10 @@ class Texts:
 
     def json(self, extra: Mapping[str, Any] | None = None) -> Markup:
         """The catalog the page's script reads, safe inside ``<script type="application/json">``:
-        Vigie's texts with a pack's over them, for the namespaces of the page."""
+        Vigie's texts with a pack's over them, for the namespaces of the page, and the
+        pack's own texts."""
         texts = catalog(self.namespaces)
-        prefixes = tuple(f"{name}." for name in self.namespaces)
+        prefixes = tuple(f"{name}." for name in (*self.namespaces, "pack"))
         for code, values in self.extra.items():
             mine = {key: value for key, value in values.items() if key.startswith(prefixes)}
             texts.setdefault(code, {}).update(mine)

@@ -28,7 +28,7 @@ never stops Vigie. The pages are written in the pack's `default_locale` unless
 
 ```bash
 vigie pack check ./my-pack            # what it holds; --strict also fails on warnings
-vigie pack messages fr.json --from my-pack/locales/fr.json   # the texts to translate
+vigie pack messages fr.json --pack ./my-pack --from my-pack/locales/fr.json   # the texts to translate
 vigie ui --pack ./my-pack             # the app, its reports and its assessment pages
 vigie assess --pack ./my-pack --preset ransomware-review
 vigie assess --pack ./my-pack --questionnaire short-interview -o out
@@ -164,10 +164,20 @@ file gives texts by the keys of those catalogs:
   it gives one: its own wording. A new language (`de`, `pt-BR`) is added to the
   language menu of every page under its `_name`, and shows English where the
   pack gives no text.
-- `vigie pack messages de.json --from my-pack/locales/de.json` writes every key
-  a pack can give, with the texts the locale file already has; `_english` gives
-  each key's English. `vigie pack check` counts, for each locale, the texts that
-  neither Vigie nor the pack gives in that language; `--strict` fails on them.
+- The manifest's own texts, its `name` and `description`, the `title` and
+  `description` of each questionnaire, preset and download, and the theme's
+  `footer`, are written in the pack's `default_locale` and stand for every
+  language that does not translate them. A locale gives them in its language by
+  their keys: `pack.name`, `pack.description`, `pack.questionnaires.<id>.title`,
+  `pack.presets.<id>.description`, `pack.downloads.<n>.title` (`n` counts the
+  downloads from 1), `pack.footer`... `examples/pack/locales/fr.json` gives the
+  example's in French.
+- `vigie pack messages de.json --pack my-pack --from my-pack/locales/de.json`
+  writes every key a pack can give, its own with `--pack`, with the texts the
+  locale file already has; `_english` gives each key's English (the manifest's
+  words for the pack's own). `vigie pack check` counts, for each locale, the
+  texts that neither Vigie nor the pack gives in that language; `--strict` fails
+  on them.
 - A text keeps the `{placeholders}` of its English; a count keeps its two forms,
   `one` and `other` (in French, 0 and 1 take `one`). Only keys ending in
   `_html` may hold markup, the tags of the catalogs (`<b>`, `<i>`, `<em>`,

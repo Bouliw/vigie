@@ -951,6 +951,7 @@
     $("rule-btn").classList.toggle("on", state.rule === "weakest");
     $("rule-btn").setAttribute("aria-pressed", state.rule === "weakest" ? "true" : "false");
     renderOffense();
+    renderPackBar();
     var cb = $("conv-btn");
     if (META.convictions) {
       $("conv-ctx").hidden = false;
@@ -2897,23 +2898,31 @@
     renderTabs(); fillStageFilter(); renderResults(); renderOffense();
   }
 
-  // A pack's presets, questionnaires and files.
+  // A pack's presets, questionnaires and files. Their texts are the pack's own (pack.*):
+  // the manifest's words, or a locale's in the page's language.
+  function packText(key, fallback) { return VigieI18n.has(key) ? T(key) : fallback; }
+  function packName() { return DATA.pack ? packText("pack.name", DATA.pack.name) : ""; }
+  function presetText(preset, field) { return packText("pack.presets." + preset.id + "." + field, preset[field]); }
+  function templateKey(tpl) { return tpl.id === "generic" ? "assess.title.generic" : "pack.questionnaires." + tpl.id + ".title"; }
+  function templateTitle(tpl) { return packText(templateKey(tpl), tpl.title); }
   function renderPackBar() {
     var pack = DATA.pack, box = $("pack-bar");
     box.hidden = !pack;
     if (!pack) { return; }
-    $("pack-name").textContent = pack.name + (pack.version ? " " + pack.version : "");
+    $("pack-name").textContent = packName() + (pack.version ? " " + pack.version : "");
     $("presets-btn").hidden = !pack.presets.length;
     $("templates-btn").hidden = (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
   }
-  function openPresets() {
+  // The drawers of the pack are views (showDrawer): they follow the language too.
+  function openPresets() { showDrawer(presetsView); }
+  function presetsView() {
     var body = el("div");
     body.appendChild(el("p", "", T("assess.pack.presets_intro")));
     var list = el("div", "sector-list");
     DATA.pack.presets.forEach(function (preset) {
       var b = el("button", "sector preset"); b.type = "button";
-      var text = el("span"); add(text, el("b", "", preset.title));
-      if (preset.description) { add(text, el("small", "", preset.description)); }
+      var text = el("span"); add(text, el("b", "", presetText(preset, "title")));
+      if (preset.description) { add(text, el("small", "", presetText(preset, "description"))); }
       var facts = [T(preset.rule === "weakest" ? "assess.rule.weakest" : "assess.rule.strongest")];
       if (preset.sector) { facts.push(T("assess.profile.sector", { sector: sectorName(preset.sector) })); }
       if (preset.groups.length) { facts.push(T("assess.profile.n_groups", { n: preset.groups.length })); }
@@ -2923,26 +2932,26 @@
       list.appendChild(b);
     });
     body.appendChild(list);
-    openDrawer(T("assess.pack.presets"), DATA.pack.name, body);
+    return { eyebrow: T("assess.pack.presets"), title: packName(), body: body };
   }
   function applyPreset(preset) {
-    var before = { rule: state.rule, profile: state.profile, offense: !!state.offense, controls: state.controls, title: state.title };
+    var before = { rule: state.rule, profile: state.profile, offense: !!state.offense, controls: state.controls, title: state.title, titleKey: state.titleKey };
     if (preset.questionnaire && !loadTemplate(preset.questionnaire, true)) { return; }
     state.rule = preset.rule;
     state.profile = presetProfile(preset);
     setOffense(preset.ai_offense);
     renderResults();
-    toast(T("assess.pack.preset_applied", { preset: preset.title }), { run: function () {
-      state.rule = before.rule; state.profile = before.profile; state.controls = before.controls; state.title = before.title;
+    toast(T("assess.pack.preset_applied", { preset: presetText(preset, "title") }), { run: function () {
+      state.rule = before.rule; state.profile = before.profile; state.controls = before.controls; state.title = before.title; state.titleKey = before.titleKey;
       setOffense(before.offense); renderQuestionnaire(); renderResults();
     } });
   }
   function loadTemplate(id, quiet) {
     var tpl = (DATA.templates || []).filter(function (t) { return t.id === id; })[0];
     if (!tpl) { return false; }
-    var title = tpl.id === "generic" ? T("assess.title.generic") : tpl.title;
+    var title = templateTitle(tpl);
     if (state.dirty && answeredCount() && !window.confirm(T("assess.pack.replace_answers", { title: title }))) { return false; }
-    var previous = state.controls, previousTitle = state.title;
+    var previous = state.controls, previousTitle = state.title, previousKey = state.titleKey;
     state.controls = tpl.controls.map(function (c) {
       return Object.assign({}, c, { mitigations: c.mitigations.slice(), techniques: c.techniques.slice(),
         links: (c.links || []).map(function (l) { return Object.assign({}, l); }), standby: (c.standby || []).map(function (l) { return Object.assign({}, l); }) });
@@ -2950,21 +2959,23 @@
     // As vigie assess: the pack's library first, then the wording of what is still unmapped.
     if ((DATA.library || []).length) { applyLibrary(DATA.library, state.controls); }
     mapControls(state.controls);
-    state.title = title; state.dirty = false;
+    // The manifest's title in exports; the page says it in its language.
+    state.title = tpl.title; state.titleKey = VigieI18n.has(templateKey(tpl)) ? templateKey(tpl) : null; state.dirty = false;
     renderQuestionnaire(); renderResults();
     if (!quiet) {
-      toast(T("assess.pack.template_loaded", { title: title, n: tpl.controls.length }), { run: function () { state.controls = previous; state.title = previousTitle; renderQuestionnaire(); renderResults(); } });
+      toast(T("assess.pack.template_loaded", { title: title, n: tpl.controls.length }), { run: function () { state.controls = previous; state.title = previousTitle; state.titleKey = previousKey; renderQuestionnaire(); renderResults(); } });
     }
     return true;
   }
-  function openTemplates() {
+  function openTemplates() { showDrawer(templatesView); }
+  function templatesView() {
     var body = el("div");
     body.appendChild(el("h3", "", T("assess.pack.start_from")));
     var list = el("div", "sector-list");
     (DATA.templates || []).forEach(function (tpl) {
       var b = el("button", "sector preset"); b.type = "button";
-      var text = el("span"); add(text, el("b", "", tpl.id === "generic" ? T("assess.title.generic") : tpl.title));
-      if (tpl.description) { add(text, el("small", "", tpl.description)); }
+      var text = el("span"); add(text, el("b", "", templateTitle(tpl)));
+      if (tpl.description) { add(text, el("small", "", packText("pack.questionnaires." + tpl.id + ".description", tpl.description))); }
       add(b, text, el("small", "muted", T("assess.pack.controls", { n: tpl.controls.length })));
       b.addEventListener("click", function () { closeDrawer(); loadTemplate(tpl.id); });
       list.appendChild(b);
@@ -2973,17 +2984,18 @@
     if ((DATA.downloads || []).length) {
       body.appendChild(el("h3", "", T("assess.pack.files")));
       var files = el("div", "sector-list");
-      DATA.downloads.forEach(function (d) {
+      DATA.downloads.forEach(function (d, i) {
         var b = el("button", "sector preset"); b.type = "button";
-        var text = el("span"); add(text, el("b", "", d.title));
-        if (d.description) { add(text, el("small", "", d.description)); }
+        var key = "pack.downloads." + (i + 1) + ".";
+        var text = el("span"); add(text, el("b", "", packText(key + "title", d.title)));
+        if (d.description) { add(text, el("small", "", packText(key + "description", d.description))); }
         add(b, text, el("small", "muted", d.name));
         b.addEventListener("click", function () { download(d.name, d.type, base64Bytes(d.data)); });
         files.appendChild(b);
       });
       body.appendChild(files);
     }
-    openDrawer(T("assess.pack.questionnaires"), DATA.pack ? DATA.pack.name : "", body);
+    return { eyebrow: T("assess.pack.questionnaires"), title: packName(), body: body };
   }
   function base64Bytes(text) {
     var bin = atob(text), out = new Uint8Array(bin.length);
@@ -2997,8 +3009,8 @@
   function openReport(format) {
     var R = window.VigieRestitution;
     if (!R) { return; }
-    var dialog = el("dialog", "report-dialog"), form = el("form");
-    form.method = "dialog";
+    // No form: the page may run in a frame that is not allowed to submit one.
+    var dialog = el("dialog", "report-dialog"), form = el("div", "report-form");
     dialog.setAttribute("aria-labelledby", "report-dialog-title");
     var heading = el("h2", "", T(format === "pptx" ? "assess.report.title_pptx" : "assess.report.title_pdf")); heading.id = "report-dialog-title";
     add(form, heading, el("p", "muted small", T("assess.report.intro")));
@@ -3020,18 +3032,21 @@
     form.appendChild(set);
     var actions = el("div", "report-actions");
     var cancel = el("button", "btn", T("assess.report.cancel")); cancel.type = "button";
-    var go = el("button", "btn btn-primary", T("assess.report.export")); go.type = "submit";
+    var go = el("button", "btn btn-primary", T("assess.report.export")); go.type = "button";
     add(actions, cancel, go);
     form.appendChild(actions);
     dialog.appendChild(form);
     document.body.appendChild(dialog);
     cancel.addEventListener("click", function () { dialog.close(); });
     dialog.addEventListener("close", function () { dialog.remove(); });
-    form.addEventListener("submit", function (e) {
-      e.preventDefault();
+    function run() {
       var annexes = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
       dialog.close();
       exportReport(format, { client: client.value.trim(), author: author.value.trim(), annexes: annexes, date: new Date().toISOString().slice(0, 10) });
+    }
+    go.addEventListener("click", run);
+    [client, author].forEach(function (input) {
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); run(); } });
     });
     dialog.showModal();
     client.focus();
@@ -3039,7 +3054,8 @@
   function exportReport(format, options) {
     var R = window.VigieRestitution;
     var stem = (options.client ? fold(options.client).replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() + "-" : "") + fileStem() + "-report";
-    var theme = DATA.theme || null, result = compute(state.controls);
+    var theme = DATA.theme ? Object.assign({}, DATA.theme, { footer: packText("pack.footer", DATA.theme.footer || "") }) : null;
+    var result = compute(state.controls);
     var built = R.inspectTemplate(theme).then(function (info) {
       var model = R.buildModel({ result: result, DATA: DATA, state: state, theme: theme, templateInfo: info, T: T, lang: lang(), options: options,
         labels: { stage: stageName, technique: techName, mitigation: mitName, sector: sectorName } });

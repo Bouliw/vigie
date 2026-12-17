@@ -617,6 +617,12 @@ def _parser() -> argparse.ArgumentParser:
         metavar="LOCALE",
         help="a locale file whose translations to keep (the rest is left empty)",
     )
+    pack_messages.add_argument(
+        "--pack",
+        metavar="PATH",
+        help="also the pack's own texts (its name, the titles and descriptions of its "
+        "questionnaires, presets and downloads), with the manifest's words",
+    )
     pack_messages.set_defaults(handler=_pack_messages)
     pack_check.set_defaults(handler=_pack_check)
 
@@ -1708,21 +1714,33 @@ def _pack_check(args: argparse.Namespace) -> int:
             knowledge.profile(preset.sector, list(preset.groups))
         except ProfileError as exc:
             problems.append(f"preset {preset.id}: {exc}")
-    # What neither Vigie nor the pack translates: the pages would show it in English.
-    gaps = {lang: missing(lang, texts) for lang, texts in pack.locales.items()}
+    # What neither Vigie nor the pack translates: the pages would show it in English, or
+    # the pack's own texts in the manifest's language.
+    own = pack.own_texts()
+    gaps = {
+        lang: missing(lang, texts, own, pack.default_locale) for lang, texts in pack.locales.items()
+    }
     for problem in problems:
         print(f"  warning: {printable(problem)}")
     for lang, left in gaps.items():
         if left:
-            print(f"  {lang}: {len(left)} text(s) left in English, e.g. {left[0]}")
+            print(f"  {lang}: {len(left)} text(s) left untranslated, e.g. {left[0]}")
     if args.strict and (problems or any(gaps.values())):
         return 1
     return 0
 
 
 def _pack_messages(args: argparse.Namespace) -> int:
+    from vigie.packs import load_pack
     from vigie.packs.messages import catalog
 
+    own: dict[str, str] = {}
+    if args.pack:
+        try:
+            own = load_pack(Path(args.pack)).own_texts()
+        except (PackError, OSError) as exc:
+            hint = "vigie pack check PATH explains what is wrong"
+            raise UsageError(f"pack: {exc}", hint) from exc
     existing: dict[str, Any] = {}
     if args.existing:
         try:
@@ -1733,7 +1751,7 @@ def _pack_messages(args: argparse.Namespace) -> int:
             raise UsageError(f"--from: {exc}") from exc
         if isinstance(data, dict):
             existing = data
-    out = catalog(existing)
+    out = catalog(existing, own=own)
     texts = [key for key in out if not key.startswith("_")]
     left = sum(1 for key in texts if out[key] in ("", {"one": "", "other": ""}))
     safeio.write_text(args.output, json.dumps(out, indent=2, ensure_ascii=False) + "\n")

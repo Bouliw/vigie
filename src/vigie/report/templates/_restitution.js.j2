@@ -386,7 +386,7 @@
     var onPath = {};
     result.frameworks.forEach(function (f) { f.path.forEach(function (s) { if (s.step) { onPath[s.step.t.id] = true; } }); });
     var answered = controls.filter(function (c) { return c.maturity !== null && c.maturity !== undefined; }).length;
-    var qTitle = state.title || META.title || T("assess.report.subject");
+    var qTitle = (state.titleKey ? T(state.titleKey) : state.title) || META.title || T("assess.report.subject");
     var frameworks = result.frameworks.map(function (f) { return f.fw.label + " " + f.fw.version; }).join(", ");
     var env = {
       theme: theme, C: C, S: S, DATA: DATA, META: META, state: state, result: result, options: o,

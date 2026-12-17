@@ -4,6 +4,7 @@
   "name": "Example pack",
   "version": "1.0.0",
   "description": "What a team's pack can hold: a theme, an interview questionnaire, validated mappings, presets and a file to hand out. Copy this folder to start your own.",
+  "locales": {"fr": "locales/fr.json"},
   "theme": "theme/theme.json",
   "questionnaires": [
     {
