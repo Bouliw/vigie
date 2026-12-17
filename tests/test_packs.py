@@ -912,7 +912,7 @@ def _page_api(tmp_path: Path, html: str, **inputs) -> dict:
     out = subprocess.run(
         [NODE, str(harness), str(page), str(data)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # Node writes UTF-8; Windows would read its own code page
         check=True,
         timeout=60,
     )

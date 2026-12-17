@@ -145,10 +145,12 @@ jobs:
           # The manifest fetched above has the digest of the cache key and names its files
           # by their SHA-256: Ollama's copy must name the same files, and each must match.
           # Compared as sets of plain hex digests: the order of the layers, and the
-          # spelling of the digests ("sha256:" or "sha256-"), may differ between the two.
-          files='[.config.digest, .layers[].digest] | map(sub("^sha256[:-]"; "")) | sort'
-          fetched="$(jq -c "$files" "$RUNNER_TEMP/manifest.json")"
-          held="$(jq -c "$files" "$MANIFEST")"
+          # spelling of the digests ("sha256:" or "sha256-"), may differ between the two,
+          # and Ollama's copy also names the manifest itself by its digest.
+          self="$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d' ' -f1)"
+          files='[.config.digest, .layers[].digest] | map(sub("^sha256[:-]"; "")) | map(select(. != $self)) | sort'
+          fetched="$(jq -c --arg self "$self" "$files" "$RUNNER_TEMP/manifest.json")"
+          held="$(jq -c --arg self "$self" "$files" "$MANIFEST")"
           if [[ "$fetched" != "$held" ]]; then
             echo "Registry manifest: $fetched"
             echo "Ollama's manifest: $held"
