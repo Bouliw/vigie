@@ -99,16 +99,21 @@ earlier run again, without a model: after a change to the scorer or the cases,
 or to make a baseline from a CI run.
 
 Exit codes: 0 done, 1 the score dropped more than `--max-drop` points below the
-baseline of the same model (or no case got an answer), 2 wrong usage.
+baseline of the same model, that baseline was made with another build of the
+model, or no case got an answer, 2 wrong usage.
 
 ## The baseline
 
 [`baseline.json`](baseline.json) holds, per model name, the overall score of a
-reference run, with the digest of the model build and the SHA-256 of
-`cases.yaml`. With `--baseline baseline.json --max-drop 5`, a run fails when its
-score is more than 5 points below the entry of its model. It only reports the
-score when the model has no entry, or when the entry was made with another
-build of the model or another case set.
+reference run, with the digest of the model build (`--model-digest`) and the
+SHA-256 of `cases.yaml`. With `--baseline baseline.json --max-drop 5`, a run
+fails when its score is more than 5 points below the entry of its model, and
+when the entry was made with another build of the model, whatever the score:
+the digest of the run must be the digest of the entry, both empty included. A
+score is only comparable with the same model files, and a model that changes
+under the same name is exactly what the baseline must not take in silently.
+The run only reports the score when the model has no entry, or when the entry
+was made with another case set.
 
 The file starts with no entry. To set the entry of the CI model from a run of
 the workflow, download the `agent-eval-results` artifact of that run, then:
@@ -117,10 +122,12 @@ the workflow, download the `agent-eval-results` artifact of that run, then:
 python -m evals.agent --replay results.json --baseline evals/agent/baseline.json --update-baseline
 ```
 
-and commit the file. Update it the same way after a change that is meant to move
-the score (new cases, a better prompt, a new model build), and say why in the
-commit message. A baseline is made from every case: `--update-baseline` refuses
-`--only`.
+and commit the file. The replay keeps the model name and digest the run
+recorded. Update it the same way after a change that is meant to move the score
+(new cases, a better prompt, a new model build), and say why in the commit
+message: `--update-baseline` is the deliberate step that records a new build,
+and it says so when the digest changes. A baseline is made from every case:
+`--update-baseline` refuses `--only`.
 
 ## In CI
 
@@ -128,10 +135,33 @@ commit message. A baseline is made from every case: `--update-baseline` refuses
 on pull requests and pushes to `main` that touch `src/vigie/atlas/`,
 `src/vigie/rules/ai/`, `evals/` or the workflow, once a week, and by hand with a
 model of your choice. It installs a pinned Ollama release after checking its
-SHA-256, fetches the manifest of the model from the Ollama registry, keeps the
-model files in the Actions cache under the model name and the digest of that
-manifest, and checks every file against it. The score table goes to the summary
-of the run, the results to the `agent-eval-results` artifact.
+SHA-256, and takes the model on the same terms: the workflow pins the model
+name and the SHA-256 of its manifest in the Ollama registry together
+(`MODEL` and `MODEL_DIGEST`), and the manifest names every file of the model by
+its SHA-256. The job fetches the manifest and stops, before pulling anything,
+when its digest is not the pinned one. It keeps the model files in the Actions
+cache under the model name and that digest, and checks, before the first
+question, that Ollama's copy of the manifest names the same files and that
+every file matches its SHA-256. The run passes the pinned digest to the runner,
+which compares it with the digest of the baseline. The score table goes to the
+summary of the run, the results to the `agent-eval-results` artifact.
+
+When the registry publishes a new build under the same name, the job fails
+until the pin moves. To take the new build: run the workflow by hand with the
+model and the digest of its new manifest (the `digest` input). The job that
+stopped prints the digest the registry serves, and so does
+
+```bash
+curl -sSfL -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+  https://registry.ollama.ai/v2/library/gemma3/manifests/1b | sha256sum
+```
+
+That run fails on the baseline of the old build, as it should, and still
+uploads its results: check the answers, replace `MODEL_DIGEST` in the workflow,
+and update the baseline from that run's artifact as above, in the same commit.
+A run by hand of another model needs the digest of its manifest too: without
+it, the job compares the manifest with the pinned digest of `gemma3:1b` and
+stops.
 
 The model is `gemma3:1b`: Gemma 3 1B instruction-tuned, text only, 806 MB in
 the Ollama library, 32K context. It runs on the four CPUs and 16 GB of a GitHub
@@ -154,8 +184,8 @@ Others were considered:
 - `llama3.2:3b` triples the compute per token of `gemma3:1b`: too slow for the
   set on a runner.
 
-Run any of them by hand: Actions, "Agent eval", "Run workflow", model. Each
-model has its own baseline.
+Run any of them by hand: Actions, "Agent eval", "Run workflow", model and the
+digest of its manifest. Each model has its own baseline.
 
 ## Limits
 

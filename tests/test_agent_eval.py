@@ -3,9 +3,14 @@
 No model is involved: the checks that need one run in .github/workflows/agent-eval.yml.
 """
 
+import hashlib
 import json
+import os
 import re
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -245,12 +250,29 @@ def test_a_baseline_fails_a_drop_beyond_the_threshold_for_the_same_model_only():
     assert scorer.compare(summary, base, 6).passed
     assert scorer.compare(summary | {"model": "other"}, base, 0).passed
     assert scorer.compare(summary, {"models": {}}, 0).message.startswith("no baseline")
-    rebuilt = scorer.compare(summary | {"model_digest": "sha256:b"}, base, 0)
-    assert rebuilt.passed and "another build" in rebuilt.message
     assert "another case set" in scorer.compare(summary | {"cases_sha256": "d"}, base, 0).message
     counts = {"counts": {"cases": 3}, "atlas_version": "2026.10"}
     updated = scorer.with_baseline(base, summary | counts)
     assert updated["models"]["m:1b"]["score"] == 70.0 and base["models"]["m:1b"]["score"] == 76.0
+
+
+def test_a_baseline_made_with_another_build_of_the_model_fails_whatever_the_score():
+    summary = {"model": "m:1b", "score": 90.0, "model_digest": "sha256:b", "cases_sha256": "c"}
+    base = {"models": {"m:1b": {"score": 76.0, "model_digest": "sha256:a", "cases_sha256": "c"}}}
+    rebuilt = scorer.compare(summary, base, 100)
+    assert not rebuilt.passed and rebuilt.baseline == 76.0
+    assert "sha256:a" in rebuilt.message and "sha256:b" in rebuilt.message
+    assert "--update-baseline" in rebuilt.message
+    # A digest on one side only is not a match either: the build is unknown.
+    assert not scorer.compare(summary | {"model_digest": ""}, base, 100).passed
+    unnamed = {"models": {"m:1b": {"score": 76.0, "cases_sha256": "c"}}}
+    assert not scorer.compare(summary, unnamed, 100).passed
+    assert scorer.compare(summary | {"model_digest": ""}, unnamed, 100).passed
+    # Another build and another case set: the build decides.
+    assert not scorer.compare(summary | {"cases_sha256": "d"}, base, 100).passed
+    assert "FAILED: the baseline of m:1b" in scorer.markdown(
+        scorer.summarize([], **summary), scorer.compare(summary, base, 100)
+    )
 
 
 def test_the_markdown_table_keeps_one_row_per_case_whatever_the_notes_hold():
@@ -398,6 +420,32 @@ def test_the_runner_fails_on_a_drop_beyond_the_baseline_and_can_set_it(
     assert "Passed: score" in capsys.readouterr().out
 
 
+def test_the_runner_fails_on_a_baseline_of_another_build_until_it_is_updated(
+    fake_server, tmp_path, capsys
+):
+    base = tmp_path / "baseline.json"
+    full = ["--url", fake_server, "--out", str(tmp_path / "o"), "--baseline", str(base)]
+    assert runner.main([*full, "--update-baseline", "--model-digest", "sha256:f"]) == 0
+    capsys.readouterr()
+    # The same score, another build: the run fails, whatever --max-drop allows.
+    assert runner.main([*full, "--max-drop", "100", "--model-digest", "sha256:g"]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED: the baseline of fake-model" in out and "sha256:f" in out and "sha256:g" in out
+    assert runner.main([*full, "--max-drop", "100"]) == 1  # no digest: an unknown build
+    capsys.readouterr()
+    # The deliberate update records the new build, and says so.
+    assert runner.main([*full, "--update-baseline", "--model-digest", "sha256:g"]) == 0
+    assert "Model build changed: sha256:f -> sha256:g" in capsys.readouterr().out
+    assert json.loads(base.read_text())["models"]["fake-model"]["model_digest"] == "sha256:g"
+    assert runner.main([*full, "--max-drop", "0", "--model-digest", "sha256:g"]) == 0
+    # A replay of the run's results keeps the digest it recorded.
+    results = tmp_path / "o" / "results.json"
+    replay = ["--replay", str(results), "--out", str(tmp_path / "r"), "--baseline", str(base)]
+    assert json.loads(results.read_text())["model_digest"] == "sha256:g"
+    assert runner.main([*replay, "--max-drop", "0"]) == 0
+    assert runner.main([*replay, "--max-drop", "0", "--model-digest", "sha256:h"]) == 1
+
+
 def test_the_runner_says_when_no_case_got_an_answer(tmp_path, capsys):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -451,3 +499,213 @@ def test_the_eval_workflow_follows_the_conventions_of_the_others():
         assert re.fullmatch(r"\s+# v\d+(\.\d+)*", comment), action
     for digest in re.findall(r"_SHA256: (\S+)", raw):
         assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+
+def eval_steps():
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["eval"]["steps"]
+
+
+def eval_step(name):
+    return next(s for s in eval_steps() if s.get("name") == name)
+
+
+PINNED_MODEL = re.compile(r"^  MODEL: \$\{\{ inputs\.model \|\| '([^']+)' \}\}$", re.M)
+PINNED_DIGEST = re.compile(r"^  MODEL_DIGEST: \$\{\{ inputs\.digest \|\| '([^']+)' \}\}$", re.M)
+
+
+def test_the_model_and_the_digest_of_its_manifest_are_pinned_together():
+    raw = WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(raw)
+    model, digest = PINNED_MODEL.search(raw).group(1), PINNED_DIGEST.search(raw).group(1)
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["model"]["default"] == model == "gemma3:1b"
+    assert inputs["digest"]["default"] == "" and not inputs["digest"]["required"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    # A baseline of the pinned model names the pinned build: the run would fail otherwise.
+    entry = json.loads((EVALS / "baseline.json").read_text(encoding="utf-8"))["models"].get(model)
+    assert entry is None or entry["model_digest"] == digest
+    readme = (EVALS / "README.md").read_text(encoding="utf-8")
+    assert "MODEL_DIGEST" in readme and f"`{model}`" in readme
+    # The manifest is checked before the model is restored, pulled or used; the files before
+    # the first question; and the runner gets the pinned digest to compare with the baseline.
+    names = [s.get("name") for s in eval_steps()]
+    manifest = names.index("Check the manifest of the model against its pinned digest")
+    files = names.index("Check the model files against the pinned manifest")
+    ask = names.index("Ask the reference questions and score the answers")
+    assert manifest < names.index("Restore the model") < names.index("Pull the model") < files
+    assert files < ask
+    assert '--model-digest "$MODEL_DIGEST"' in eval_steps()[ask]["run"]
+    assert "--update-baseline" not in eval_steps()[ask]["run"]
+
+
+def single_quoted(script):
+    """The single-quoted strings of a bash script, outside comments and double quotes."""
+    found, state, start, word_start = [], "", 0, True
+    i = 0
+    while i < len(script):
+        char = script[i]
+        if state == "'":
+            if char == "'":
+                found.append(script[start:i])
+                state = ""
+        elif char == "\\":
+            i += 1
+        elif state == '"':
+            state = "" if char == '"' else state
+        elif char == "#" and word_start:
+            i = script.find("\n", i)
+            i = len(script) if i < 0 else i
+        elif char in "'\"":
+            state, start = char, i + 1
+        word_start = char in " \t\n;&|()" and state == ""
+        i += 1
+    return found
+
+
+def test_no_single_quoted_text_of_the_workflow_looks_like_a_shell_expansion():
+    # actionlint's shellcheck fails the lint job on it (SC2016): jq reads its values from the
+    # environment instead.
+    assert single_quoted("a 'x' \"it's\" # it's\nb '$y'") == ["x", "$y"]
+    for job in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"].values():
+        for step in job["steps"]:
+            for quoted in single_quoted(step.get("run", "")):
+                assert "$" not in quoted, (step.get("name"), quoted)
+
+
+needs_tools = pytest.mark.skipif(
+    sys.platform == "win32" or not all(shutil.which(t) for t in ("bash", "jq", "sha256sum")),
+    reason="the workflow scripts need bash, jq and sha256sum",
+)
+
+DIGEST = "sha256:" + "9" * 64
+
+
+def run_script(script, env, tmp_path):
+    """Run a step's script as the runner does (bash -e), with its outputs."""
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-c", script],
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), **env},
+        timeout=60,
+        check=False,
+    )
+    lines = output.read_text(encoding="utf-8").splitlines()
+    return result, dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+def manifest(config, *layers, spelling=":"):
+    return json.dumps(
+        {
+            "schemaVersion": 2,
+            "config": {"digest": f"sha256{spelling}{config}"},
+            "layers": [{"digest": f"sha256{spelling}{layer}"} for layer in layers],
+        }
+    ).encode()
+
+
+@needs_tools
+class TestTheModelChecks:
+    """The two steps that check the model, run in bash with stand-ins for the registry and
+    Ollama's files."""
+
+    @pytest.fixture
+    def fetch(self, tmp_path):
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        # A curl that "downloads" $SERVED to the file of -o and notes the address it was given.
+        (bin_dir / "curl").write_text(
+            '#!/bin/bash\nwhile [ $# -gt 0 ]; do\n  case "$1" in -o) out="$2"; shift ;; '
+            'https://*) echo "$1" > "$RUNNER_TEMP/url" ;; esac\n  shift\ndone\n'
+            'cat "$SERVED" > "$out"\n',
+            encoding="utf-8",
+        )
+        (bin_dir / "curl").chmod(0o755)
+        script = eval_step("Check the manifest of the model against its pinned digest")["run"]
+        served = tmp_path / "served.json"
+        (tmp_path / "temp").mkdir()
+
+        def run(body, digest, model="gemma3:1b"):
+            served.write_bytes(body)
+            env = {
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                "SERVED": str(served),
+                "RUNNER_TEMP": str(tmp_path / "temp"),
+                "HOME": str(tmp_path / "home"),
+                "MODEL": model,
+                "MODEL_DIGEST": digest,
+            }
+            return run_script(script, env, tmp_path)
+
+        return run
+
+    def test_the_pinned_manifest_names_the_cache_key(self, fetch, tmp_path):
+        body = manifest("c" * 64, "d" * 64)
+        digest = "sha256:" + hashlib.sha256(body).hexdigest()
+        result, out = fetch(body, digest)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert out["key"] == f"ollama-library-gemma3-1b-{digest[7:]}"
+        assert out["manifest"].endswith("/manifests/registry.ollama.ai/library/gemma3/1b")
+        url = (tmp_path / "temp" / "url").read_text(encoding="utf-8").strip()
+        assert url == "https://registry.ollama.ai/v2/library/gemma3/manifests/1b"
+
+    def test_another_manifest_stops_the_job_before_anything_is_pulled(self, fetch):
+        body = manifest("c" * 64, "d" * 64)
+        served = "sha256:" + hashlib.sha256(body).hexdigest()
+        result, out = fetch(body, DIGEST)
+        assert result.returncode == 1 and out == {}
+        assert f"manifest {served}, not {DIGEST}" in result.stdout
+        assert "::error::the manifest of gemma3:1b is not the pinned one" in result.stdout
+
+    @pytest.fixture
+    def held(self, tmp_path):
+        script = eval_step("Check the model files against the pinned manifest")["run"]
+        blobs = tmp_path / "home" / ".ollama" / "models" / "blobs"
+        blobs.mkdir(parents=True)
+        (tmp_path / "temp").mkdir(exist_ok=True)
+        files = {name: name.encode() * 3 for name in ("config", "weights", "template")}
+        digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        for name, data in files.items():
+            (blobs / f"sha256-{digests[name]}").write_bytes(data)
+        pinned = manifest(digests["config"], digests["weights"], digests["template"])
+        (tmp_path / "temp" / "manifest.json").write_bytes(pinned)
+        own = tmp_path / "ollama-manifest"
+
+        def run(body):
+            own.write_bytes(body)
+            env = {
+                "RUNNER_TEMP": str(tmp_path / "temp"),
+                "HOME": str(tmp_path / "home"),
+                "MANIFEST": str(own),
+                "MODEL_DIGEST": "sha256:" + hashlib.sha256(pinned).hexdigest(),
+            }
+            return run_script(script, env, tmp_path)[0]
+
+        run.digests, run.blobs, run.pinned = digests, blobs, pinned
+        return run
+
+    def test_ollamas_copy_of_the_pinned_manifest(self, held):
+        assert held(held.pinned).returncode == 0
+        d = held.digests
+        # Another order and spelling of the same files, and the manifest named by its digest.
+        itself = hashlib.sha256(held.pinned).hexdigest()
+        same = manifest(d["config"], d["template"], itself, d["weights"], spelling="-")
+        result = held(same)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_a_file_the_pinned_manifest_does_not_name(self, held):
+        d = held.digests
+        result = held(manifest(d["config"], d["weights"], d["template"], "e" * 64))
+        assert result.returncode == 1
+        assert "::error::the model Ollama holds is not the one of the pinned manifest" in (
+            result.stdout
+        )
+        assert held(manifest(d["config"], d["weights"])).returncode == 1
+
+    def test_a_file_that_does_not_match_its_digest(self, held):
+        (held.blobs / f"sha256-{held.digests['weights']}").write_bytes(b"other weights")
+        result = held(held.pinned)
+        assert result.returncode != 0
+        assert "FAILED" in result.stdout + result.stderr

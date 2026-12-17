@@ -356,8 +356,10 @@ def compare(
     summary: Mapping[str, Any], baseline: Mapping[str, Any] | None, max_drop: float
 ) -> Verdict:
     """Whether the score of ``summary`` stays within ``max_drop`` points of the baseline of
-    the same model. Without a baseline for that model, or with one made from another build
-    of it or another case set, the score is reported and the run passes."""
+    the same model. Without a baseline for that model, the score is reported and the run
+    passes; with one made from another case set too. A baseline made with another build of
+    the model fails the run, whatever the score: the build is part of what the baseline
+    vouches for, and only a deliberate update (``--update-baseline``) moves it."""
     model = str(summary.get("model") or "")
     entry = ((baseline or {}).get("models") or {}).get(model)
     score = float(summary["score"])
@@ -365,19 +367,25 @@ def compare(
         return Verdict(True, f"no baseline for {model or 'this model'}: score reported only")
     reference = float(entry["score"])
     drop = round(reference - score, 1)
-    for key, label in (
-        ("model_digest", "another build of the model"),
-        ("cases_sha256", "another case set"),
-    ):
-        theirs, ours = entry.get(key), summary.get(key)
-        if theirs and ours and theirs != ours:
-            return Verdict(
-                True,
-                f"the baseline of {model} ({reference}) was made with {label}: score reported "
-                "only; update the baseline",
-                reference,
-                drop,
-            )
+    theirs, ours = str(entry.get("model_digest") or ""), str(summary.get("model_digest") or "")
+    if theirs != ours:
+        return Verdict(
+            False,
+            f"the baseline of {model} ({reference}) was made with the build "
+            f"{theirs or '(none named)'} of the model, and this run used {ours or '(none named)'}: "
+            "update the baseline with --update-baseline if that build is meant",
+            reference,
+            drop,
+        )
+    theirs, ours = entry.get("cases_sha256"), summary.get("cases_sha256")
+    if theirs and ours and theirs != ours:
+        return Verdict(
+            True,
+            f"the baseline of {model} ({reference}) was made with another case set: score "
+            "reported only; update the baseline",
+            reference,
+            drop,
+        )
     if drop > max_drop:
         return Verdict(
             False,
