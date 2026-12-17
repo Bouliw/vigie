@@ -267,27 +267,63 @@
     return true;
   }
   // In a list of one line per source or per alert (the sources of a grouped rule, the
-  // alerts of a grouped card), the lines the search words are in, when some are (a search
-  // for the rule's title keeps every line).
-  var lineTables = $$("table.sources, table.alert-rows");
+  // alerts of a grouped card or of the sources without a card), the lines the search words
+  // are in, when some are (a search for the rule's title keeps every line). A line is
+  // searched with what its card's alerts share (data-key: the source), which it does not
+  // repeat, and a source is found when one of its lines is. The line that says how many
+  // are left out (tr.gap) is never a match, and stays.
+  var lineCards = cards.filter(function (card) { return !!$("table.sources, table.alert-rows", card); });
   var lineText = new Map();
+  var narrowed = [];  // the tables whose lines a search hid
   var sourceHits = 0;  // rows of the visible lists of sources the search finds
+  function lineOf(row, table) {
+    var text = lineText.get(row);
+    if (text === undefined) {
+      text = (row.textContent + " " + (table.getAttribute("data-key") || "")).toLowerCase();
+      lineText.set(row, text);
+    }
+    return text;
+  }
+  // Hides the lines of ``table`` the search words are not in, when some are; ``found``
+  // holds the ids of rows found by their lines. Gives the rows found.
+  function narrowTable(table, terms, found, done) {
+    var rows = $$("tbody tr", table).filter(function (row) { return !row.classList.contains("gap"); });
+    var hits = rows.map(function (row) {
+      var text = lineOf(row, table);
+      return terms.every(function (term) { return text.indexOf(term) >= 0; }) ||
+        !!(found && found[row.getAttribute("data-id")]);
+    });
+    var any = hits.indexOf(true) >= 0;
+    rows.forEach(function (row, i) { row.hidden = any && !hits[i]; });
+    done.add(table);
+    if (any) { narrowed.push(table); }
+    return rows.filter(function (row, i) { return hits[i]; });
+  }
   function narrowLines() {
     var terms = state.q.toLowerCase().split(/\s+/).filter(Boolean);
+    var before = narrowed;
+    var done = new Set();
     sourceHits = 0;
-    lineTables.forEach(function (table) {
-      var rows = $$("tbody tr", table);
-      var hits = rows.map(function (row) {
-        var text = lineText.get(row);
-        if (text === undefined) { text = row.textContent.toLowerCase(); lineText.set(row, text); }
-        return terms.length > 0 && terms.every(function (term) { return text.indexOf(term) >= 0; });
+    narrowed = [];
+    if (terms.length) {
+      lineCards.forEach(function (card) {
+        if (card.hidden) { return; }  // done again when it shows
+        var found = {};
+        $$("table.alert-rows", card).forEach(function (table) {
+          narrowTable(table, terms, null, done).forEach(function (row) {
+            var source = row.getAttribute("data-source");
+            if (source) { found[source] = true; }
+          });
+        });
+        $$("table.sources", card).forEach(function (table) {
+          sourceHits += narrowTable(table, terms, found, done).length;
+        });
       });
-      var any = hits.indexOf(true) >= 0;
-      rows.forEach(function (row, i) { row.hidden = any && !hits[i]; });
-      var card = table.closest(".card");
-      if (any && table.classList.contains("sources") && !(card && card.hidden)) {
-        sourceHits += hits.filter(Boolean).length;
-      }
+    }
+    // Every line shows again in the tables the search no longer narrows (without reading
+    // the text of any line when the search is empty).
+    before.forEach(function (table) {
+      if (!done.has(table)) { $$("tbody tr", table).forEach(function (row) { row.hidden = false; }); }
     });
   }
   function filtering() { return state.levels.length > 0 || state.q !== "" || state.fw !== "all" || !!state.facet; }

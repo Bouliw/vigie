@@ -319,7 +319,7 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
           {% set tail = a.rows | length - a.rows_head %}
           <div class="ev-head"><h4>{{ t("report.card.rows_title", n=a.alert_count) }}</h4><button type="button" class="btn btn-quiet copy-all js-only" data-copy-table>{{ copy_icons() }}{{ t("report.copy.all") }}</button></div>
           <p class="note">{% if a.rows_omitted %}{{ tr("report.card.rows_intro_capped", first=["report.card.rows_first", {"n": a.rows_head}], last=["report.card.rows_last", {"n": tail}], n=a.rows_omitted) }}{% else %}{{ t("report.card.rows_intro") }}{% endif %}</p>
-          <div class="scroll rows"><table class="alert-rows">
+          <div class="scroll rows"><table class="alert-rows" data-key="{{ card.key }}">
           <thead><tr><th>{{ t("report.timeline.time") }}</th><th>{{ t("report.ev.origin") }}</th><th>{{ t("report.timeline.event") }}</th></tr></thead>
           <tbody>
           {% for x in a.rows %}
