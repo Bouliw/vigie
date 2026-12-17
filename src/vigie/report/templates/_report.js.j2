@@ -605,7 +605,8 @@
     var parts = $$(".ev-meta > span", ev).map(function (span) { return span.textContent.trim(); });
     return parts.join("  ") + "\n" + $(".ev-text", ev).textContent.trim();
   }
-  function source(btn) {
+  // What a copy button copies (not VigieI18n's source, the French text of a MITRE id).
+  function copied(btn) {
     if (btn.hasAttribute("data-copy")) {
       return { text: btn.getAttribute("data-copy"), node: btn.previousElementSibling || btn.parentNode };
     }
@@ -646,7 +647,7 @@
     var btn = event.target.closest(".copy, [data-copy-table]");
     if (!btn || btn.tagName !== "BUTTON") { return; }
     event.stopPropagation();
-    var item = source(btn);
+    var item = copied(btn);
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(item.text).then(function () { done(btn); }, function () { fallbackCopy(item, btn); });
     } else {
