@@ -481,6 +481,12 @@ class TestWorkflows:
         assert steps[-1]["if"] == "always()"
         assert steps[-1]["name"].startswith("Remove the signing")
 
+    def test_the_macos_private_key_cannot_be_exported(self, workflows):
+        script = step(workflows["apps.yml"], "macos", "Import the signing identity")["run"]
+        imports = shell_commands(script, "security import")
+        assert len(imports) == 1
+        assert "-x" in imports[0] and option(imports[0], "-T") == "/usr/bin/codesign"
+
     def test_pages_publish_only_the_page_and_robots_txt(self, workflows, tmp_path):
         from vigie.web import build
 

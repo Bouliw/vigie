@@ -613,7 +613,8 @@ jobs:
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$password" -T /usr/bin/codesign
+          # -x: the private key cannot be exported from the keychain while it is unlocked.
+          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$password" -T /usr/bin/codesign -x
           rm "$dir/certificate.p12"
           # Lets codesign use the key without a dialog that nobody would answer.
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
