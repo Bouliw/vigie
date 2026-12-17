@@ -810,6 +810,8 @@ def test_the_tour_asks_the_frames_and_never_reads_them():
     assert "window.parent.postMessage(message, location.origin)" in script
     assert 'var TOUR_CLICKS = ".card .why, #chain-list .node, #drawer-close";' in script
     assert "el.matches(TOUR_CLICKS)" in script and "value.length <= 200" in script
+    # Its bars are found among a few parts the page has, never by the style of every element.
+    assert 'var BARS = "#toolbar, body > .masthead";' in script and "body *" not in script
     for code in ("eval(", "Function(", "innerHTML", "insertAdjacentHTML", "textContent"):
         assert code not in script, code
 

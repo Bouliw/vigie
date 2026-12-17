@@ -320,13 +320,15 @@ def test_a_framed_page_answers_the_tour_within_its_rules(session):
     )
     assert rects["found"] is True and rects["visible"] is True
     assert rects["rect"]["width"] > 20 and rects["extra"] == [None]
-    assert rects["width"] > 0 and rects["height"] > 0 and rects["sticky"] >= 0
+    # The height of the toolbar the report keeps at its top, and nothing else of the page.
+    assert rects["sticky"] == report.evaluate("document.getElementById('toolbar').offsetHeight")
+    assert set(rects) == {"type", "id", "found", "visible", "rect", "extra", "sticky"}
     missing = tour_ask(page, "report-frame", {"op": "find", "selector": ".nothing"})
     assert missing["found"] is False and missing["visible"] is False
     card = tour_ask(page, "report-frame", {"op": "state", "selector": ".card"})
     assert card["found"] is True and card["elementId"].startswith("a-")
     scrolled = tour_ask(page, "report-frame", {"op": "scroll", "by": 100})
-    assert scrolled["scrollY"] == report.evaluate("scrollY") > 0
+    assert set(scrolled) == {"type", "id"} and report.evaluate("scrollY") > 0
     # It clicks only what its own list names, and the focus stays out of the frame.
     theme = report.evaluate("document.documentElement.getAttribute('data-theme')")
     refused = tour_ask(page, "report-frame", {"op": "click", "selector": "#theme"})
@@ -359,6 +361,34 @@ def test_a_framed_page_answers_the_tour_within_its_rules(session):
     )
     page.wait_for_timeout(200)
     assert tour_ask(page, "report-frame", {"op": "state", "selector": why})["expanded"] is True
+
+
+def test_a_large_report_answers_without_looking_at_every_element(session):
+    """The tour gives a frame one second to answer. Where its bars are, the first question
+    finds by looking at the few the page has, not at the style of every element, which
+    takes a large part of that second on a long report and a slow machine."""
+    page = session.open(wait_welcome=False)
+    to_report(page)
+    page.evaluate("VigieTour.stop()")
+    # A fresh page, which the tour has not asked anything yet.
+    page.evaluate("() => { const f = document.getElementById('report-frame'); f.src = f.src; }")
+    page.wait_for_timeout(300)
+    report = framed(page, "report-frame")
+    report.wait_for_load_state()
+    report.wait_for_function("() => !!document.querySelector('.verdict h1')")
+    styles = report.evaluate(
+        "() => { const box = document.createElement('div');"
+        " for (let i = 0; i < 20000; i++) { box.appendChild(document.createElement('span')); }"
+        " document.querySelector('main').appendChild(box);"
+        " window.styled = 0; const style = window.getComputedStyle;"
+        " window.getComputedStyle = function (el) { window.styled++;"
+        " return style.apply(window, arguments); };"
+        " return document.querySelectorAll('body *').length; }"
+    )
+    assert styles > 20000
+    rects = tour_ask(page, "report-frame", {"op": "rects", "selector": ".verdict h1"})
+    assert rects is not None and rects["found"] is True and rects["sticky"] > 0
+    assert report.evaluate("window.styled") <= 4
 
 
 def run_axe(script, page, frame_selector: str | None = None) -> list[dict]:

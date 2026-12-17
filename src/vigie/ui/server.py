@@ -172,8 +172,11 @@ FRAMED_SCRIPT = b"""<script>
   // What the tour may click: an alert's "why" button, a stage of the attack path (it opens
   // the drawer), the drawer's close button.
   var TOUR_CLICKS = ".card .why, #chain-list .node, #drawer-close";
+  // The bars the page may keep at its top when scrolled: the report's toolbar, the
+  // assessment's menu. Only these are looked at: the first question costs as little on a
+  // report of a hundred thousand elements as on a short one, well within the tour's second.
+  var BARS = "#toolbar, body > .masthead";
   var followed = false;
-  var bars = null;
   function selector(value) {
     return typeof value === "string" && value.length > 0 && value.length <= 200;
   }
@@ -188,21 +191,17 @@ FRAMED_SCRIPT = b"""<script>
     };
   }
   function shown(el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
-  // The height of the bars the page keeps at its top when scrolled (the report's toolbar,
-  // the assessment's menu), so that the tour does not bring a part under them.
+  // The height of the bars the page keeps at its top when scrolled, so that the tour does
+  // not bring a part under them.
   function barsHeight() {
-    if (!bars) {
-      bars = Array.prototype.filter.call(document.querySelectorAll("body *"), function (el) {
-        var style = getComputedStyle(el);
-        var stuck = style.position === "sticky" || style.position === "fixed";
-        return stuck && parseFloat(style.top) <= 8;
-      });
-    }
     var most = 0;
-    bars.forEach(function (el) {
+    Array.prototype.forEach.call(document.querySelectorAll(BARS), function (el) {
+      var style = getComputedStyle(el);
+      var top = parseFloat(style.top);
       var h = el.offsetHeight;
-      if (h && h < innerHeight / 3 && el.getClientRects().length) {
-        most = Math.max(most, h + (parseFloat(getComputedStyle(el).top) || 0));
+      var stuck = style.position === "sticky" || style.position === "fixed";
+      if (stuck && top <= 8 && h && h < innerHeight / 3 && el.getClientRects().length) {
+        most = Math.max(most, h + top);
       }
     });
     return most;
@@ -223,17 +222,12 @@ FRAMED_SCRIPT = b"""<script>
       reply.rect = box(el);
       reply.extra = extra.map(function (value) { return box(first(value)); });
       reply.sticky = barsHeight();
-      reply.width = innerWidth;
-      reply.height = innerHeight;
-      reply.scrollX = scrollX;
-      reply.scrollY = scrollY;
     } else if (op === "scroll") {
       if (typeof data.by !== "number" || !isFinite(data.by)) { return; }
       window.scrollBy({
         top: Math.max(-1e6, Math.min(1e6, data.by)),
         behavior: data.behavior === "smooth" ? "smooth" : "auto"
       });
-      reply.scrollY = scrollY;
     } else if (op === "click") {
       reply.clicked = !!el && el.matches(TOUR_CLICKS);
       if (reply.clicked) {
