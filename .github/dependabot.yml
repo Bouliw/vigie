@@ -26,9 +26,10 @@ updates:
       python:
         patterns: ["*"]
   # The hash-pinned locks of CI and of the apps, and the lock of the installers, which must
-  # pin the versions of dev.txt (a test checks): one entry and one group, so that they move
-  # in the same pull request. Regenerate them with the uv command written at the top of each
-  # file rather than editing pins by hand: they are universal locks.
+  # pin the versions of dev.txt (a test checks): one entry, and one group by dependency name,
+  # so that a dependency moves in all of them in the same pull request (a group alone makes
+  # one pull request per directory). Regenerate them with the uv command written at the top
+  # of each file rather than editing pins by hand: they are universal locks.
   - package-ecosystem: pip
     directories:
       - /.github/requirements
@@ -43,4 +44,4 @@ updates:
       - dependency-name: anthropic
     groups:
       locks:
-        patterns: ["*"]
+        group-by: dependency-name

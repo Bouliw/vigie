@@ -140,11 +140,12 @@ def test_dependabot_keeps_the_floors_and_updates_the_locks():
     }
     assert updates[("pip", ("/",))]["versioning-strategy"] == "increase-if-necessary"
     # The installer must pin the versions of dev.txt (test_package.py): its lock and CI's
-    # move in one pull request, from one entry and one group, or each fails on its own.
+    # move in one pull request, from one entry and one group by dependency name (a group
+    # alone makes one pull request per directory), or each fails on its own.
     locks = updates[("pip", ("/.github/requirements", "/installer"))]
     assert locks.get("versioning-strategy") is None
     assert {"dependency-name": "anthropic"} in locks["ignore"]
-    assert list(locks["groups"].values()) == [{"patterns": ["*"]}]
+    assert list(locks["groups"].values()) == [{"group-by": "dependency-name"}]
     pip = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
     assert len(pip) == 2
 
