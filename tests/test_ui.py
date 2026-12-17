@@ -10,7 +10,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import url2pathname
 
 import pytest
@@ -607,6 +607,26 @@ def test_uploaded_files_are_analyzed_then_deleted(app):
     entry = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})[-1][1]
     assert entry["label"] == "agent" and entry["alerts"] >= 3
     assert not folder.exists()
+
+
+def test_file_names_reach_the_page_with_every_character_visible(app):
+    # A log named so that it reads backwards, with a zero-width space in it.
+    name = "agent\u202egol.lnsj\u202c\u200b.jsonl"
+    _, body = request(app, "POST", "/api/uploads", {})
+    upload = json.loads(body)["id"]
+    data = (FIXTURES / "agentlog" / "agent_tool_abuse.jsonl").read_bytes()
+    response, _ = request(app, "PUT", f"/api/uploads/{upload}/{quote(name)}", data)
+    assert response.status == 201
+    _, body = request(
+        app, "POST", "/api/analyses", {"source": "upload", "upload": upload, "label": name}
+    )
+    job = json.loads(body)["id"]
+    received = events(app, f"/api/analyses/{job}/events", until={"done", "failed"})
+    shown = "agent<U+202E>gol.lnsj<U+202C><U+200B>.jsonl"
+    paths = [event["path"] for kind, event in received if kind == "progress" and "path" in event]
+    assert paths and all(path == shown for path in paths)
+    kind, entry = received[-1]
+    assert kind == "done" and entry["label"] == shown
 
 
 def test_local_path_analysis(app):

@@ -75,7 +75,7 @@ from vigie.packs import Pack, template_values
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
-from vigie.safeio import private_dir, write_text
+from vigie.safeio import private_dir, visible, write_text
 from vigie.sigma.loader import RuleSet, load_rules
 from vigie.timeutils import UTC
 from vigie.updates import UpdateCheck
@@ -347,6 +347,8 @@ class Analysis:
                 if details["done"] < details["total"] and now - last_match[0] < 0.1:
                     return  # a few updates a second are enough for the page
                 last_match[0] = now
+            if "path" in details:  # a file name, from a folder of logs: every character shows
+                details["path"] = visible(details["path"], one_line=True)
             self.channel.emit("progress", {"stage": stage, **details})
 
         try:
@@ -366,7 +368,7 @@ class Analysis:
             write_text(folder / "observed.json", json.dumps(observed_techniques(report.alerts)))
             entry = {
                 "id": self.id,
-                "label": source["label"],
+                "label": visible(source["label"], one_line=True),
                 "kind": source["kind"],
                 "demo": source.get("demo", ""),
                 "version": __version__,
@@ -777,25 +779,29 @@ def new_report_id() -> str:
 
 
 def friendly_error(exc: Exception) -> dict[str, Any]:
-    """What the page shows when an analysis or a watch fails: a message and its text key."""
+    """What the page shows when an analysis or a watch fails: a message and its text key.
+
+    File names and messages come from a folder of logs: every character of them shows.
+    """
     if isinstance(exc, FileNotFoundError):
-        path = str(exc.filename or exc)
+        path = visible(exc.filename or exc, one_line=True)
         return {
             "message": f"Vigie could not find {path}.",
             "code": "app.err.not_found",
             "args": {"path": path},
         }
     if isinstance(exc, PermissionError):
-        path = str(exc.filename or "this file")
+        path = visible(exc.filename or "this file", one_line=True)
         return {
             "message": f"Vigie is not allowed to read {path}.",
             "code": "app.err.not_allowed",
             "args": {"path": path},
         }
+    detail = visible(exc, one_line=True)
     return {
-        "message": f"The analysis stopped: {exc}",
+        "message": f"The analysis stopped: {detail}",
         "code": "app.err.stopped",
-        "args": {"detail": str(exc)},
+        "args": {"detail": detail},
     }
 
 
@@ -1167,11 +1173,12 @@ class Handler(BaseHTTPRequestHandler):
                 "app.err.no_followable",
             )
         lang = self.app.lang(self.headers.get("Accept-Language") or "")
-        session = WatchSession(self.app, files, str(path), lang)
+        label = visible(path, one_line=True)  # the page shows it: every character visible
+        session = WatchSession(self.app, files, label, lang)
         self.app.watches[session.id] = session
         session.thread.start()
         self._send_json(
-            {"id": session.id, "files": [str(f) for f in files], "label": str(path)},
+            {"id": session.id, "files": [visible(f, one_line=True) for f in files], "label": label},
             HTTPStatus.CREATED,
         )
 

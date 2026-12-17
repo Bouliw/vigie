@@ -154,15 +154,25 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   (`term.py:fit`, `toast`), the `vigie assess` summary (questionnaire title,
   ratings, warnings, controls), rule titles and rule errors, and every error
   message (`cli.py:_error`).
-- In the HTML and Markdown reports, every value the templates print goes
-  through `visible` (`report/render.py:_shown`, `md`), and log text is laid
+- In the HTML and Markdown reports of an analysis, and in `assessment.md`,
+  every value the templates print goes through `visible`
+  (`report/render.py:_shown`, `md`), and log text in the HTML report is laid
   out with `unicode-bidi: isolate`, so right-to-left text in one value cannot
-  reorder its neighbours. The Watch tab of the app shows `watch.py:describe`.
-  The JSON report keeps the log text byte for byte: it is data for programs.
+  reorder its neighbours. The JSON report keeps the log text byte for byte: it
+  is data for programs.
+- The app shows the file names it reads (the progress of an analysis, the
+  names of analyses and watches, error messages) through `visible`
+  (`ui/server.py:Analysis.run`, `friendly_error`, `_start_watch`), and its
+  Watch tab shows `watch.py:describe`.
+- Not yet: the assessment page (`assessment.html`, on its own or in the app)
+  and the Markdown it exports from the browser (`_assess.js.j2`) show
+  questionnaire, links and convictions text as it came, without marking its
+  hidden or reordering characters (see the accepted risks).
 - Tests: `test_untrusted_text.py` (an OSC 52 clipboard write, line erasing,
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
   `assess`, error messages, and the HTML, Markdown and JSON reports; each kind
-  of hidden character, and runs of variation selectors).
+  of hidden character, and runs of variation selectors),
+  `test_ui.py:test_file_names_reach_the_page_with_every_character_visible`.
 
 ### 6. The local app: its session, CSRF and DNS rebinding
 
@@ -322,6 +332,14 @@ would run with the user's rights.
   use the API. The pages' inline scripts are allowed by `'unsafe-inline'`
   rather than by their hashes; the sandbox keeps a script injected in a report
   away from the app.
+- **The assessment page does not mark hidden characters yet.** Questionnaire,
+  links and convictions text shows in `assessment.html`, on its own or in the
+  app, and in the Markdown the page exports, as the third party wrote it: a
+  right-to-left override or zero-width characters there are not shown as
+  `<U+202E>`, and can reorder or hide words of a control. The page escapes it
+  as markup and runs sandboxed (sections 4 and 6), so it cannot run code; the
+  terminal summary and `assessment.md` do mark it. Marking it in the page
+  (`_assess.js.j2`) is a follow-up.
 - **A model can still be wrong or steered.** Neutralizing the input lowers the
   odds, but no prompt is proof against injection. The answer stays an aid:
   it is labelled as such, flagged when it dismisses the alert, and never
