@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from vigie import cli, packs
+from vigie import cli, packs, safeio
 from vigie.assess import questionnaire as q
 from vigie.assess.engine import assess
 from vigie.assess.knowledge import default_knowledge
-from vigie.assess.library import LibraryError, load_library, parse_library, to_csv
+from vigie.assess.links import LinksError, read_links, read_rows, records_from_rows
 from vigie.assess.render import (
     CSP_MARK,
     payload,
@@ -41,11 +41,10 @@ from vigie.packs import (
     BUNDLED,
     MANIFEST,
     PackError,
-    active_pack,
     find_pack,
     load_pack,
 )
-from vigie.packs.messages import catalog, missing, page_messages, script_messages
+from vigie.packs.messages import catalog, missing
 from vigie.packs.theme import ThemeError, check_theme, default_theme
 from vigie.web import build, content_security_policy
 
@@ -161,14 +160,19 @@ def test_the_example_pack_loads_whole():
     assert pack.warnings == ()
     assert [x.id for x in pack.questionnaires] == ["short-interview"]
     assert len(pack.questionnaires[0].questionnaire.controls) == 12
-    assert len(pack.library) == 10
+    assert len(pack.library) == 12  # one link per row: two wordings map to two mitigations
+    assert {r.source for r in pack.library} == {"library"}
+    assert pack.library[0].reviewer == "Security team" and pack.library[0].date == "2026-11-02"
     assert {p.id for p in pack.presets} == {"ransomware-review", "ai-attacks"}
     assert pack.downloads[0].name == "interview-guide.md"
     assert pack.theme["colors"]["accent"] == "#0f766e"
     assert pack.theme["logo"]["pixels"] == [192, 48]
     assert base64.b64decode(pack.theme["logo"]["png"]).startswith(b"\x89PNG")
     described = pack.describe()
-    assert described["library"] == 10 and "data" not in json.dumps(described)
+    assert described["library"] == 12 and "data" not in json.dumps(described)
+    # The pages' part of the theme: the logo of the report is theirs too.
+    assert pack.theme["page"]["logo"].startswith("data:image/png;base64,")
+    assert pack.theme["page"]["light"]["accent"] == "#0f766e"
 
 
 @pytest.mark.parametrize("prefix", ["", "example-pack/"])
@@ -180,16 +184,27 @@ def test_a_zipped_pack_reads_like_its_folder(tmp_path, prefix):
 
 
 def test_which_pack_is_used(tmp_path, monkeypatch, pack_dir):
+    """--pack, then VIGIE_PACK, then the data folder's pack (a folder or pack.zip), then the
+    pack bundled in the app."""
     monkeypatch.delenv("VIGIE_PACK", raising=False)
-    assert find_pack() is None and active_pack() is None
-    monkeypatch.setenv("VIGIE_PACK", str(pack_dir))
-    assert find_pack() == pack_dir
-    assert find_pack(EXAMPLE) == EXAMPLE  # --pack wins
-    monkeypatch.delenv("VIGIE_PACK")
+    monkeypatch.setenv("VIGIE_DATA_DIR", str(tmp_path / "data"))
+    assert find_pack() is None
     bundle = tmp_path / "bundle"
     shutil.copytree(EXAMPLE, bundle / BUNDLED)
+    data = manifest(bundle / BUNDLED)
+    write_manifest(bundle / BUNDLED, {**data, "id": "bundled"})
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
-    assert active_pack().id == "example"
+    assert find_pack().id == "bundled"
+    (tmp_path / "data").mkdir()
+    zipped(EXAMPLE, tmp_path / "data" / "pack.zip")
+    assert find_pack().id == "example"
+    shutil.copytree(pack_dir, tmp_path / "data" / "pack")
+    write_manifest(tmp_path / "data" / "pack", {**manifest(pack_dir), "id": "installed"})
+    assert find_pack().id == "installed"
+    write_manifest(pack_dir, {**manifest(pack_dir), "id": "from-env"})
+    monkeypatch.setenv("VIGIE_PACK", str(pack_dir))
+    assert find_pack().id == "from-env"
+    assert find_pack(EXAMPLE).id == "example"  # --pack wins
 
 
 # --------------------------------------------------------------------------- checks
@@ -208,9 +223,8 @@ def test_which_pack_is_used(tmp_path, monkeypatch, pack_dir):
         ({"theme": "C:/windows/x.json"}, "must stay inside the pack"),
         ({"theme": "theme\\theme.json"}, "use / between folders"),
         ({"mappings": ["missing.csv"]}, "no such file"),
-        ({"locales": {"en": "x.json"}}, "English is built in"),
         ({"locales": {"FR": "x.json"}}, "language code"),
-        ({"default_locale": "fr"}, "has no locale file"),
+        ({"default_locale": "de"}, "neither a language of Vigie"),
         ({"presets": [{"id": "a", "title": "A", "rule": "average"}]}, "strongest or weakest"),
         ({"presets": [{"id": "a", "title": "A", "questionnaire": "nope"}]}, "not in the pack"),
         ({"presets": [{"id": "a", "title": "A", "ai_offense": "yes"}]}, "true or false"),
@@ -435,25 +449,66 @@ def test_a_zip_cannot_escape_or_explode(tmp_path):
     assert load_pack(make("ok.zip", [])).id == "z"
 
 
-def test_a_locale_keeps_its_placeholders_or_its_entry_is_dropped(pack_dir):
+def test_a_locale_is_checked_as_the_catalogs_are(pack_dir):
+    """A pack's texts, by the keys of Vigie's catalogs: a text keeps the placeholders of its
+    English, a count its two forms, markup only where the English has it, without
+    attributes; an unknown key or a text that fails is left out, with a warning."""
     (pack_dir / "locales").mkdir()
     (pack_dir / "locales" / "xx.json").write_text(
         json.dumps(
             {
                 "_comment": "ignored",
-                "Apply": "[Apply]",
-                "Best level {level}": "[Best level]",
-                "method.levels": "[{scale} {anything}]",
+                "_name": "Lingua",
+                "assess.undo": "[Undo]",
+                "assess.pack.preset_applied": "[applied]",  # {preset} lost
+                "assess.pack.controls": {"one": "[{n}]", "other": "[{n}s]"},
+                "assess.toast.loaded": "[{n}]",  # a count given as one text
+                "assess.method.controls_1_html": "<b onclick=x>[bold]</b>",
+                "assess.pack.files": "<b>[files]</b>",  # markup where the English has none
+                "no.such.key": "x",
+                "assess.export.csv": "",  # left to translate
             }
         ),
         encoding="utf-8",
     )
     data = manifest(pack_dir)
     data["locales"] = {"xx": "locales/xx.json"}
+    data["default_locale"] = "xx"
     write_manifest(pack_dir, data)
     pack = load_pack(pack_dir)
-    assert pack.locales["xx"] == {"Apply": "[Apply]", "method.levels": "[{scale} {anything}]"}
-    assert any("Best level" in w for w in pack.warnings)
+    assert pack.locales["xx"] == {
+        "assess.undo": "[Undo]",
+        "assess.pack.controls": {"one": "[{n}]", "other": "[{n}s]"},
+    }
+    assert pack.locale_names == {"xx": "Lingua"} and pack.lang == "xx"
+    warned = " ".join(pack.warnings)
+    for key in ("preset_applied", "toast.loaded", "controls_1_html", "pack.files"):
+        assert key in warned, key
+    assert "1 key(s) that Vigie's catalogs do not have" in warned
+
+
+def test_a_pack_language_falls_back_to_english_and_layers_over_vigie(pack_dir):
+    from vigie.i18n import Texts
+    from vigie.packs import texts_of
+
+    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales" / "xx.json").write_text('{"assess.undo": "[Undo]"}', encoding="utf-8")
+    (pack_dir / "locales" / "fr.json").write_text('{"assess.undo": "Revenir"}', encoding="utf-8")
+    data = manifest(pack_dir)
+    data["locales"] = {"xx": "locales/xx.json", "fr": "locales/fr.json"}
+    write_manifest(pack_dir, data)
+    pack = load_pack(pack_dir)
+    texts = Texts("xx", ("common", "assess"), **texts_of(pack))
+    assert texts.lang == "xx" and texts.langs == ("en", "fr", "xx")
+    assert texts.tx("assess.undo") == "[Undo]"
+    assert texts.tx("assess.pack.files") == "Files to download"  # English, as Vigie has it
+    french = Texts("fr", ("assess",), **texts_of(pack))
+    assert french.tx("assess.undo") == "Revenir"
+    assert french.tx("assess.pack.files") == "Fichiers à télécharger"
+    catalog_ = json.loads(str(texts.json()))
+    assert catalog_["langs"] == ["en", "fr", "xx"] and catalog_["xx"] == {"assess.undo": "[Undo]"}
+    assert catalog_["fr"]["assess.undo"] == "Revenir"
+    assert missing("xx", pack.locales["xx"]) and missing("fr", pack.locales["fr"]) == []
 
 
 @pytest.mark.parametrize(
@@ -565,35 +620,65 @@ def test_what_a_template_drops_is_not_checked():
 
 
 def test_the_library_maps_a_control_before_its_words():
-    library = load_library(EXAMPLE / "mappings" / "library.csv")
-    entry = library.lookup("  multi-FACTOR authentications for remote access! ")
-    assert entry is not None and entry.mitigations == ("M1032",)
+    """The pack's library is a links library: applied as vigie assess --links applies one, it
+    finds a control by its wording (plural marks and case aside) and keeps who validated it;
+    the wording rules then only propose for what it leaves out."""
+    from vigie.assess.links import link_questionnaire, wording_suggestions
+
     pack = load_pack(EXAMPLE)
     base = pack.questionnaire("short-interview").questionnaire
-    _, report = map_questionnaire(base, library=pack.library)
-    by_id = {item.control.id: item for item in report}
-    assert by_id["INT.01"].validated.validated_by == "Security team"
-    assert by_id["INT.01"].suggestions == ()
-    assert by_id["INT.09"].control.mitigations == ("M1053",)
-    # Not in the library: mapped from its words, as before.
-    assert by_id["INT.12"].validated is None
-
-
-def test_library_rows_are_checked():
-    with pytest.raises(LibraryError, match="control"):
-        parse_library("wording,mitigations\nx,M1032\n", "lib.csv")
-    with pytest.raises(LibraryError, match="mitigations"):
-        parse_library("control,owner\nx,y\n", "lib.csv")
-    library = parse_library(
-        "control;mitigations;validated_on\nMFA;M1032;2026-01-02\nNo id;nothing;\nMFA;M1026;soon\n",
-        "lib.csv",
+    base.controls[0] = q.replace(
+        base.controls[0], title="Multi-factor authentications for remote access"
     )
-    assert library.lookup("mfa").mitigations == ("M1026",)
-    assert any("no MITRE id" in w for w in library.warnings)
-    assert any("mapped twice" in w for w in library.warnings)
-    assert any("YYYY-MM-DD" in w for w in library.warnings)
-    again = parse_library(to_csv(library.entries.values()), "again.csv")
-    assert again.lookup("MFA") == library.lookup("MFA")
+    linked, applied = link_questionnaire(
+        base, list(pack.library), default_knowledge(), proposals=True
+    )
+    assert applied.added == 12 and len(applied.unmatched) == 0
+    by_id = {control.id: control for control in linked.controls}
+    first = by_id["INT.01"].link("M1032")
+    assert (first.source, first.status, first.validated_by, first.validated_on) == (
+        "library",
+        "validated",
+        "Security team",
+        "2026-11-02",
+    )
+    assert by_id["INT.03"].link("M1018").notes == "Account management"
+    assert by_id["INT.09"].mitigations == ("M1053",)
+    suggested = wording_suggestions(linked)
+    assert "INT.01" not in suggested  # people's links come first
+    # Not in the library: mapped from its words, as before.
+    assert all(link.source != "library" for link in by_id["INT.12"].links)
+
+
+def test_the_library_format_and_the_wide_one(tmp_path):
+    """One row per link, with validated_by, validated_on and notes; the wide format of a
+    library of wordings (ids in mitigations and techniques) is read as rows of it."""
+    wide = tmp_path / "wide.csv"
+    wide.write_text(
+        "control,mitigations,techniques,validated_by,validated_on,source,notes\n"
+        "MFA,M1032 M1026,T1078,Team,2026-01-02,Interview,why\n"
+        "Nothing,,,,,,\n",
+        encoding="utf-8",
+    )
+    records = read_links(wide)
+    assert [(r.control, r.title, r.target) for r in records] == [
+        ("", "MFA", "M1032"),
+        ("", "MFA", "M1026"),
+        ("", "MFA", "T1078"),
+    ]
+    assert {(r.source, r.status, r.reviewer, r.date, r.ref, r.notes) for r in records} == {
+        ("library", "validated", "Team", "2026-01-02", "Interview", "why")
+    }
+    with pytest.raises(LinksError, match="names the control"):
+        records_from_rows([["label", "mitigations"], ["x", "M1032"]], "lib.csv")
+    with pytest.raises(LinksError, match="MITRE id or name"):
+        records_from_rows([["control", "owner"], ["x", "y"]], "lib.csv")
+    # A library row without a maker comes from the library; one that says it, keeps it.
+    rows = read_rows(b"control,target,source\nC1,M1032,\nC2,M1026,expert\n")
+    assert [r.source for r in records_from_rows(rows, "lib.csv", library=True)] == [
+        "library",
+        "expert",
+    ]
 
 
 def test_a_pack_adds_words_without_losing_the_shipped_ones():
@@ -628,13 +713,18 @@ def test_the_page_carries_the_pack_but_no_more():
     assert data["meta"]["mode"] == "web"
     assert data["pack"]["id"] == "example"
     assert data["theme"]["colors"]["accent"] == "#0f766e"
+    assert "page" not in data["theme"]  # the pages' look is in their style sheet
     assert [t["id"] for t in data["templates"]] == ["generic", "short-interview"]
-    assert len(data["library"]) == 10
+    assert len(data["library"]) == 12 and data["library"][0]["validated_by"] == "Security team"
     assert data["downloads"][0]["name"] == "interview-guide.md"
     assert set(data["variants"]["atlas"]) == {"default", "ai_offense"}
+    # Without a pack, the page carries what it did before packs.
     plain = payload(q.generic())
-    assert plain["pack"] is None and plain["i18n"] == {} and plain["library"] == []
-    assert plain["theme"] == default_theme()
+    assert plain["pack"] is None and plain["library"] == [] and plain["templates"] == []
+    assert plain["variants"] == {} and plain["downloads"] == []
+    from vigie.packs.theme import report_theme
+
+    assert plain["theme"] == report_theme(default_theme())
     with pytest.raises(ValueError):
         payload(q.generic(), mode="server")
 
@@ -645,7 +735,7 @@ def test_only_the_scripts_of_the_page_may_run():
     sources = re.search(r"script-src ([^;]+)", policy).group(1).split()
     assert sources == script_hashes(html)
     assert "'unsafe-inline'" not in re.search(r"script-src [^;]+", policy).group(0)
-    assert len(sources) == len(re.findall(r"<script(?![^>]*type=)[^>]*>", html)) == 3
+    assert len(sources) == len(re.findall(r"<script(?![^>]*type=)[^>]*>", html)) == 4
 
 
 @pytest.mark.parametrize(
@@ -661,7 +751,7 @@ def test_only_the_scripts_of_the_page_may_run():
 def test_a_script_that_is_not_the_page_s_own_is_never_allowed(intruder):
     html = render_html(assess(q.generic()))
     own = re.findall(r'<script id="(vigie-[a-z]+)">', html)
-    assert own == ["vigie-boot", "vigie-restitution", "vigie-page"]
+    assert own == ["vigie-boot", "vigie-shared", "vigie-restitution", "vigie-page"]
     marked = html.replace(re.search(r"script-src ([^;]+);", html).group(1), CSP_MARK, 1)
     assert with_script_hashes(marked) == html
     tampered = marked.replace("<body>", "<body>" + intruder, 1)
@@ -698,22 +788,28 @@ def _page_data(html: str) -> dict:
 
 
 def test_the_web_build_maps_a_pack_questionnaire_as_assess_does(tmp_path):
+    from vigie.assess.links import link_questionnaire
+
     pack = load_pack(EXAMPLE)
     preset = next(p for p in pack.presets if p.id == "ai-attacks")
     questionnaire = pack.questionnaire(preset.questionnaire).questionnaire
     site = build(tmp_path / "site", pack, questionnaire, preset)
     data = _page_data(site.index.read_text(encoding="utf-8"))
-    expected, report = map_questionnaire(questionnaire, library=pack.library)
+    expected, _ = link_questionnaire(
+        questionnaire, list(pack.library), default_knowledge(), proposals=True
+    )
     assert [(c["mitigations"], c["techniques"]) for c in data["controls"]] == [
         (list(c.mitigations), list(c.techniques)) for c in expected.controls
     ]
-    mapped = [c for c in data["controls"] if c["mitigations"] or c["techniques"]]
-    assert len(mapped) == 10 == sum(1 for item in report if item.validated)
-    assert data["controls"][0]["validated"]["by"] == "Security team"
+    library = [c for c in data["controls"] if any(k["source"] == "library" for k in c["links"])]
+    assert len(library) == 10
+    first = data["controls"][0]["links"][0]
+    assert (first["source"], first["validated_by"]) == ("library", "Security team")
     assert not any("maps to no MITRE" in w for w in data["warnings"])
     # Without a pack questionnaire the generic one is already mapped: nothing is proposed.
     plain = _page_data(build(tmp_path / "plain").index.read_text(encoding="utf-8"))
-    assert not any("suggested" in c or "validated" in c for c in plain["controls"])
+    assert not any("suggested" in c for c in plain["controls"])
+    assert not any(k["source"] == "library" for c in plain["controls"] for k in c["links"])
 
 
 @pytest.mark.parametrize(
@@ -749,6 +845,7 @@ const window = { __vigieAssessTest: function (api) {
     normalized: (input.texts || []).map(api.normalizeText),
     profiles: (input.presets || []).map(api.presetProfile),
     cells: (input.cells || []).map(api.csvCell),
+    parsed: input.csv ? api.parseCsv(input.csv) : null,
     read: input.rows
       ? api.fromRows(input.rows).controls.map(c => [c.title, c.domain, c.notes]) : null
   }));
@@ -835,7 +932,7 @@ def test_csv_exports_never_start_a_cell_with_a_formula(tmp_path):
     questionnaire = q.Questionnaire(controls, title="t")
     text = q.to_csv(questionnaire)
     cells = [cell for row in csv_rows(text) for cell in row]
-    assert not [c for c in cells if c.startswith(q.FORMULA_START)]
+    assert not [c for c in cells if safeio.formula_like(c)]
     assert "'=HYPERLINK" in text and "'@SUM(1)" in text
     back = q.parse_csv(text)
     assert [c.title for c in back.controls] == [t.strip() for t in HOSTILE_CELLS]
@@ -853,12 +950,20 @@ def test_csv_exports_never_start_a_cell_with_a_formula(tmp_path):
     assert q.load(mapped).controls[0].title == '=HYPERLINK("http://x/")'
 
 
-def test_a_library_reads_back_the_cells_the_page_exports():
-    library = parse_library(
-        "control,mitigations,notes\n'=cmd|' /C calc'!A0,M1032,'@note\n", "lib.csv"
+def test_a_library_reads_back_the_cells_the_page_exports(tmp_path):
+    path = tmp_path / "lib.csv"
+    path.write_text(
+        safeio.csv_text(
+            [
+                ["control", "title", "target", "notes"],
+                ["C1", "=cmd|' /C calc'!A0", "M1032", "@note"],
+            ]
+        ),
+        encoding="utf-8",
     )
-    entry = next(iter(library.entries.values()))
-    assert entry.control == "=cmd|' /C calc'!A0" and entry.notes == "@note"
+    assert "'=cmd" in path.read_text(encoding="utf-8")
+    (record,) = read_links(path)
+    assert record.title == "=cmd|' /C calc'!A0" and record.notes == "@note"
 
 
 def csv_rows(text: str) -> list[list[str]]:
@@ -869,18 +974,19 @@ def csv_rows(text: str) -> list[list[str]]:
 
 @pytest.mark.skipif(NODE is None, reason="needs Node.js")
 def test_the_page_writes_and_reads_csv_cells_as_python_does(tmp_path):
+    """The page's csvCell and parseCsv follow vigie.safeio: csv_text writes, read_csv reads
+    back, cell for cell."""
     html = render_html(assess(q.generic()))
-    plain = [cell for cell in HOSTILE_CELLS if not set(cell) & set(',";\n\r')]
+    cells = [*HOSTILE_CELLS, "'=already", "''@twice", "=", "'", "\uff1dfull width", " \t-1"]
     rows = [["id", "domain", "control", "notes", "mitigations"]]
-    rows += [
-        [f"C{n}", q.csv_cell(t), q.csv_cell(t), q.csv_cell(t), "M1032"]
-        for n, t in enumerate(HOSTILE_CELLS)
-    ]
-    got = _page_api(tmp_path, html, cells=plain, rows=rows)
-    assert got["cells"] == [q.csv_cell(cell) for cell in plain]
-    python = q.from_rows(rows)
-    assert got["read"] == [[c.title, c.domain, c.notes] for c in python.controls]
-    assert got["read"][0][0] == HOSTILE_CELLS[0]
+    rows += [[f"C{n}", t, t, t, "M1032"] for n, t in enumerate(cells)]
+    text = safeio.csv_text(rows)
+    got = _page_api(tmp_path, html, cells=cells, csv=text)
+    # One cell as the page writes it is one cell of csv_text's line.
+    assert got["cells"] == [safeio.csv_text([[cell]])[:-1] for cell in cells]
+    # Read back: the cells Vigie neutralized come back as they were, as read_csv gives them.
+    assert got["parsed"] == safeio.read_csv(text)
+    assert [row[2] for row in got["parsed"][1:]] == cells
 
 
 def test_only_an_export_of_the_answers_marks_them_saved():
@@ -897,52 +1003,67 @@ def test_only_an_export_of_the_answers_marks_them_saved():
 
 
 def test_the_catalog_lists_what_a_translator_needs():
-    texts = script_messages()
-    assert "Weakest link" in texts and "{n} control" in texts and "{n} controls" in texts
-    plain, rich = page_messages(render_html(assess(q.generic())))
-    assert "How it is computed" in plain
-    assert rich["method.levels"].startswith("With a maturity *m* on a scale of {scale}")
-    assert "[ATT&CK](1)" in rich["method.controls"]
-    full = catalog({"Apply": "[Apply]"})
-    assert full["Apply"] == "[Apply]" and full["Undo"] == ""
-    assert "Vigie" not in full
-    assert "method.path" in full and "Identity and access" in full
-    assert "Apply" not in missing({"Apply": "x"})
+    """vigie pack messages: every key a pack can give, with its English, and the texts a
+    locale already has kept; missing() is what a language would still show in English."""
+    full = catalog({"assess.undo": "[Undo]", "assess.pack.files": "<b>bad</b>", "_name": "Xx"})
+    assert full["assess.undo"] == "[Undo]" and full["_name"] == "Xx"
+    assert full["assess.pack.files"] == ""  # a text that fails the checks is not kept
+    assert full["assess.pack.controls"] == {"one": "", "other": ""}
+    assert full["_english"]["assess.pack.controls"]["other"] == "{n} controls"
+    assert full["_english"]["assess.report.easiest"] == "The easiest way through"
+    assert {"app.", "report.", "tour.", "glossary.", "common."} <= {
+        key.split(".", 1)[0] + "." for key in full if not key.startswith("_")
+    }
+    assert "assess.undo" not in missing("xx", {"assess.undo": "x"})
+    assert "assess.pack.files" in missing("xx", {})
+    assert missing("fr", {}) == [] and missing("en", {}) == []
 
 
-HARNESS = """
+I18N_HARNESS = """
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
-const data = html.split('id="vigie-data">')[1].split("</script>")[0];
+const block = id => html.split('id="' + id + '">')[1].split("</script>")[0];
+const shared = /<script id="vigie-shared">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
+const i18n = shared.split("var VigieShared")[0] + "; return VigieI18n;";
+const root = { setAttribute() {} };
+const document = {
+  getElementById: id =>
+    (id === "vigie-i18n" || id === "vigie-sources" ? { textContent: block(id) } : null),
+  querySelectorAll: () => [], documentElement: root,
+};
+const VigieI18n = new Function("document", "localStorage", i18n)(document, undefined);
 const script = /<script id="vigie-page">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
 const window = { __vigieAssessTest: function (api) {
   const controls = api.DATA.templates[1].controls.map(
-    c => Object.assign({}, c, {mitigations: [], techniques: []}));
+    c => Object.assign({}, c, {mitigations: [], techniques: [], links: [], standby: []}));
+  const report = api.applyLibrary(api.DATA.library, controls);
   const mapped = api.mapControls(controls);
   process.stdout.write(JSON.stringify({
-    lang: api.lang,
-    apply: api.T("Apply"), untranslated: api.T("Undo"),
-    filled: api.T("Best level {level}", {level: 3}),
-    one: api.TN(0, "{n} control", "{n} controls"), many: api.TN(2, "{n} control", "{n} controls"),
-    mapped: mapped, validated: controls[0].validated, int09: controls[8].mitigations
+    lang: VigieI18n.lang(), langs: VigieI18n.langs(),
+    undo: VigieI18n.t("assess.undo"), files: VigieI18n.t("assess.pack.files"),
+    one: VigieI18n.t("assess.pack.controls", {n: 0}),
+    many: VigieI18n.t("assess.pack.controls", {n: 2}),
+    added: report.added, mapped: mapped,
+    first: controls[0].links[0], int09: controls[8].mitigations
   }));
 } };
-const document = { getElementById: () => ({ textContent: data }) };
-new Function("window", "document", script)(window, document);
+const page = { getElementById: () => ({ textContent: block("vigie-data") }) };
+new Function("window", "document", script)(window, page);
 """
 
 
 @pytest.mark.skipif(NODE is None, reason="needs Node.js")
 @pytest.mark.parametrize(("lang", "one"), [("fr", "[one 0]"), ("xx", "[many 0]")])
 def test_the_page_speaks_the_pack_language(tmp_path, pack_dir, lang, one):
+    """A pack's texts reach the page's catalog: over Vigie's in French, as a language of
+    their own otherwise; the page applies the pack's library to a questionnaire it starts
+    from, keeping who validated each link."""
     (pack_dir / "locales").mkdir()
     (pack_dir / "locales" / f"{lang}.json").write_text(
         json.dumps(
             {
-                "Apply": "[Apply]",
-                "Best level {level}": "[level {level}]",
-                "{n} control": "[one {n}]",
-                "{n} controls": "[many {n}]",
+                "assess.undo": "[Undo]",
+                "assess.pack.controls": {"one": "[one {n}]", "other": "[many {n}]"},
             }
         ),
         encoding="utf-8",
@@ -951,24 +1072,27 @@ def test_the_page_speaks_the_pack_language(tmp_path, pack_dir, lang, one):
     data["locales"] = {lang: f"locales/{lang}.json"}
     data["default_locale"] = lang
     write_manifest(pack_dir, data)
+    pack = load_pack(pack_dir)
     page = tmp_path / "page.html"
-    page.write_text(render_html(assess(q.generic()), pack=load_pack(pack_dir)), encoding="utf-8")
+    page.write_text(render_html(assess(q.generic()), lang=pack.lang, pack=pack), encoding="utf-8")
     harness = tmp_path / "harness.js"
-    harness.write_text(HARNESS, encoding="utf-8")
+    harness.write_text(I18N_HARNESS, encoding="utf-8")
     out = subprocess.run(
-        [NODE, str(harness), str(page)], capture_output=True, text=True, check=True, timeout=60
+        [NODE, str(harness), str(page)], capture_output=True, text=True, check=False, timeout=60
     )
+    assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
-    assert got["lang"] == lang
-    assert (got["apply"], got["untranslated"], got["filled"]) == ("[Apply]", "Undo", "[level 3]")
+    assert got["lang"] == lang and got["langs"] == (
+        ["en", "fr"] if lang == "fr" else ["en", "fr", "xx"]
+    )
+    assert got["undo"] == "[Undo]"
+    # What the pack leaves out: Vigie's French, or English for a language Vigie lacks.
+    assert got["files"] == ("Fichiers à télécharger" if lang == "fr" else "Files to download")
     assert got["one"] == one  # French counts 0 as singular
     assert got["many"] == "[many 2]"
-    assert got["mapped"] >= 10
-    assert got["validated"] == {
-        "by": "Security team",
-        "on": "2026-11-02",
-        "source": "Short interview (example)",
-    }
+    # As in Python: the library maps ten controls, the words of the two others map nothing.
+    assert got["added"] == 12 and got["mapped"] == 0
+    assert (got["first"]["source"], got["first"]["validated_by"]) == ("library", "Security team")
     assert got["int09"] == ["M1053"]
 
 
@@ -1059,13 +1183,26 @@ def test_pack_options_explain_mistakes(tmp_path, capsys, args, message):
     assert message in capsys.readouterr().err
 
 
-def test_web_build_and_pack_commands(tmp_path, capsys):
+def test_web_build_and_pack_commands(tmp_path, capsys, pack_dir):
     assert run("web", "build", "--pack", str(EXAMPLE), "-o", str(tmp_path / "site")) == 0
     assert (tmp_path / "site" / "index.html").is_file()
     assert run("pack", "check", str(EXAMPLE)) == 0
     out = capsys.readouterr().out
-    assert "validated mappings: 10" in out and "presets: ransomware-review, ai-attacks" in out
+    assert "mapping library: 12 link(s)" in out and "presets: ransomware-review, ai-attacks" in out
+    assert "pages: light, dark, font, logo" in out
     assert run("pack", "check", str(tmp_path)) == 1
     assert run("pack", "messages", str(tmp_path / "messages.json")) == 0
     messages = json.loads((tmp_path / "messages.json").read_text(encoding="utf-8"))
-    assert messages["Weakest link"] == "" and "_paragraphs" in messages
+    assert messages["assess.rule.weakest"] == "" and "_english" in messages
+    # A language Vigie lacks: --strict fails until every text is given.
+    (pack_dir / "locales").mkdir()
+    (pack_dir / "locales" / "xx.json").write_text('{"assess.undo": "[Undo]"}', encoding="utf-8")
+    write_manifest(pack_dir, {**manifest(pack_dir), "locales": {"xx": "locales/xx.json"}})
+    capsys.readouterr()
+    assert run("pack", "check", str(pack_dir)) == 0
+    assert run("pack", "check", "--strict", str(pack_dir)) == 1
+    assert "xx: " in capsys.readouterr().out
+    # French: Vigie gives every text, so a pack that rewords a few passes --strict.
+    (pack_dir / "locales" / "fr.json").write_text('{"assess.undo": "Revenir"}', encoding="utf-8")
+    write_manifest(pack_dir, {**manifest(pack_dir), "locales": {"fr": "locales/fr.json"}})
+    assert run("pack", "check", "--strict", str(pack_dir)) == 0

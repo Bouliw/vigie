@@ -77,11 +77,14 @@ def test_json_text_is_what_json_dumps_gives(analysis_of, atlas_rule):
         analyze(FIXTURES / "authlog" / "auth.log", rules=[atlas_rule], year=2024),
     ):
         report = build_report(analysis, generated_at=GENERATED_AT, full_timeline=True)
-        data = {
-            f.name: plain(getattr(report, f.name))
-            for f in dataclasses.fields(report)
-            if f.name not in JSON_EXCLUDED
-        }
+        data = {"schema": "vigie-report/1"}  # the format and its version come first
+        data.update(
+            {
+                f.name: plain(getattr(report, f.name))
+                for f in dataclasses.fields(report)
+                if f.name not in JSON_EXCLUDED
+            }
+        )
         data["alert_count"] = report.alert_count
         expected = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         assert render_json(report) == expected

@@ -1,4 +1,5 @@
-"""Brand packs: checked as data, applied as tokens, never able to inject anything."""
+"""The look a pack gives the pages (the brand settings of vigie-pack.json's theme): checked as
+data, applied as tokens, never able to inject anything."""
 
 import json
 from datetime import datetime
@@ -6,14 +7,25 @@ from datetime import datetime
 import pytest
 
 from vigie import packs
-from vigie.packs import PackError, contrast, find_pack, load_pack
+from vigie.packs import PackError, find_pack, load_pack
+from vigie.packs.theme import contrast
 
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9"/></svg>'
+THEME = ("light", "dark", "font", "logo", "logo_dark")
 
 
 def write_pack(folder, data, files=None):
+    """A pack with these brand settings: the name and language in the manifest, the colors,
+    font and logos in its theme."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "pack.json").write_text(json.dumps(data), encoding="utf-8")
+    manifest = {"pack_format": 1, "id": "brand", "name": data.get("name") or "Brand"}
+    if "lang" in data:
+        manifest["default_locale"] = data["lang"]
+    theme = {key: data[key] for key in THEME if key in data}
+    if theme:
+        manifest["theme"] = theme
+    manifest.update({k: v for k, v in data.items() if k not in (*THEME, "name", "lang")})
+    (folder / "vigie-pack.json").write_text(json.dumps(manifest), encoding="utf-8")
     for name, content in (files or {}).items():
         (folder / name).write_bytes(content)
     return folder
@@ -34,19 +46,26 @@ def test_a_full_pack(tmp_path):
     )
     pack = load_pack(folder)
     assert pack.name == "Example Corp" and pack.lang == "fr"
-    assert pack.logo.startswith("data:image/svg+xml;base64,")
-    assert pack.logo_dark == ""
+    assert pack.theme["page"]["logo"].startswith("data:image/svg+xml;base64,")
+    assert pack.theme["page"]["logo_dark"] == ""
     css = pack.css()
     assert ":root {" in css and "--accent: #0b5fff;" in css and '--font: "Example Sans"' in css
     assert ':root[data-theme="dark"]' in css and "prefers-color-scheme: dark" in css
     values = pack.template_values()
     assert values["pack_logo_dark"] == values["pack_logo"]  # one logo serves both themes
-    assert pack.warnings == []
+    assert pack.warnings == ()
 
 
-def test_the_pack_file_itself_can_be_named(tmp_path):
-    folder = write_pack(tmp_path / "p", {"name": "X"})
-    assert load_pack(folder / "pack.json").name == "X"
+def test_a_folder_with_the_old_pack_json_is_told_how_to_convert_it(tmp_path):
+    folder = tmp_path / "p"
+    folder.mkdir()
+    (folder / "pack.json").write_text('{"name": "X", "light": {"accent": "#0b5fff"}}')
+    with pytest.raises(PackError, match=r"holds a pack\.json.*Write a vigie-pack\.json") as caught:
+        load_pack(folder)
+    assert '"theme": {"light"' in str(caught.value) and "docs/packs.md" in str(caught.value)
+    # Beside a vigie-pack.json, it is only a file the manifest does not name.
+    write_pack(folder, {"name": "X"})
+    assert load_pack(folder).name == "X"
 
 
 @pytest.mark.parametrize(
@@ -59,12 +78,12 @@ def test_the_pack_file_itself_can_be_named(tmp_path):
         ({"dark": ["#000000"]}, "object of colors"),
         ({"font": "Arial; } * { color: red"}, "font"),
         ({"font": "Arial</style><script>"}, "font"),
-        ({"lang": "de"}, "not a language"),
-        ({"script": "x"}, "unknown keys"),
-        ({"logo": "../outside.svg"}, "outside the pack"),
+        ({"lang": "de"}, "neither a language of Vigie"),
+        ({"theme": {"script": "x"}}, "unknown entries: script"),
+        ({"logo": "../outside.svg"}, "must stay inside the pack"),
         ({"logo": "logo.gif"}, "only SVG"),
-        ({"logo": "missing.svg"}, "no file"),
-        ({"name": "x" * 200}, "short text"),
+        ({"logo": "missing.svg"}, "no such file"),
+        ({"name": "x" * 200}, "longer than 80"),
     ],
 )
 def test_what_a_pack_cannot_do(tmp_path, data, message):
@@ -75,20 +94,22 @@ def test_what_a_pack_cannot_do(tmp_path, data, message):
 
 
 def test_a_logo_too_large_is_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(packs, "MAX_LOGO", 100)
+    from vigie.packs import theme
+
+    monkeypatch.setattr(theme, "MAX_PAGE_LOGO_BYTES", 100)
     folder = write_pack(tmp_path / "pack", {"logo": "logo.svg"}, {"logo.svg": SVG + b" " * 200})
     with pytest.raises(PackError, match="larger than"):
         load_pack(folder)
 
 
 def test_broken_json_and_missing_files(tmp_path):
-    with pytest.raises(PackError, match=r"no pack\.json"):
+    with pytest.raises(PackError, match=r"vigie-pack\.json: no such file"):
         load_pack(tmp_path)
-    (tmp_path / "pack.json").write_text("{not json", encoding="utf-8")
-    with pytest.raises(PackError, match="cannot be read"):
+    (tmp_path / "vigie-pack.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(PackError, match="not valid JSON"):
         load_pack(tmp_path)
-    (tmp_path / "pack.json").write_text("[]", encoding="utf-8")
-    with pytest.raises(PackError, match="an object"):
+    (tmp_path / "vigie-pack.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(PackError, match="a JSON object"):
         load_pack(tmp_path)
 
 
@@ -121,7 +142,7 @@ def test_where_the_pack_comes_from(tmp_path, monkeypatch):
     assert find_pack(explicit).name == "explicit"
     # A broken pack named on purpose stops Vigie; a broken installed one is skipped.
     monkeypatch.delenv("VIGIE_PACK")
-    (installed / "pack.json").write_text("{", encoding="utf-8")
+    (installed / "vigie-pack.json").write_text("{", encoding="utf-8")
     assert find_pack() is None
     with pytest.raises(PackError):
         find_pack(installed)
@@ -155,10 +176,11 @@ def test_the_app_wears_the_pack(tmp_path):
 def test_the_cli_refuses_a_broken_pack(tmp_path, capsys):
     from vigie.cli import main
 
-    (tmp_path / "pack.json").write_text('{"light": {"accent": "nope"}}', encoding="utf-8")
+    write_pack(tmp_path, {"light": {"accent": "nope"}})
     code = main(["ui", "--no-open", "--pack", str(tmp_path)])
     assert code != 0
-    assert "brand pack" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "pack:" in err and "is not a color" in err
 
 
 def example_pack(tmp_path):
@@ -228,7 +250,7 @@ def test_a_wrong_color_fails_at_once(tmp_path, value):
 )  # fmt: skip
 def test_colors_written_the_usual_ways(tmp_path, value):
     folder = write_pack(tmp_path / "pack", {"light": {"accent": value}})
-    assert load_pack(folder).light["accent"] == value
+    assert load_pack(folder).theme["page"]["light"]["accent"] == value
 
 
 def test_a_font_with_an_open_quote_is_refused(tmp_path):
@@ -261,11 +283,11 @@ def test_the_pack_language_is_the_default_of_the_commands(tmp_path):
 def test_a_wrong_pack_stops_the_command_before_the_analysis(tmp_path, capsys):
     from vigie.cli import main
 
-    (tmp_path / "pack.json").write_text('{"light": {"accent": "nope"}}', encoding="utf-8")
+    write_pack(tmp_path, {"light": {"accent": "nope"}})
     logs = tmp_path / "logs"
     logs.mkdir()
     args = ["analyze", str(logs), "-o", str(tmp_path / "out"), "--pack", str(tmp_path)]
     assert main(args) != 0
-    assert "brand pack" in capsys.readouterr().err
+    assert "pack:" in capsys.readouterr().err
     # Without an HTML page to dress, the pack is not read.
     assert main([*args, "--format", "json"]) == 0

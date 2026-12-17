@@ -9,8 +9,8 @@ Vigie code of the commit it is called at, never the calling repository's code.
 The result is the same as a release of this repository: `Vigie-windows.zip`
 and `Vigie-macos.zip`, each with its SBOM (`Vigie-<system>.cdx.json`), and,
 when the run is a release, the build provenance and the SBOM attestation of
-each zip and a Sigstore signature of every file, attached to a GitHub Release
-of the calling repository.
+each zip and a Sigstore signature of each zip and SBOM, attached to a GitHub
+Release of the calling repository.
 
 ## What it does
 
@@ -35,9 +35,10 @@ of the calling repository.
   keep their publisher's signature), with an RFC 3161 timestamp, and checks
   each one with `signtool verify /pa`. Without a certificate, the app is not
   signed.
-- Writes and checks the SBOM of each app, then, for a release, attests the
-  build provenance and the SBOM of each zip, publishes the release and signs
-  its files with Sigstore.
+- Writes and checks the SBOM of each app. For a release, a job of its own,
+  which runs no build code and is the only one that can mint an OIDC token,
+  attests the build provenance and the SBOM of each zip and signs each zip
+  and SBOM with Sigstore, then the release job publishes them together.
 
 ## Example caller workflow
 
@@ -224,13 +225,16 @@ gh attestation verify Vigie-macos.zip --repo <org>/<repo> \
   --signer-workflow Bouliw/vigie/.github/workflows/apps.yml \
   --predicate-type https://cyclonedx.org/bom
 
-# Sigstore signature of any file, signed in your repository's run
+# Sigstore signature of a zip or an SBOM, signed in your repository's run
 cosign verify-blob Vigie-macos.cdx.json --bundle Vigie-macos.cdx.json.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@' \
+  --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@<commit-sha> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-repository <org>/<repo>
 ```
 
-The attestations and signatures are made by this repository's workflows
-running in the calling repository: the signer is `Bouliw/vigie`'s workflow,
-the repository is yours.
+The attestations and signatures are made by this repository's workflow
+running in the calling repository: the identity names `Bouliw/vigie`'s
+workflow at the commit your `uses:` pins (write it in place of `<commit-sha>`),
+the repository is yours. The
+signing job checks each signature with these same options before anything
+is published.

@@ -608,11 +608,11 @@
   var FORMULA_LIKE = /^[ \t\r\n\u00a0]*[=+\-@\t\r\uff1d\uff0b\uff0d\uff20]/;
   function csvCell(v) {
     v = v === null || v === undefined ? "" : String(v);
-    if (FORMULA_LIKE.test(v)) { v = "'" + v; }
+    if (FORMULA_LIKE.test(v.replace(/^'+/, ""))) { v = "'" + v; }
     return /[",\n\r;\t]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }
   function restoreCell(v) {
-    return v.length > 1 && v.charAt(0) === "'" && FORMULA_LIKE.test(v.slice(1)) ? v.slice(1) : v;
+    return v.length > 1 && v.charAt(0) === "'" && FORMULA_LIKE.test(v.slice(1).replace(/^'+/, "")) ? v.slice(1) : v;
   }
 
   // ATT&CK groups named by id, name or alias, case ignored (vigie/assess/knowledge.py: profile).
@@ -3153,7 +3153,7 @@
       if (kind === "csv") { exportCsv(); }
       else if (kind === "library") { exportLibrary("json"); }
       else if (kind === "library-csv") { exportLibrary("csv"); }
-      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
+      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); state.dirty = false; }
       else if (kind === "summary") { printSummary(); }
       else if (kind === "report-pptx" || kind === "report-pdf") { openReport(kind === "report-pptx" ? "pptx" : "pdf"); }
       else { exportMarkdown(); }

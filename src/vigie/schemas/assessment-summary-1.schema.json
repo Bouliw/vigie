@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://bouliw.github.io/vigie/schemas/assessment-summary-1.schema.json",
   "title": "Vigie assessment summary, version 1",
-  "description": "The summary of a Vigie assessment: the vigie-assessment/1 document without the per-technique map of each framework (frameworks[].techniques). Returned by the assess tool of `vigie mcp` unless the full document is asked for. Derived from assessment-1.schema.json: every other field, and every rule on it, is the same.",
+  "description": "The summary of a Vigie assessment: the vigie-assessment/1 document without the per-technique map of each framework (frameworks[].techniques) and without the explanation of each step of its path (frameworks[].path[].why). Returned by the assess tool of `vigie mcp` unless the full document is asked for. Derived from assessment-1.schema.json: every other field, and every rule on it, is the same.",
   "type": "object",
   "additionalProperties": true,
   "required": [
@@ -25,7 +25,10 @@
     "profile",
     "detection",
     "comparison",
-    "suggested"
+    "suggested",
+    "trace",
+    "statuses",
+    "accuracy"
   ],
   "properties": {
     "schema": {
@@ -279,6 +282,213 @@
           "$ref": "#/$defs/suggestion"
         }
       }
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "What the assessment was computed from, and the fingerprint of its results: the same inputs give the same fingerprint.",
+      "properties": {
+        "vigie": {
+          "type": "string",
+          "description": "Vigie's version."
+        },
+        "attack": {
+          "type": "string",
+          "description": "The ATT&CK version."
+        },
+        "atlas": {
+          "type": "string",
+          "description": "The ATLAS version."
+        },
+        "rule": {
+          "enum": [
+            "strongest",
+            "weakest"
+          ],
+          "description": "The rule used."
+        },
+        "ai_offense": {
+          "type": "boolean",
+          "description": "Whether the ATLAS profile of attacks augmented by AI was used."
+        },
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The threat profile, as its label; null without one."
+        },
+        "inputs": {
+          "type": "array",
+          "description": "The files read, in order.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "A file read.",
+            "properties": {
+              "role": {
+                "type": "string",
+                "description": "What it was: questionnaire, links, baseline, convictions, logs..."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its file name."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "The SHA-256 of its bytes."
+              }
+            },
+            "required": [
+              "role",
+              "name",
+              "sha256"
+            ]
+          }
+        },
+        "rules": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "description": "Its version or digest."
+          },
+          "description": "The rules and data the results rest on (wording rules, detection rules, framework mappings, a pack's library...), each with a version or a digest."
+        },
+        "convictions": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The set of expert convictions used: name, version and SHA-256; null without one.",
+          "properties": {}
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "SHA-256 of the results alone (no title, date or free text)."
+        },
+        "short": {
+          "type": "integer",
+          "description": "How many characters of the fingerprint the pages show."
+        }
+      },
+      "required": [
+        "vigie",
+        "attack",
+        "atlas",
+        "rule",
+        "inputs",
+        "rules",
+        "fingerprint"
+      ]
+    },
+    "statuses": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "What the status means."
+      },
+      "description": "Each status, with what it means."
+    },
+    "convictions": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true,
+      "description": "The expert convictions used (vigie assess --convictions): counter-measures MITRE does not list, each with its rationale and version; null without them.",
+      "properties": {}
+    },
+    "accuracy": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "How far the automatic links can be trusted on this questionnaire, measured on what people reviewed.",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "description": "Per source of automatic links.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "One source.",
+            "properties": {
+              "source": {
+                "enum": [
+                  "reference",
+                  "wording"
+                ],
+                "description": "Official framework mappings, or Vigie's reading of the wording."
+              },
+              "proposed": {
+                "type": "integer",
+                "description": "Links it made."
+              },
+              "reviewed": {
+                "type": "integer",
+                "description": "Of which validated or rejected."
+              },
+              "kept": {
+                "type": "integer",
+                "description": "Of which validated."
+              },
+              "precision": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "kept / reviewed, null before any review."
+              }
+            },
+            "required": [
+              "source",
+              "proposed",
+              "reviewed",
+              "kept",
+              "precision"
+            ]
+          }
+        },
+        "agreement": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "How the automatic links of the controls people mapped agree with them, technique by technique.",
+          "properties": {
+            "controls": {
+              "type": "integer",
+              "description": "Controls with links by people and automatic proposals."
+            },
+            "expected": {
+              "type": "integer",
+              "description": "Techniques people's links reach."
+            },
+            "found": {
+              "type": "integer",
+              "description": "Of which the automatic links reach too."
+            },
+            "controls_with_one": {
+              "type": "integer",
+              "description": "Controls where the automatic links reach at least one."
+            },
+            "recall": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "found / expected, null when nothing is expected."
+            }
+          },
+          "required": [
+            "controls",
+            "expected",
+            "found",
+            "recall"
+          ]
+        }
+      },
+      "required": [
+        "sources",
+        "agreement"
+      ]
     }
   },
   "$defs": {
@@ -303,9 +513,10 @@
         "unpreventable",
         "partial",
         "hindered",
+        "uncovered",
         "unassessed"
       ],
-      "description": "What the maturity leaves of a technique: `facilitated`, its counter-measure is below 40% of the scale; `partial` (partly hindered), from 40% to below 80%; `hindered`, from 80%; `unpreventable`, MITRE lists no preventive mitigation against it and no control counters it directly (detection is the defense); `unassessed`, none of its mitigations is implemented by an answered control. A new status would be a new major version."
+      "description": "What the maturity leaves of a technique: `facilitated`, its counter-measure is below 40% of the scale; `partial` (partly hindered), from 40% to below 80%; `hindered`, from 80%; `unpreventable` (no prevention possible), MITRE lists no preventive mitigation for it, so only detection counts; `uncovered` (no control in place), MITRE lists mitigations against it but no control of the questionnaire implements any of them; `unassessed`, its controls are not rated. A closed set within version 1."
     },
     "counts": {
       "type": "object",
@@ -315,6 +526,7 @@
         "unpreventable",
         "partial",
         "hindered",
+        "uncovered",
         "unassessed"
       ],
       "description": "Number of techniques per status. Closed: statuses are a closed set within version 1.",
@@ -327,7 +539,7 @@
         "unpreventable": {
           "type": "integer",
           "minimum": 0,
-          "description": "Techniques with no preventive control."
+          "description": "Techniques MITRE lists no preventive mitigation for (no prevention possible)."
         },
         "partial": {
           "type": "integer",
@@ -343,6 +555,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "Techniques not assessed."
+        },
+        "uncovered": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Techniques MITRE lists mitigations against that no control implements (no control in place)."
         }
       }
     },
@@ -594,6 +811,7 @@
             "unpreventable",
             "partial",
             "hindered",
+            "uncovered",
             "unassessed"
           ],
           "description": "[before, after] number of techniques per status.",
@@ -604,7 +822,7 @@
             },
             "unpreventable": {
               "$ref": "#/$defs/pair",
-              "description": "[before, after] techniques with no preventive control."
+              "description": "[before, after] techniques MITRE lists no preventive mitigation for."
             },
             "partial": {
               "$ref": "#/$defs/pair",
@@ -617,6 +835,10 @@
             "unassessed": {
               "$ref": "#/$defs/pair",
               "description": "[before, after] techniques not assessed."
+            },
+            "uncovered": {
+              "$ref": "#/$defs/pair",
+              "description": "[before, after] techniques with no control in place."
             }
           }
         },
@@ -669,11 +891,10 @@
       "additionalProperties": true,
       "required": [
         "mitigation",
-        "score",
         "confidence",
         "terms"
       ],
-      "description": "A mitigation proposed from the wording of a control.",
+      "description": "A mitigation proposed from the wording of a control, that counts (the control has no link made by a person in its knowledge base).",
       "properties": {
         "mitigation": {
           "$ref": "#/$defs/mitigationId"
@@ -681,7 +902,7 @@
         "score": {
           "type": "integer",
           "minimum": 2,
-          "description": "Points of the words found: each phrase counts one point per word, plus one. Proposals start at 2."
+          "description": "Points of the words found, when the proposal says them: each phrase counts one point per word, plus one. Proposals start at 2."
         },
         "confidence": {
           "enum": [
@@ -700,6 +921,390 @@
           }
         }
       }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "How a control is linked to a mitigation or technique: who made the link, its review and how far to trust it.",
+      "properties": {
+        "source": {
+          "enum": [
+            "questionnaire",
+            "expert",
+            "library",
+            "reference",
+            "wording"
+          ],
+          "description": "Who made it: the questionnaire, an expert (a links file), a mapping library, an official framework mapping, or Vigie's reading of the wording."
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "validated",
+            "rejected"
+          ],
+          "description": "Where it stands in a review; a rejected link never counts."
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "How much it can be trusted before anyone checks it, from 0 to 1."
+        },
+        "confidence_label": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "description": "The confidence in words: high from 0.75, medium from 0.5."
+        },
+        "basis": {
+          "type": "string",
+          "description": "Why it was made, in words."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Where it comes from: a file and row, a framework control, a conviction."
+        },
+        "role": {
+          "enum": [
+            "counter",
+            "context"
+          ],
+          "description": "`counter`: a counter-measure that counts; `context`: an expert relates the control to the threat without saying it prevents it, shown and never counted."
+        },
+        "validated_by": {
+          "type": "string",
+          "description": "Who validated it, as a mapping library says; present only when known."
+        },
+        "validated_on": {
+          "type": "string",
+          "description": "When, YYYY-MM-DD as the library gives it; present only when known."
+        },
+        "notes": {
+          "type": "string",
+          "description": "The library's notes on it; present only when there are some."
+        }
+      },
+      "required": [
+        "source",
+        "status",
+        "confidence",
+        "basis",
+        "ref",
+        "role"
+      ]
+    },
+    "whyControl": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "A control behind a step, with the link that makes it count (or relate).",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The control's id."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title."
+        },
+        "question": {
+          "type": "string",
+          "description": "The question asked, when the questionnaire has one."
+        },
+        "rating": {
+          "type": "string",
+          "description": "The auditor's rating as written, when given in words."
+        },
+        "maturity": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Its maturity, null when not rated."
+        },
+        "comments": {
+          "type": "array",
+          "description": "The auditor's comments: [column, text] pairs.",
+          "items": {
+            "type": "array",
+            "description": "One comment: its column and its text.",
+            "items": {
+              "type": "string",
+              "description": "The column, then the text."
+            }
+          }
+        },
+        "location": {
+          "type": "string",
+          "description": "Where it is in the questionnaire: file, sheet and row."
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/link"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link, null when the control counts through no link of its own."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "maturity",
+        "link"
+      ]
+    },
+    "whyMitigation": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "A MITRE mitigation of the technique (or an expert conviction), its level and the controls that implement it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/mitigationId",
+          "description": "The mitigation's id."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its name, as MITRE gives it."
+        },
+        "url": {
+          "type": "string",
+          "description": "Its page at MITRE."
+        },
+        "source": {
+          "enum": [
+            "mitre",
+            "conviction"
+          ],
+          "description": "`mitre`: MITRE lists it against the technique; `conviction`: an expert conviction does (vigie assess --convictions)."
+        },
+        "conviction": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The conviction that lists it, when it is one: id, rationale, set and version.",
+          "properties": {}
+        },
+        "level": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Its level: the maturity of the most mature control implementing it, null when none is rated."
+        },
+        "controls": {
+          "type": "array",
+          "description": "The controls that implement it.",
+          "items": {
+            "$ref": "#/$defs/whyControl"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "level",
+        "controls"
+      ]
+    },
+    "whyStep": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Why the technique of a step has its status: its mitigations, controls and links, and the computation.",
+      "properties": {
+        "technique": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The technique.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/techniqueId",
+              "description": "Its id."
+            },
+            "name": {
+              "type": "string",
+              "description": "Its name."
+            },
+            "url": {
+              "type": "string",
+              "description": "Its page at MITRE."
+            },
+            "framework": {
+              "enum": [
+                "attack",
+                "atlas"
+              ],
+              "description": "Its knowledge base."
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "status_label": {
+          "type": "string",
+          "description": "The status in words."
+        },
+        "meaning": {
+          "type": "string",
+          "description": "What the status means."
+        },
+        "level": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The technique's level on the scale, null when not assessed."
+        },
+        "scale": {
+          "type": "integer",
+          "description": "The top of the maturity scale."
+        },
+        "rule": {
+          "enum": [
+            "strongest",
+            "weakest"
+          ],
+          "description": "The rule used."
+        },
+        "rule_label": {
+          "type": "string",
+          "description": "The rule in words."
+        },
+        "computation": {
+          "type": "string",
+          "description": "The computation, in words: max(2, 1) = 2 on 0-5, 40%..."
+        },
+        "mitre_preventable": {
+          "type": "boolean",
+          "description": "Whether MITRE lists a preventive mitigation, without the expert convictions."
+        },
+        "mitigations": {
+          "type": "array",
+          "description": "Its mitigations, with their levels and controls.",
+          "items": {
+            "$ref": "#/$defs/whyMitigation"
+          }
+        },
+        "direct": {
+          "type": "array",
+          "description": "Controls that counter the technique directly (a link to the technique itself).",
+          "items": {
+            "$ref": "#/$defs/whyControl"
+          }
+        },
+        "context": {
+          "type": "array",
+          "description": "Controls an expert relates to the technique as threat context (link role `context`): shown, never counted.",
+          "items": {
+            "$ref": "#/$defs/whyControl"
+          }
+        },
+        "via": {
+          "type": "array",
+          "description": "ATT&CK techniques an AI-augmented ATLAS technique is countered through.",
+          "items": {
+            "type": "string",
+            "description": "A technique id."
+          }
+        },
+        "detected": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "How many detection rules are mapped to it; null when the assessment was not crossed with detection rules."
+        }
+      },
+      "required": [
+        "technique",
+        "status",
+        "level",
+        "mitigations"
+      ]
+    },
+    "why": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Why a stage of the easiest path has its status: the step, and what the controls hinder there.",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "description": "The stage."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/whyStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The easiest technique of the stage, explained; null when the stage has none."
+        },
+        "countered": {
+          "type": "array",
+          "description": "The techniques of the stage the controls hinder.",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "A technique the controls hinder at this stage.",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/techniqueId",
+                "description": "Its id."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name."
+              },
+              "status": {
+                "$ref": "#/$defs/status"
+              },
+              "level": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Its level."
+              },
+              "controls": {
+                "type": "array",
+                "description": "The ids of the controls that count for it.",
+                "items": {
+                  "type": "string",
+                  "description": "A control id."
+                }
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ]
+          }
+        }
+      },
+      "required": [
+        "stage",
+        "status",
+        "step",
+        "countered"
+      ]
     }
   }
 }

@@ -353,8 +353,8 @@ ASSESS_INPUT = _object(
             "enum": ["summary", "full"],
             "default": "summary",
             "description": "summary (default): every field but the status of each technique "
-            "(format vigie-assessment-summary/1, about 10 KB); full: the whole "
-            "vigie-assessment/1 document, with every technique (about 60 KB).",
+            "and the explanation of each step (format vigie-assessment-summary/1); full: the "
+            "whole vigie-assessment/1 document, with every technique and explanation.",
         },
     }
 )
@@ -437,14 +437,20 @@ def assess_output_schema() -> dict[str, Any]:
     data["properties"]["schema"] = {
         "enum": [ASSESSMENT_SUMMARY_FORMAT, ASSESSMENT_FORMAT],
         "description": "vigie-assessment-summary/1 for detail summary (no frameworks[]."
-        "techniques), vigie-assessment/1 for detail full.",
+        "techniques nor frameworks[].path[].why), vigie-assessment/1 for detail full.",
     }
     framework = data["$defs"]["framework"]
     framework["required"] = [key for key in framework["required"] if key != "techniques"]
+    step = data["$defs"]["step"]
+    step["required"] = [key for key in step["required"] if key != "why"]
+    full = {
+        "required": ["techniques"],
+        "properties": {"path": {"items": {"required": ["why"]}}},
+    }
     data["allOf"] = [
         {
             "if": {"properties": {"schema": {"const": ASSESSMENT_FORMAT}}},
-            "then": {"properties": {"frameworks": {"items": {"required": ["techniques"]}}}},
+            "then": {"properties": {"frameworks": {"items": full}}},
         }
     ]
     return data

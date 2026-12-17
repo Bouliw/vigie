@@ -78,7 +78,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --require-hashes -r .github/requirements/dev.txt
-      - run: pip install --no-deps -e .
+      # The build backend comes from dev.txt, with its hashes (no isolated build).
+      - run: pip install --no-deps --no-build-isolation -e .
 
       - name: Check the model name
         run: |

@@ -201,9 +201,11 @@ def test_cli_writes_the_report_in_the_chosen_language(tmp_path, capsys):
     assert main([*argv, "--plain"]) == 0
     assert '<html lang="en"' in (out / "report.html").read_text(encoding="utf-8")
     capsys.readouterr()
-    with pytest.raises(SystemExit):
-        main(["demo", "--lang", "de"])
-    assert "invalid choice: 'de'" in capsys.readouterr().err
+    # A language that neither Vigie nor a pack has is refused, with the ones there are.
+    assert main(["demo", "--lang", "de", "--no-open", "-o", str(tmp_path / "de")]) == 2
+    err = capsys.readouterr().err
+    assert "--lang 'de' is not a language of Vigie or of the pack" in err
+    assert "choose one of en, fr" in err
 
 
 def test_watch_writes_its_live_report_in_the_chosen_language(tmp_path):

@@ -1368,7 +1368,9 @@ def test_reports_and_watches_follow_the_page_language_and_the_pack(app, tmp_path
 
     folder = tmp_path / "pack"
     folder.mkdir()
-    (folder / "pack.json").write_text('{"name": "Example Corp", "logo": "logo.svg"}')
+    (folder / "vigie-pack.json").write_text(
+        '{"pack_format": 1, "id": "example", "name": "Example Corp", "theme": {"logo": "logo.svg"}}'
+    )
     (folder / "logo.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9"/></svg>'
     )

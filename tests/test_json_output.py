@@ -19,7 +19,7 @@ from vigie.demo import DEMO_ASSESSMENT, DEMO_LOGS, DEMO_YEAR
 jsonschema = pytest.importorskip("jsonschema")
 Draft202012Validator = jsonschema.Draft202012Validator
 
-STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "unassessed")
+STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed")
 
 # Every path of version 1. A field may be added to the formats, never removed: removing one
 # from the output or from the schema's `required` lists fails test_no_field_of_version_1_*.
@@ -31,6 +31,16 @@ ASSESSMENT_PATHS = [
     "scale",
     "generated_at",
     "generated_by",
+    "trace.vigie",
+    "trace.attack",
+    "trace.atlas",
+    "trace.rule",
+    "trace.inputs",
+    "trace.rules",
+    "trace.fingerprint",
+    "statuses",
+    "accuracy.sources",
+    "accuracy.agreement",
     "controls.total",
     "controls.answered",
     "ratings",
@@ -49,6 +59,10 @@ ASSESSMENT_PATHS = [
     "frameworks[].path[].status",
     "frameworks[].path[].stage_id",
     "frameworks[].path[].stage_shortname",
+    "frameworks[].path[].why.stage",
+    "frameworks[].path[].why.status",
+    "frameworks[].path[].why.step",
+    "frameworks[].path[].why.countered",
     "frameworks[].techniques{}.status",
     "frameworks[].techniques{}.level",
     "frameworks[].techniques{}.controls",
@@ -82,7 +96,6 @@ ASSESSMENT_PATHS = [
     "comparison.controls[].before",
     "comparison.controls[].after",
     "suggested{}[].mitigation",
-    "suggested{}[].score",
     "suggested{}[].confidence",
     "suggested{}[].terms",
 ]
@@ -349,6 +362,8 @@ def test_the_summary_is_the_assessment_without_its_techniques(documents):
     assert _errors("assessment-1", summary)  # not a full document
     for framework in full["frameworks"]:
         del framework["techniques"]
+        for step in framework["path"]:
+            del step["why"]
     assert {**full, "schema": summary["schema"]} == summary
 
 

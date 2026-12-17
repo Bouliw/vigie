@@ -753,15 +753,19 @@ def to_dict(assessment: Assessment) -> dict[str, Any]:
 
 
 def summary_dict(assessment: Assessment) -> dict[str, Any]:
-    """The summary subset of :func:`to_dict`: everything but each framework's techniques.
+    """The summary subset of :func:`to_dict`: everything but each framework's techniques
+    and the explanation of each step of its path.
 
     Its format is ``vigie-assessment-summary/1``, the one the MCP server returns by
-    default; the per-technique map is what makes the full document large.
+    default; the per-technique map and the explanations are what make the full document
+    large.
     """
     data = to_dict(assessment)
     data["schema"] = ASSESSMENT_SUMMARY_FORMAT
     for framework in data["frameworks"]:
         del framework["techniques"]
+        for step in framework["path"]:
+            del step["why"]  # the explanation of each step: the explain tool gives it
     return data
 
 

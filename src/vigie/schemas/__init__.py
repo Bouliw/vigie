@@ -55,13 +55,15 @@ def schema(name: str) -> dict[str, Any]:
 
 
 def summary_schema(full: dict[str, Any]) -> dict[str, Any]:
-    """The schema of the summary: the assessment's, without ``frameworks[].techniques``."""
+    """The schema of the summary: the assessment's, without ``frameworks[].techniques`` and
+    ``frameworks[].path[].why``."""
     data = copy.deepcopy(full)
     data["$id"] = BASE_ID + FILES["assessment-summary-1"]
     data["title"] = "Vigie assessment summary, version 1"
     data["description"] = (
         "The summary of a Vigie assessment: the vigie-assessment/1 document without the "
-        "per-technique map of each framework (frameworks[].techniques). Returned by the "
+        "per-technique map of each framework (frameworks[].techniques) and without the "
+        "explanation of each step of its path (frameworks[].path[].why). Returned by the "
         "assess tool of `vigie mcp` unless the full document is asked for. Derived from "
         "assessment-1.schema.json: every other field, and every rule on it, is the same."
     )
@@ -72,5 +74,8 @@ def summary_schema(full: dict[str, Any]) -> dict[str, Any]:
     }
     framework = data["$defs"]["framework"]
     framework["required"] = [key for key in framework["required"] if key != "techniques"]
+    step = data["$defs"]["step"]
+    step["required"] = [key for key in step["required"] if key != "why"]
+    del step["properties"]["why"]
     del framework["properties"]["techniques"]
     return data

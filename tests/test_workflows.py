@@ -51,7 +51,11 @@ def test_only_the_signing_jobs_can_mint_an_oidc_token():
         "apps.yml:provenance",
         "sign-releases.yml:sign",
         "scorecard.yml:analysis",
+        # GitHub Pages deploys with an OIDC token; the job runs deploy-pages only.
+        "pages.yml:deploy",
     }
+    deploy = load("pages.yml")["jobs"]["deploy"]
+    assert [step["uses"].split("@")[0] for step in deploy["steps"]] == ["actions/deploy-pages"]
     apps = load("apps.yml")["jobs"]
     for build in ("windows", "macos"):
         assert apps[build]["permissions"] == {"contents": "read"}

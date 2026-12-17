@@ -36,6 +36,22 @@ const data = html.split('id="vigie-data">')[1].split("</script>")[0];
 const report = /<script id="vigie-restitution">\r?\n([\s\S]*?)<\/script>/.exec(html)[1];
 const script = /<script id="vigie-page">\r?\n([\s\S]*?)<\/script>/.exec(html)[1];
 const opts = JSON.parse(fs.readFileSync(optsPath, "utf8"));
+// The page's translation (VigieI18n.t), over the page's own catalog.
+const catalog = JSON.parse(html.split('id="vigie-i18n">')[1].split("</script>")[0]);
+const lang = opts.lang || catalog.lang || "en";
+function T(key, args) {
+  args = args || {};
+  const own = catalog[lang] || {};
+  let value = key in own ? own[key] : (catalog.en || {})[key];
+  if (value === undefined) { return key; }
+  if (typeof value === "object") {
+    const n = Number(args.n || 0);
+    const one = lang === "fr" ? n >= 0 && n < 2 : n === 1;
+    value = one ? value.one : value.other;
+  }
+  const fill = (m, k) => (k in args ? String(args[k]) : m);
+  return String(value).replace(/\{([a-z_][a-z0-9_]*)\}/g, fill);
+}
 const window = {};
 new Function("window", report)(window);
 const R = window.VigieRestitution;
@@ -46,7 +62,7 @@ window.__vigieAssessTest = function (api) {
   function build(info) {
   const ctx = {
     result, DATA: api.DATA, state, theme: opts.theme || null, options: opts.options || {},
-    templateInfo: info
+    templateInfo: info, T
   };
   const model = R.buildModel(ctx);
   // Where each text's lines are drawn, as one box per text.
@@ -123,7 +139,9 @@ class Report:
         self.inks = json.loads((folder / "inks.json").read_text(encoding="utf-8"))
 
 
-def _build(tmp_path: Path, html: str, options=None, theme=None, state=None, name="out") -> Report:
+def _build(
+    tmp_path: Path, html: str, options=None, theme=None, state=None, name="out", lang=None
+) -> Report:
     folder = tmp_path / name
     folder.mkdir()
     page = folder / "page.html"
@@ -132,15 +150,17 @@ def _build(tmp_path: Path, html: str, options=None, theme=None, state=None, name
     harness.write_text(HARNESS, encoding="utf-8")
     opts = folder / "opts.json"
     opts.write_text(
-        json.dumps({"options": options or {}, "theme": theme, "state": state or {}}), "utf-8"
+        json.dumps({"options": options or {}, "theme": theme, "state": state or {}, "lang": lang}),
+        "utf-8",
     )
-    subprocess.run(
+    done = subprocess.run(
         [NODE, str(harness), str(page), str(folder), str(opts)],
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=120,
     )
+    assert done.returncode == 0, done.stderr
     return Report(folder)
 
 

@@ -190,9 +190,65 @@ for this page (it still validates against the schema; a test checks it):
   "scale": 5,
   "generated_at": "2026-12-15T10:42:07+00:00",
   "generated_by": "Vigie 0.8.1",
+  "trace": {
+    "vigie": "0.8.1",
+    "attack": "19.2",
+    "atlas": "2026.10",
+    "rule": "strongest",
+    "ai_offense": false,
+    "profile": null,
+    "inputs": [
+      {
+        "role": "questionnaire",
+        "name": "controls.csv",
+        "sha256": "9945074043ded456132d28f436c847b6bddf9a246011ac32ebef0e2837df76e9"
+      }
+    ],
+    "rules": {
+      "wording rules": "31978d08b4efd50467f45ed208092873f6ad50ca015751a8b76a3e9bf2212a3d",
+      "detection rules": "53 rules, c18f05464ab44aa6f14874c27b0cea1cb13c3a2b4c54b976778c3db723e46920"
+    },
+    "convictions": null,
+    "fingerprint": "fd24fef64c8c946a0b00c001dd0f1c04e7f3e247158fc04528b65adffe8369c0",
+    "short": 12
+  },
   "controls": {
     "total": 3,
     "answered": 3
+  },
+  "statuses": {
+    "facilitated": "A control gap leaves the technique without its main counter-measure.",
+    "unpreventable": "MITRE lists no preventive mitigation for it (it happens outside the organization, or cannot be stopped by a control): only detection counts.",
+    "partial": "Its counter-measures are in place, but not fully.",
+    "hindered": "A mature control counters it.",
+    "uncovered": "MITRE lists mitigations against it, but no control of the questionnaire implements any of them.",
+    "unassessed": "Controls implement its mitigations, but none of them is rated."
+  },
+  "convictions": null,
+  "accuracy": {
+    "sources": [
+      {
+        "source": "reference",
+        "proposed": 0,
+        "reviewed": 0,
+        "kept": 0,
+        "precision": null
+      },
+      {
+        "source": "wording",
+        "proposed": 4,
+        "reviewed": 0,
+        "kept": 0,
+        "precision": null
+      }
+    ],
+    "agreement": {
+      "controls": 0,
+      "expected": 0,
+      "found": 0,
+      "controls_with_one": 0,
+      "recall": null
+    }
   },
   "ratings": {
     "Maîtrisée": 4
@@ -205,21 +261,49 @@ for this page (it still validates against the schema; a test checks it):
       "name": "MITRE ATT&CK",
       "scope": "Enterprise",
       "version": "19.2",
-      "exposure_index": 28,
+      "exposure_index": 52,
       "counts": {
         "facilitated": 0,
         "unpreventable": 61,
-        "partial": 11,
-        "hindered": 42,
-        "unassessed": 108
+        "partial": 27,
+        "hindered": 5,
+        "uncovered": 129,
+        "unassessed": 0
       },
-      "blocked_at": "execution",
+      "blocked_at": null,
       "path": [
         {
           "stage": "Reconnaissance",
           "technique": "T1589",
           "name": "Gather Victim Identity Information",
           "status": "unpreventable",
+          "why": {
+            "stage": "Reconnaissance",
+            "status": "unpreventable",
+            "step": {
+              "technique": {
+                "id": "T1589",
+                "name": "Gather Victim Identity Information",
+                "url": "https://attack.mitre.org/techniques/T1589",
+                "framework": "attack"
+              },
+              "status": "unpreventable",
+              "status_label": "No prevention possible",
+              "meaning": "MITRE lists no preventive mitigation for it (it happens outside the organization, or cannot be stopped by a control): only detection counts.",
+              "level": null,
+              "scale": 5,
+              "rule": "strongest",
+              "rule_label": "strongest counter-measure: as hard as its most mature assessed mitigation",
+              "computation": "MITRE lists no preventive mitigation: no level, only detection counts.",
+              "mitre_preventable": false,
+              "mitigations": [],
+              "direct": [],
+              "context": [],
+              "via": [],
+              "detected": 0
+            },
+            "countered": []
+          },
           "stage_id": "TA0043",
           "stage_shortname": "reconnaissance"
         },
@@ -228,6 +312,33 @@ for this page (it still validates against the schema; a test checks it):
           "technique": "T1588",
           "name": "Obtain Capabilities",
           "status": "unpreventable",
+          "why": {
+            "stage": "Resource Development",
+            "status": "unpreventable",
+            "step": {
+              "technique": {
+                "id": "T1588",
+                "name": "Obtain Capabilities",
+                "url": "https://attack.mitre.org/techniques/T1588",
+                "framework": "attack"
+              },
+              "status": "unpreventable",
+              "status_label": "No prevention possible",
+              "meaning": "MITRE lists no preventive mitigation for it (it happens outside the organization, or cannot be stopped by a control): only detection counts.",
+              "level": null,
+              "scale": 5,
+              "rule": "strongest",
+              "rule_label": "strongest counter-measure: as hard as its most mature assessed mitigation",
+              "computation": "MITRE lists no preventive mitigation: no level, only detection counts.",
+              "mitre_preventable": false,
+              "mitigations": [],
+              "direct": [],
+              "context": [],
+              "via": [],
+              "detected": 0
+            },
+            "countered": []
+          },
           "stage_id": "TA0042",
           "stage_shortname": "resource-development"
         }
@@ -241,82 +352,53 @@ for this page (it still validates against the schema; a test checks it):
           "detected": 0,
           "name": "Gather Victim Identity Information"
         },
-        "T1588": {
+        "T1591": {
           "status": "unpreventable",
           "level": null,
           "controls": [],
           "observed": 0,
           "detected": 0,
-          "name": "Obtain Capabilities"
-        }
-      }
-    },
-    {
-      "key": "atlas",
-      "name": "MITRE ATLAS",
-      "scope": "AI systems",
-      "version": "2026.10",
-      "exposure_index": 80,
-      "counts": {
-        "facilitated": 27,
-        "unpreventable": 23,
-        "partial": 0,
-        "hindered": 0,
-        "unassessed": 79
-      },
-      "blocked_at": null,
-      "path": [
-        {
-          "stage": "Reconnaissance",
-          "technique": "AML.T0087",
-          "name": "Gather Victim Identity Information",
-          "status": "unpreventable",
-          "stage_id": "AML.TA0002",
-          "stage_shortname": "reconnaissance"
-        },
-        {
-          "stage": "Resource Development",
-          "technique": "AML.T0139",
-          "name": "Compromise Accounts",
-          "status": "unpreventable",
-          "stage_id": "AML.TA0003",
-          "stage_shortname": "resource-development"
-        }
-      ],
-      "techniques": {
-        "AML.T0087": {
-          "status": "unpreventable",
-          "level": null,
-          "controls": [],
-          "observed": 0,
-          "detected": 0,
-          "name": "Gather Victim Identity Information"
-        },
-        "AML.T0139": {
-          "status": "unpreventable",
-          "level": null,
-          "controls": [],
-          "observed": 0,
-          "detected": 0,
-          "name": "Compromise Accounts"
+          "name": "Gather Victim Org Information"
         }
       }
     }
   ],
   "priorities": [
     {
-      "control": "AI-1",
-      "title": "Guardrails on the prompts of AI agents",
+      "control": "A3",
+      "title": "Garde-fous sur les prompts des agents IA",
       "current": 1,
       "target": 4.0,
       "relieved": [
         "AML.T0051",
         "AML.T0053",
         "AML.T0054",
-        "AML.T0061"
+        "AML.T0061",
+        "AML.T0062",
+        "AML.T0067",
+        "AML.T0068",
+        "AML.T0069",
+        "AML.T0070",
+        "AML.T0071",
+        "AML.T0077",
+        "AML.T0078",
+        "AML.T0080",
+        "AML.T0082",
+        "AML.T0086",
+        "AML.T0094",
+        "AML.T0099",
+        "AML.T0100",
+        "AML.T0102",
+        "AML.T0108",
+        "AML.T0110",
+        "AML.T0112",
+        "AML.T0129",
+        "AML.T0130",
+        "AML.T0145"
       ],
-      "on_path": 11,
-      "observed": 0
+      "on_path": 10,
+      "observed": 0,
+      "gain": 111.0
     }
   ],
   "observed": {},
@@ -329,19 +411,141 @@ for this page (it still validates against the schema; a test checks it):
     "blind_spots": [
       "T1007",
       "T1010",
-      "T1012"
+      "T1012",
+      "T1014",
+      "T1016",
+      "T1018",
+      "T1033",
+      "T1039",
+      "T1049",
+      "T1057",
+      "T1069",
+      "T1074",
+      "T1082",
+      "T1083",
+      "T1113",
+      "T1115",
+      "T1120",
+      "T1123",
+      "T1124",
+      "T1125",
+      "T1140",
+      "T1202",
+      "T1207",
+      "T1217",
+      "T1480",
+      "T1497",
+      "T1518",
+      "T1526",
+      "T1529",
+      "T1531",
+      "T1534",
+      "T1583",
+      "T1584",
+      "T1585",
+      "T1586",
+      "T1587",
+      "T1588",
+      "T1589",
+      "T1591",
+      "T1592",
+      "T1594",
+      "T1596",
+      "T1597",
+      "T1600",
+      "T1608",
+      "T1614",
+      "T1615",
+      "T1620",
+      "T1622",
+      "T1650",
+      "T1652",
+      "T1665",
+      "T1668",
+      "T1673",
+      "T1678",
+      "T1679",
+      "T1680",
+      "T1681",
+      "T1682",
+      "T1683",
+      "T1687",
+      "AML.T0036",
+      "AML.T0037",
+      "AML.T0060",
+      "AML.T0061",
+      "AML.T0062",
+      "AML.T0065",
+      "AML.T0066",
+      "AML.T0067",
+      "AML.T0070",
+      "AML.T0071",
+      "AML.T0073",
+      "AML.T0075",
+      "AML.T0076",
+      "AML.T0078",
+      "AML.T0080",
+      "AML.T0082",
+      "AML.T0083",
+      "AML.T0087",
+      "AML.T0089",
+      "AML.T0092",
+      "AML.T0094",
+      "AML.T0097",
+      "AML.T0099",
+      "AML.T0100",
+      "AML.T0102",
+      "AML.T0105",
+      "AML.T0108",
+      "AML.T0111",
+      "AML.T0112",
+      "AML.T0113",
+      "AML.T0123",
+      "AML.T0129",
+      "AML.T0130",
+      "AML.T0131",
+      "AML.T0134",
+      "AML.T0138",
+      "AML.T0139",
+      "AML.T0140",
+      "AML.T0141",
+      "AML.T0145"
     ]
   },
   "comparison": null,
   "suggested": {
-    "IAM-2": [
+    "A1": [
       {
-        "mitigation": "M1026",
-        "score": 5,
+        "mitigation": "M1035",
+        "confidence": "possible",
+        "terms": [
+          "remote access"
+        ]
+      },
+      {
+        "mitigation": "M1032",
+        "confidence": "possible",
+        "terms": [
+          "mfa"
+        ]
+      }
+    ],
+    "A2": [
+      {
+        "mitigation": "M1053",
         "confidence": "likely",
         "terms": [
-          "privileged account",
-          "bastion"
+          "sauvegarde",
+          "sauvegarde hors ligne"
+        ]
+      }
+    ],
+    "A3": [
+      {
+        "mitigation": "AML.M0020",
+        "confidence": "possible",
+        "terms": [
+          "garde fous"
         ]
       }
     ]

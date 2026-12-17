@@ -89,14 +89,15 @@ def formula_like(text: str) -> bool:
 
 
 def safe_csv_cell(value: object) -> str:
-    """A cell as Vigie writes it to CSV: a formula-like value gets a leading ``'``."""
+    """A cell as Vigie writes it to CSV: a formula-like value gets a leading ``'``, and so
+    does one that already starts with apostrophes before a formula, so that it reads back."""
     text = "" if value is None else str(value)
-    return "'" + text if formula_like(text) else text
+    return "'" + text if formula_like(text.lstrip("'")) else text
 
 
 def restore_csv_cell(text: str) -> str:
     """The value :func:`safe_csv_cell` wrote: a CSV written by Vigie reads back unchanged."""
-    if len(text) > 1 and text[0] == "'" and formula_like(text[1:]):
+    if len(text) > 1 and text[0] == "'" and formula_like(text[1:].lstrip("'")):
         return text[1:]
     return text
 

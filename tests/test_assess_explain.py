@@ -488,7 +488,7 @@ const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const extra = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = html.split(/<script id="vigie-page">\\r?\\n/).pop().split("</script>")[0];
 const window = { __vigieAssessTest: function (api) {
   const r = api.compute(api.state.controls);
   const out = { frameworks: r.frameworks.map(f => ({
@@ -1004,7 +1004,7 @@ BASELINE_HARNESS = """
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = html.split(/<script id="vigie-page">\\r?\\n/).pop().split("</script>")[0];
 const window = { __vigieAssessTest: function (api) {
   const base = api.compute(api.state.baseline.controls);
   process.stdout.write(JSON.stringify(base.frameworks.map(f => [f.fw.key, f.index, f.counts])));

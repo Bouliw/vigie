@@ -35,7 +35,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install --require-hashes -r .github/requirements/dev.txt
-      - run: pip install --no-deps .
+      # The build backend comes from dev.txt, with its hashes (no isolated build).
+      - run: pip install --no-deps --no-build-isolation .
       - name: Build the page
         run: |
           vigie web build -o build/web

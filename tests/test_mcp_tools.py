@@ -193,7 +193,7 @@ def test_assess_a_file_in_summary_and_in_full(toolbox):
     validator = Draft202012Validator(schemas.schema("assessment-summary-1"))
     assert not list(validator.iter_errors(summary))
     assert summary["detection"]["source"].endswith("detection rules shipped with Vigie")
-    assert text.startswith("answers: 86 of 86 controls answered") and "MITRE ATT&CK" in text
+    assert text.startswith("answers: 84 of 84 controls answered") and "MITRE ATT&CK" in text
     full, _ = _call(toolbox, "assess", {"path": "answers.csv", "detail": "full"})
     assert not list(Draft202012Validator(schemas.schema("assessment-1")).iter_errors(full))
     assert len(json.dumps(full)) > 3 * len(json.dumps(summary))
@@ -300,7 +300,7 @@ def test_map_controls_is_a_reading_aid(toolbox):
 
 def test_the_template_and_the_threat_profiles(toolbox):
     template, _ = _call(toolbox, "questionnaire_template", {})
-    assert len(template["controls"]) == 86 and len(template["domains"]) == 10
+    assert len(template["controls"]) == 84 and len(template["domains"]) == 10
     assert all(control["maturity"] is None for control in template["controls"])
     page, _ = _call(toolbox, "threat_profiles", {"limit": 10})
     assert len(page["sectors"]) == 14 and len(page["groups"]) == 10
@@ -324,14 +324,19 @@ def test_the_module_does_not_need_the_sdk():
     assert "import mcp" not in source and "from mcp" not in source
 
 
+def _library(text: str) -> tuple:
+    """A mapping library as vigie mcp --mappings and a pack read it."""
+    from vigie.assess.links import read_rows, records_from_rows
+
+    return tuple(records_from_rows(read_rows(text.encode()), "lib.csv", library=True))
+
+
 def test_map_controls_takes_the_validated_library_first():
-    from vigie.assess.library import parse_library
     from vigie.mcp_tools import MAP_OUTPUT, Toolbox
 
-    library = parse_library(
-        "control,mitigations,validated_by,validated_on\n"
-        "Second factor for remote access,M1032,Security team,2026-11-02\n",
-        "lib.csv",
+    library = _library(
+        "control,title,target,status,validated_by,validated_on\n"
+        ",Second factor for remote access,M1032,validated,Security team,2026-11-02\n"
     )
     toolbox = Toolbox(library=library)
     data, _ = toolbox.map_controls(
@@ -347,14 +352,13 @@ def test_map_controls_takes_the_validated_library_first():
 
 
 def test_map_controls_keeps_a_validated_mapping_made_of_techniques():
-    from vigie.assess.library import parse_library
     from vigie.mcp_tools import MAP_OUTPUT, Toolbox
 
-    library = parse_library(
+    # The wide format of a library of wordings is read as well.
+    library = _library(
         "control,mitigations,techniques,validated_by,validated_on\n"
         "Second factor for remote access,M1032,,Security team,2026-11-02\n"
-        "Exposed services are scanned weekly,,T1190 AML.T0051.001,Red team,2026-11-03\n",
-        "lib.csv",
+        "Exposed services are scanned weekly,,T1190 AML.T0051.001,Red team,2026-11-03\n"
     )
     data, text = Toolbox(library=library).map_controls(
         {
