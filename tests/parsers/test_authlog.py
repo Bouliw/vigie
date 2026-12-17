@@ -445,3 +445,48 @@ def test_clocks_in_other_digits_stay_invalid_dates(tmp_path):
         "format '%Y-%m-%d %H:%M:%S')"
         for line, clock in enumerate(clocks, 1)
     ]
+
+
+def _strptime_timestamp(line, year, tz):
+    """The code before the fast path of _classic_timestamp: strptime alone."""
+    text = f"{year}-{line.month:02d}-{line.day:02d} {line.clock}"
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+
+
+def _outcome(function, *args):
+    try:
+        return function(*args)
+    except ValueError as exc:
+        return f"ValueError: {exc}"
+
+
+def test_classic_timestamp_agrees_with_strptime_on_every_day_and_clock():
+    """Every month, every day the header reads (\\d{1,2}: ASCII, Arabic-Indic and fullwidth
+    digits alike), clocks right and wrong, and years strptime refuses: the fast path gives
+    the date strptime gives, or the same error, which the warning quotes."""
+    tz = timezone(timedelta(hours=-5))
+    other = {"arabic": "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"}
+    other["fullwidth"] = "".join(chr(0xFF10 + digit) for digit in range(10))
+    days = [str(day) for day in range(100)] + [f"0{day}" for day in range(10)]
+    for digits in other.values():
+        to = str.maketrans("0123456789", digits)
+        days += [day.translate(to) for day in ("0", "3", "10", "29", "31", "07")]
+        days += ["1" + digits[2], digits[3] + "0"]  # mixed: 12 and 30
+    clocks = ["00:00:00", "23:59:59", "24:00:00", "12:60:00", "12:30:60", "12:30:61"]
+    clocks += ["99:99:99", "1\u0662:30:00", "\u0661\u0662:30:00", "\uff11\uff12:30:00"]
+    years = [999, 1000, 2024, 2025, 9999, 10000]  # 2024 has a February 29, 2025 none
+    seen = {"date": 0, "error": 0}
+    for month in authlog._MONTHS:
+        for day in days:
+            for clock in clocks:
+                raw = f"{month} {day:>2} {clock} web01 sshd[1]: Accepted"
+                line = authlog._header(raw, 1, "auth.log", [])
+                assert line is not None, raw
+                for year in years:
+                    fast = _outcome(authlog._classic_timestamp, line, year, tz)
+                    assert fast == _outcome(_strptime_timestamp, line, year, tz), (raw, year)
+                    seen["error" if isinstance(fast, str) else "date"] += 1
+    assert seen["date"] > 5_000 and seen["error"] > 5_000
+    # A day in other digits is read as that day, by either path: as before the fast path.
+    line = authlog._header("Mar \u0661\u0660 09:00:00 web01 sshd[1]: x", 1, "auth.log", [])
+    assert authlog._classic_timestamp(line, 2024, UTC) == datetime(2024, 3, 10, 9, tzinfo=UTC)
