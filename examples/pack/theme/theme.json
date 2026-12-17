@@ -1,5 +1,8 @@
 {
   "name": "Example",
+  "light": {"accent": "#0f766e", "accent-on": "#ffffff"},
+  "dark": {"accent": "#5eead4", "accent-on": "#0d1721"},
+  "font": "\"Segoe UI\", Arial, sans-serif",
   "colors": {
     "primary": "#13212e",
     "accent": "#0f766e",

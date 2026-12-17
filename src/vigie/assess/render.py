@@ -53,7 +53,7 @@ from vigie.assess.suggest import merge_keywords, raw_keywords
 from vigie.assess.trace import SHORT, fingerprint
 from vigie.demo import DEMOS
 from vigie.i18n import DEFAULT_LANG, Texts, format_number, namespace, normalize_lang, text
-from vigie.packs import Pack, encode, template_values
+from vigie.packs import Pack, encode, template_values, texts_of
 from vigie.packs.theme import default_theme
 from vigie.report.render import md
 from vigie.schemas import ASSESSMENT_FORMAT, ASSESSMENT_SUMMARY_FORMAT
@@ -170,9 +170,14 @@ def payload(
         # The ATLAS of attacks augmented by AI and the whole one, for a preset to switch.
         other = default_knowledge() if offense else ai_offense(knowledge)
         mitigations.update(other.mitigations)
-        mine, theirs = _framework(knowledge.framework("atlas")), _framework(other.framework("atlas"))
-        variants = {"atlas": {"default": theirs if offense else mine,
-                              "ai_offense": mine if offense else theirs}}
+        mine = _framework(knowledge.framework("atlas"))
+        theirs = _framework(other.framework("atlas"))
+        variants = {
+            "atlas": {
+                "default": theirs if offense else mine,
+                "ai_offense": mine if offense else theirs,
+            }
+        }
     records = [*(pack.library if pack is not None else ()), *(library or ())]
     return {
         "meta": {
@@ -458,7 +463,7 @@ def _use_sources(texts: Texts, data: dict[str, Any]) -> None:
 
 
 def _link(link: Link) -> dict[str, Any]:
-    return {
+    data = {
         "target": link.target,
         "source": link.source,
         "status": link.status,
@@ -467,6 +472,11 @@ def _link(link: Link) -> dict[str, Any]:
         "ref": link.ref,
         "role": link.role,
     }
+    # A mapping library's review: only when it says something.
+    for key in ("validated_by", "validated_on", "notes"):
+        if getattr(link, key):
+            data[key] = getattr(link, key)
+    return data
 
 
 def trace_of(assessment: Assessment) -> dict[str, Any]:
@@ -549,7 +559,7 @@ def render_html(
         lstrip_blocks=True,
         keep_trailing_newline=True,
     )
-    texts = Texts(lang, NAMESPACES)
+    texts = Texts(lang, NAMESPACES, **texts_of(pack))
     # A NaN or an infinity would make the page's data unreadable: refuse it here instead.
     env.policies["json.dumps_kwargs"] = {"sort_keys": True, "allow_nan": False}
     data = payload(

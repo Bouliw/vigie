@@ -40,7 +40,7 @@ from vigie.i18n import Texts, format_number, lookup
 from vigie.i18n.sources import related_fr
 from vigie.models import LEVELS, RuleMeta
 from vigie.owasp import OwaspMapping
-from vigie.packs import Pack, template_values
+from vigie.packs import Pack, template_values, texts_of
 from vigie.report.builder import (
     ROWS_PER_RULE,
     SOURCES_PER_RULE,
@@ -162,7 +162,7 @@ def _markdown_chunks(report: Report) -> Iterator[str]:
 
 
 def _html_chunks(report: Report, *, lang: str, pack: Pack | None) -> Iterator[str]:
-    texts = Texts(lang, ("common", "glossary", "report"))
+    texts = Texts(lang, ("common", "glossary", "report"), **texts_of(pack))
     view = html_view(report)
     # The popovers show these names and summaries: embed their French for the page's script.
     for technique in view["data"]["techniques"].values():

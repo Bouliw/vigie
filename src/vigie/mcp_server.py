@@ -52,7 +52,7 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 
 from vigie import __version__
-from vigie.assess.library import MappingLibrary
+from vigie.assess.links import LinkRecord
 from vigie.mcp_tools import Sandbox, Toolbox, ToolError
 from vigie.schemas import NAMES, schema
 
@@ -90,7 +90,7 @@ THREADS = 2  # tool calls computed at the same time; the others wait
 
 def build_server(
     allow_dirs: Sequence[str | Path] = (),
-    library: MappingLibrary | None = None,
+    library: tuple[LinkRecord, ...] = (),
     words: dict[str, Any] | None = None,
 ) -> Server[Any]:
     """The MCP server, with the tools bound to the folders files may be read from."""
@@ -211,7 +211,7 @@ def build_server(
 
 def serve(
     allow_dirs: Sequence[str | Path] = (),
-    library: MappingLibrary | None = None,
+    library: tuple[LinkRecord, ...] = (),
     words: dict[str, Any] | None = None,
 ) -> int:
     """Serve over stdio until the client closes the connection."""

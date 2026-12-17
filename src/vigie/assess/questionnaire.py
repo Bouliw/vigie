@@ -93,8 +93,6 @@ try:
     ZIP_ERRORS += (lzma.LZMAError,)
 except ImportError:  # a Python built without lzma cannot open such entries at all
     pass
-# A cell that starts like this is a formula to a spreadsheet (CSV injection).
-FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 NOT_ASSESSED = {
     "",
     "-",
@@ -268,7 +266,8 @@ class Link:
     (0 to 1) says how much the link can be trusted before anyone checks it, and
     ``basis`` why it was made, in words. ``role`` is *counter* for a link that
     counts, or *context* for an expert who relates the control to a threat without
-    saying it prevents it: shown with the technique, never counted.
+    saying it prevents it: shown with the technique, never counted. A link from a
+    mapping library keeps who validated it, when, and their notes.
     """
 
     target: str  # M1017, AML.M0034, T1598 or AML.T0052
@@ -278,6 +277,9 @@ class Link:
     basis: str = ""
     ref: str = ""  # where it comes from: a file and row, a framework control, a conviction
     role: str = "counter"  # or "context"
+    validated_by: str = ""
+    validated_on: str = ""  # YYYY-MM-DD, as the library gives it
+    notes: str = ""
 
     @property
     def kind(self) -> str:
@@ -528,7 +530,7 @@ def from_rows(
     sheet: str = "",
 ) -> Questionnaire:
     """Build a questionnaire from table rows, the first recognizable one being the header."""
-    rows = [[read_cell(cell) for cell in row] for row in rows]
+    rows = [[str(cell).strip() for cell in row] for row in rows]
     header_index, columns = _find_header(rows)
     header = rows[header_index] if rows else []
     extra = _more_descriptions(header, columns)
@@ -683,26 +685,6 @@ def to_csv(questionnaire: Questionnaire) -> str:
     from vigie import safeio
 
     return safeio.csv_text(to_rows(questionnaire))
-
-
-def csv_cell(value: object) -> str:
-    """``value`` as a CSV cell a spreadsheet shows as text, never runs as a formula.
-
-    A cell that starts with = + - @, a tab or a carriage return gets an apostrophe
-    first, as Excel writes text that looks like a formula; :func:`read_cell` drops it
-    again, so a questionnaire written and read back keeps its values (a cell that
-    already starts with apostrophes before such a character gets one more).
-    """
-    text = str(value)
-    return "'" + text if text.lstrip("'").startswith(FORMULA_START) else text
-
-
-def read_cell(value: object) -> str:
-    """The text of a cell read from a table: the apostrophe of :func:`csv_cell` dropped."""
-    text = str(value)
-    if text[:1] == "'" and text.lstrip("'").startswith(FORMULA_START):
-        text = text[1:]
-    return text.strip()
 
 
 def read_xlsx(data: bytes) -> list[list[str]]:

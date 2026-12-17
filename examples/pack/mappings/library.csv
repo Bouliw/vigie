@@ -1,11 +1,13 @@
-control,mitigations,techniques,validated_by,validated_on,source,notes
-Multi-factor authentication for remote access,M1032,,Security team,2026-11-02,Short interview (example),
-Privileged accounts are separate and reviewed,M1026 M1018,,Security team,2026-11-02,Short interview (example),
-Leavers lose their access the day they leave,M1018,,Security team,2026-11-02,Short interview (example),Account management
-Security updates within a month,M1051,,Security team,2026-11-02,Short interview (example),
-Hardened configuration baselines,M1054,,Security team,2026-11-02,Short interview (example),
-Only approved software can run,M1038,,Security team,2026-11-02,Short interview (example),Execution prevention
-Network segmentation of critical systems,M1030,,Security team,2026-11-02,Short interview (example),
-Filtering of outbound traffic,M1037 M1031,,Security team,2026-11-02,Short interview (example),
-Offline backups tested twice a year,M1053,,Security team,2026-11-02,Short interview (example),
-Phishing awareness and exercises,M1017,,Security team,2026-11-02,Short interview (example),
+control,title,target,status,source,confidence,basis,ref,role,validated_by,validated_on,notes
+,Multi-factor authentication for remote access,M1032,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Privileged accounts are separate and reviewed,M1026,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Privileged accounts are separate and reviewed,M1018,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Leavers lose their access the day they leave,M1018,validated,library,,,Short interview (example),counter,Security team,2026-11-02,Account management
+,Security updates within a month,M1051,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Hardened configuration baselines,M1054,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Only approved software can run,M1038,validated,library,,,Short interview (example),counter,Security team,2026-11-02,Execution prevention
+,Network segmentation of critical systems,M1030,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Filtering of outbound traffic,M1037,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Filtering of outbound traffic,M1031,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Offline backups tested twice a year,M1053,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Phishing awareness and exercises,M1017,validated,library,,,Short interview (example),counter,Security team,2026-11-02,

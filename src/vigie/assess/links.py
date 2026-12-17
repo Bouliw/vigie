@@ -25,6 +25,12 @@ link never counts.
 The page exports the links and their review as a *mapping library* (JSON, or a
 CSV that opens in Excel) that the next assessment reads back with ``--links``;
 a decision follows a control by its id, or by its wording when the ids changed.
+A library has one row per link: ``control``, ``title``, ``target``, ``status``,
+``source``, ``confidence``, ``basis``, ``ref``, ``role``, then ``validated_by``,
+``validated_on`` (YYYY-MM-DD) and ``notes``. A pack's library is read the same
+way; the reader also takes the wide format of a library of control wordings (one
+row per wording, its ids in ``mitigations`` and ``techniques`` columns), as rows
+of validated links that follow the wording only.
 ``accuracy`` measures, on a questionnaire, how often the automatic links were
 kept by the review and how well they agree with the links people made.
 """
@@ -155,7 +161,11 @@ FIELDS = {
     "ref": ("ref", "where", "location", "provenance", "trace", "tracabilite"),
     "title": ("control title", "title", "wording", "intitule", "libelle"),
     "reviewer": ("reviewer", "validated by", "by", "relecteur", "valide par"),
-    "date": ("date", "reviewed on", "on"),
+    "date": ("date", "reviewed on", "validated on", "on", "valide le"),
+    "notes": ("notes", "note", "remarks", "remarques"),
+    # The wide format of a library: one row per control wording, its ids in two columns.
+    "mitigations": ("mitigations", "mitigation ids", "mesures"),
+    "techniques": ("techniques", "technique ids"),
     # More MITRE ids or names to link the control to, validated by whoever writes them.
     "add": (
         "add",
@@ -222,6 +232,7 @@ class LinkRecord:
     reviewer: str = ""
     date: str = ""
     role: str = "counter"
+    notes: str = ""
 
 
 @dataclass
@@ -256,8 +267,13 @@ def read_links(path: str | Path) -> list[LinkRecord]:
         return records_from_json(parsed, path.name)
     if path.suffix.lower() in (".xlsx", ".xlsm"):
         return records_from_workbook(data, path.name)
-    text = _decode(data)
-    return records_from_rows(_csv_rows(text), path.name)
+    return records_from_rows(read_rows(data), path.name)
+
+
+def read_rows(data: bytes) -> list[list[str]]:
+    """The rows of a CSV file Vigie may have written: cells it neutralized read back
+    unchanged (vigie.safeio)."""
+    return _csv_rows(_decode(data))
 
 
 def records_from_workbook(data: bytes, source: str = "") -> list[LinkRecord]:
@@ -308,21 +324,29 @@ def _header_columns(row: list[str]) -> dict[str, int]:
     return columns
 
 
-def records_from_rows(rows: list[list[str]], source: str = "") -> list[LinkRecord]:
+def records_from_rows(
+    rows: list[list[str]], source: str = "", library: bool = False
+) -> list[LinkRecord]:
     """The records of a table whose header (among its first 30 rows) names the control and
-    the MITRE ids, or the ids to add."""
+    the MITRE ids, or the ids to add. In a mapping library (``library``), links that do
+    not say who made them come from the library; a table in the wide format (ids in
+    ``mitigations`` and ``techniques`` columns) is read as one."""
     if not rows:
         raise LinksError(f"{source or 'the table'}: empty")
     header_index, columns = 0, _header_columns(rows[0])
     for index, row in enumerate(rows[:30]):
         found = _header_columns(row)
-        if ("control" in found or "title" in found) and ("target" in found or "add" in found):
+        ids = "target" in found or "add" in found or "mitigations" in found or "techniques" in found
+        if ("control" in found or "title" in found) and ids:
             header_index, columns = index, found
             break
     if "control" not in columns and "title" not in columns:
         raise LinksError(f"{source or 'the table'}: no column names the control")
     if "target" not in columns and "add" not in columns:
+        if "mitigations" in columns or "techniques" in columns:
+            return _wide_records(rows[header_index + 1 :], columns, source)
         raise LinksError(f"{source or 'the table'}: no column gives the MITRE id or name")
+    default_source = "library" if library else "expert"
     records: list[LinkRecord] = []
     for row in rows[header_index + 1 :]:
         if len(records) >= MAX_RECORDS:
@@ -337,7 +361,7 @@ def records_from_rows(rows: list[list[str]], source: str = "") -> list[LinkRecor
             continue
         status = status_of(cell("status")) or "validated"
         made_by = cell("source").lower()
-        made_by = made_by if made_by in LINK_SOURCES else "expert"
+        made_by = made_by if made_by in LINK_SOURCES else default_source
         confidence = _confidence(cell("confidence"))
         role = role_of(cell("role")) or "counter"
         for target in split_targets(cell("add")):
@@ -353,6 +377,7 @@ def records_from_rows(rows: list[list[str]], source: str = "") -> list[LinkRecor
                     reviewer=cell("reviewer"),
                     date=cell("date"),
                     role=role,
+                    notes=cell("notes"),
                 )
             )
         for target in split_targets(targets) if targets else []:
@@ -369,9 +394,74 @@ def records_from_rows(rows: list[list[str]], source: str = "") -> list[LinkRecor
                     reviewer=cell("reviewer"),
                     date=cell("date"),
                     role=role,
+                    notes=cell("notes"),
                 )
             )
     return records
+
+
+def _wide_records(rows: list[list[str]], columns: dict[str, int], source: str) -> list[LinkRecord]:
+    """The links of a library in the wide format: one row per control wording, its MITRE
+    ids in ``mitigations`` and ``techniques``, validated, and followed by the wording only
+    (the ``control`` column holds the wording). A ``source`` column that names no maker of
+    links says where the row came from (its ``ref``)."""
+    records: list[LinkRecord] = []
+    for row in rows:
+        if len(records) >= MAX_RECORDS:
+            raise LinksError(f"{source}: more than {MAX_RECORDS} links")
+
+        def cell(key: str, row: list[str] = row) -> str:
+            index = columns.get(key)
+            return row[index].strip() if index is not None and index < len(row) else ""
+
+        wording = cell("title") or cell("control")
+        if not wording:
+            continue
+        made_by = cell("source").lower()
+        ref = cell("ref") or ("" if made_by in LINK_SOURCES else cell("source"))
+        ids = [
+            *(m.group(1).upper() for m in MITIGATION_ID.finditer(cell("mitigations"))),
+            *(m.group(1).upper() for m in TECHNIQUE_ID.finditer(cell("techniques"))),
+        ]
+        for target in dict.fromkeys(ids):
+            records.append(
+                LinkRecord(
+                    control="",
+                    target=target,
+                    status=status_of(cell("status")) or "validated",
+                    source=made_by if made_by in LINK_SOURCES else "library",
+                    confidence=_confidence(cell("confidence")),
+                    basis=cell("basis"),
+                    ref=ref or source,
+                    title=wording,
+                    reviewer=cell("reviewer"),
+                    date=cell("date"),
+                    role=role_of(cell("role")) or "counter",
+                    notes=cell("notes"),
+                )
+            )
+    return records
+
+
+def record_rows(records: Iterable[LinkRecord]) -> list[dict[str, Any]]:
+    """Records as the rows of a mapping library (the page applies them as ``--links`` does)."""
+    return [
+        {
+            "control": record.control,
+            "title": record.title,
+            "target": record.target,
+            "status": record.status,
+            "source": record.source,
+            "confidence": record.confidence,
+            "basis": record.basis,
+            "ref": record.ref,
+            "role": record.role,
+            "validated_by": record.reviewer,
+            "validated_on": record.date,
+            "notes": record.notes,
+        }
+        for record in records
+    ]
 
 
 def split_targets(text: str) -> list[str]:
@@ -508,12 +598,21 @@ def apply(
     by_title = {
         _normalize(control.title): index for index, control in enumerate(questionnaire.controls)
     }
+    # A library of wordings also finds a control whose wording differs by plural marks or
+    # small words' accents (vigie.assess.suggest.normalize), as the page does.
+    from vigie.assess.suggest import normalize as wording_key
+
+    by_wording: dict[str, int] = {}
+    for index, control in enumerate(questionnaire.controls):
+        by_wording.setdefault(wording_key(control.title), index)
     links = [list(control.links) for control in questionnaire.controls]
     standby = [list(control.standby) for control in questionnaire.controls]
     for record in records:
-        index = by_id.get(record.control)
+        index = by_id.get(record.control) if record.control else None
         if index is None and record.title:
             index = by_title.get(_normalize(record.title))
+            if index is None:
+                index = by_wording.get(wording_key(record.title))
         if index is None:
             report.unmatched.append(record.control or record.title)
             continue
@@ -569,6 +668,9 @@ def apply(
                 basis,
                 record.ref or "links file",
                 record.role,
+                validated_by=record.reviewer[:MAX_NOTE],
+                validated_on=record.date[:MAX_NOTE],
+                notes=record.notes[:MAX_NOTE],
             )
         )
     controls = [
@@ -585,7 +687,14 @@ def _reviewed(link: Link, record: LinkRecord, basis: str) -> Link:
     notes = [part for part in link.basis.split("; ") if part] if link.basis else []
     if note not in notes and len(notes) < MAX_NOTES:
         notes.append(note[:MAX_NOTE])
-    return replace(link, status=record.status, basis="; ".join(notes))
+    return replace(
+        link,
+        status=record.status,
+        basis="; ".join(notes),
+        validated_by=record.reviewer[:MAX_NOTE] or link.validated_by,
+        validated_on=record.date[:MAX_NOTE] or link.validated_on,
+        notes=record.notes[:MAX_NOTE] or link.notes,
+    )
 
 
 def add_automatic(questionnaire: Questionnaire, proposals: dict[str, list[Link]]) -> Questionnaire:
@@ -693,6 +802,52 @@ def _is_unmapped_warning(warning: str, controls: set[str]) -> bool:
     return any(f"control {control_id} maps to no " in warning for control_id in controls)
 
 
+def link_questionnaire(
+    questionnaire: Questionnaire,
+    records: list[LinkRecord],
+    knowledge: Any,
+    *,
+    proposals: bool,
+    references: bool = True,
+    words: dict[str, Any] | None = None,
+) -> tuple[Questionnaire, Applied]:
+    """Every link of a questionnaire, in the order of trust: the techniques it names in
+    words, people's links (links files, mapping libraries), the official mappings of the
+    framework controls it cites, then, with ``proposals``, Vigie's reading of the wording
+    (``words``: the words to look for, see :func:`vigie.assess.suggest.suggest`)."""
+    from vigie.assess.suggest import map_questionnaire
+
+    questionnaire = resolve_named(questionnaire, knowledge)
+    applied = Applied()
+    if records:
+        questionnaire, applied = apply(questionnaire, records, knowledge)
+    if references:
+        questionnaire = add_automatic(questionnaire, reference_links(questionnaire))
+    if proposals:
+        questionnaire, _ = map_questionnaire(questionnaire, set(knowledge.mitigations), words)
+    return settle(questionnaire), applied
+
+
+def wording_suggestions(questionnaire: Questionnaire) -> dict[str, list[dict[str, Any]]]:
+    """The mitigations Vigie read from each control's wording, that count, by control id."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for control in questionnaire.controls:
+        wording = [link for link in control.links if link.source == "wording" and link.active]
+        if wording:
+            found[control.id] = [suggestion_of(link) for link in wording]
+    return found
+
+
+def suggestion_of(link: Link) -> dict[str, Any]:
+    """A wording link as the suggestion it came from: "likely from the words: a, b"."""
+    confidence, _, words = link.basis.partition(" from the words: ")
+    return {
+        "mitigation": link.target,
+        "confidence": confidence or "possible",
+        "terms": [word for word in words.split(", ") if word],
+    }
+
+
 # ------------------------------------------------------------------ library
 
 
@@ -716,6 +871,9 @@ def library(
                     "basis": link.basis,
                     "ref": link.ref,
                     "role": link.role,
+                    "validated_by": link.validated_by,
+                    "validated_on": link.validated_on,
+                    "notes": link.notes,
                     "counts": link.active and not aside,
                 }
             )
@@ -739,6 +897,9 @@ LIBRARY_COLUMNS = (
     "basis",
     "ref",
     "role",
+    "validated_by",
+    "validated_on",
+    "notes",
 )
 
 
@@ -930,8 +1091,14 @@ __all__ = [
     "apply",
     "library",
     "library_csv",
+    "link_questionnaire",
     "read_links",
+    "read_rows",
+    "record_rows",
+    "records_from_rows",
     "resolve",
     "resolve_named",
     "settle",
+    "suggestion_of",
+    "wording_suggestions",
 ]

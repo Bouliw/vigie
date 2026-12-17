@@ -18,22 +18,18 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from vigie.assess.engine import assess
 from vigie.assess.knowledge import default_knowledge
+from vigie.assess.links import link_questionnaire, wording_suggestions
 from vigie.assess.offense import ai_offense
 from vigie.assess.questionnaire import Questionnaire, generic
 from vigie.assess.render import render_html, script_hashes
-from vigie.assess.suggest import (
-    map_questionnaire,
-    merge_keywords,
-    normalized_keywords,
-    proposals,
-    raw_keywords,
-)
+from vigie.assess.suggest import merge_keywords, normalized_keywords, raw_keywords
 from vigie.packs import Pack, Preset
+from vigie.timeutils import UTC
 
 ROBOTS = "User-agent: *\nDisallow: /\n"
 
@@ -84,8 +80,9 @@ def build(
     """Write the site to ``output``: index.html, its headers, robots.txt and a manifest.
 
     A pack's questionnaire whose controls name no MITRE id is mapped as ``vigie
-    assess`` maps it: through the pack's library of validated mappings first, then
-    from the controls' words.
+    assess`` maps it: through the pack's mapping library first, then from the
+    controls' words. The page applies the pack's library to the questionnaires it
+    reads, too.
     """
     from vigie import __version__
 
@@ -98,23 +95,24 @@ def build(
     profile = None
     if preset is not None and (preset.sector or preset.groups):
         profile = knowledge.profile(preset.sector, list(preset.groups))
-    mapped = []
-    if any(not control.maps_to_something for control in base.controls):
-        words = (
-            normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
-            if pack is not None and pack.keywords
-            else None
-        )
-        library = pack.library if pack is not None else None
-        base, mapped = map_questionnaire(base, set(knowledge.mitigations), library, words)
+    words = (
+        normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
+        if pack is not None and pack.keywords
+        else None
+    )
+    base, _ = link_questionnaire(
+        base,
+        list(pack.library) if pack is not None else [],
+        default_knowledge(),
+        proposals=any(not control.maps_to_something for control in base.controls),
+        words=words,
+    )
     assessment = assess(
         base, knowledge, profile=profile, rule=preset.rule if preset is not None else "strongest"
     )
-    assessment.suggested = proposals(mapped)
-    assessment.validated = {
-        item.control.id: item.validated for item in mapped if item.validated is not None
-    }
-    html = render_html(assessment, knowledge, pack=pack, mode="web")
+    assessment.suggested = wording_suggestions(base)
+    lang = pack.lang if pack is not None and pack.lang else "en"
+    html = render_html(assessment, knowledge, lang=lang, pack=pack, mode="web")
     csp = content_security_policy(html)
     output.mkdir(parents=True, exist_ok=True)
     index = output / "index.html"

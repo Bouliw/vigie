@@ -46,11 +46,11 @@ from vigie.assess.knowledge import (
     default_knowledge,
     parent_id,
 )
-from vigie.assess.library import MappingLibrary
+from vigie.assess.links import LinkRecord, link_questionnaire, wording_suggestions
 from vigie.assess.offense import ai_offense, is_ai_offense
 from vigie.assess.questionnaire import Control, Questionnaire, QuestionnaireError
 from vigie.assess.render import summary_dict, to_dict
-from vigie.assess.suggest import map_questionnaire, proposals, suggest
+from vigie.assess.suggest import normalize, suggest
 from vigie.atlas import default_atlas_data
 from vigie.attack import default_attack_data
 from vigie.schemas import ASSESSMENT_FORMAT, ASSESSMENT_SUMMARY_FORMAT, schema
@@ -706,9 +706,9 @@ MAP_VALIDATED: dict[str, Any] = _fixed(
     {
         "by": _string("Who validated the mapping."),
         "on": _string("When, YYYY-MM-DD; empty when not recorded."),
-        "source": _string("The questionnaire it was validated for."),
+        "source": _string("Where the library row came from (its ref)."),
     },
-    "Present only when the mapping comes from the library of mappings a person checked.",
+    "Present only when the mapping comes from a mapping library (a pack's, or --mappings).",
 )
 MAP_CONTROL: dict[str, Any] = _fixed(
     {
@@ -838,8 +838,8 @@ class Toolbox:
     """The five tools, bound to the folders files may be read from."""
 
     sandbox: Sandbox = field(default_factory=Sandbox)
-    # A team's validated mappings and extra words (from a pack, or --mappings).
-    library: MappingLibrary | None = None
+    # A team's mapping library and extra words (from a pack, or --mappings).
+    library: tuple[LinkRecord, ...] = ()
     words: dict[str, Any] | None = None
     _tools: list[Tool] = field(init=False, repr=False)
 
@@ -952,25 +952,42 @@ class Toolbox:
         )
         return data, text
 
+    def _validated(self) -> tuple[dict[str, list[LinkRecord]], dict[str, list[LinkRecord]]]:
+        """The library's validated counter-measures, by control id and by wording."""
+        by_id: dict[str, list[LinkRecord]] = {}
+        by_wording: dict[str, list[LinkRecord]] = {}
+        for record in self.library:
+            if record.status != "validated" or record.role != "counter":
+                continue
+            if record.control:
+                by_id.setdefault(record.control, []).append(record)
+            if record.title and normalize(record.title):
+                by_wording.setdefault(normalize(record.title), []).append(record)
+        return by_id, by_wording
+
     def map_controls(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         known = default_knowledge().mitigations
         results = []
         validated = 0
+        by_id, by_wording = self._validated()
         for number, item in enumerate(args["controls"], start=1):
             control_id, text = (
                 (f"C{number}", item) if isinstance(item, str) else (item.get("id"), item["text"])
             )
             control_id = control_id or f"C{number}"
-            entry = self.library.lookup(text) if self.library else None
-            if entry is not None:
+            rows = (by_id.get(control_id) if isinstance(item, dict) else None) or by_wording.get(
+                normalize(text), []
+            )
+            if rows:
                 validated += 1
+                targets = list(dict.fromkeys(row.target for row in rows))
                 results.append(
                     {
                         "id": control_id,
                         "validated": {
-                            "by": entry.validated_by,
-                            "on": entry.validated_on,
-                            "source": entry.source,
+                            "by": rows[0].reviewer,
+                            "on": rows[0].date,
+                            "source": rows[0].ref,
                         },
                         "mitigations": [
                             {
@@ -981,10 +998,12 @@ class Toolbox:
                                 "confidence": "validated",
                                 "terms": [],
                             }
-                            for m in entry.mitigations
+                            for m in targets
                             if m in known
                         ],
-                        "techniques": _technique_refs(entry.techniques),
+                        "techniques": _technique_refs(
+                            tuple(t for t in targets if t not in known and not t.startswith("M"))
+                        ),
                     }
                 )
                 continue
@@ -1117,12 +1136,16 @@ class Toolbox:
             raise ToolError("give the questionnaire as controls (inline) or as path, one of them")
         scale = args.get("scale")
         mapping = bool(args.get("map", False))
+        # A control the mapping library knows needs no MITRE column either.
+        unmapped_ok = mapping or bool(self.library)
         if "controls" in args:
-            questionnaire = _inline(args["controls"], scale, mapping)
+            questionnaire = _inline(args["controls"], scale, unmapped_ok)
         else:
             name, data = self.sandbox.read(args["path"])
             try:
-                questionnaire = questionnaires.parse_bytes(data, name, scale, unmapped_ok=mapping)
+                questionnaire = questionnaires.parse_bytes(
+                    data, name, scale, unmapped_ok=unmapped_ok
+                )
             except QuestionnaireError as exc:
                 hint = (
                     "; set map to true to propose mitigations from the wording"
@@ -1133,12 +1156,15 @@ class Toolbox:
         if args.get("title"):
             questionnaire.title = args["title"]
         knowledge = _knowledge(args)
-        suggested: dict[str, list[dict[str, Any]]] = {}
-        if mapping:
-            questionnaire, mapped = map_questionnaire(
-                questionnaire, set(knowledge.mitigations), self.library, self.words
-            )
-            suggested = proposals(mapped)
+        # As vigie assess links it: the library first, then, with map, the wording.
+        questionnaire, _ = link_questionnaire(
+            questionnaire,
+            list(self.library),
+            default_knowledge(),
+            proposals=mapping,
+            words=self.words,
+        )
+        suggested = wording_suggestions(questionnaire)
         if not any(control.maps_to_something for control in questionnaire.controls):
             raise ToolError(
                 "no control names a MITRE mitigation or technique"

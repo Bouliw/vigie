@@ -1,11 +1,12 @@
 """Packs: a team's own settings for Vigie, made of data only.
 
 A team that uses Vigie in its own engagements needs more than the generic
-questionnaire: its colors and logo on the client report, its PowerPoint
-template, the interface in its language, the questionnaires it interviews
-with, the mappings to MITRE its experts have already checked, and the settings
-it uses for a given kind of assessment. A pack carries all of that, so the core
-of Vigie stays the same for everyone.
+questionnaire: its colors, font and logo on the app, the reports, the assessment
+page and the client report, its PowerPoint template, the interface in its
+language or in its own words, the questionnaires it interviews with, the mappings
+to MITRE its experts have already checked, and the settings it uses for a given
+kind of assessment. A pack carries all of that, so the core of Vigie stays the
+same for everyone. Vigie ships none.
 
 A pack is a folder, or a .zip of that folder, with ``vigie-pack.json`` at its
 root::
@@ -17,7 +18,7 @@ root::
       "version": "1.0.0",
       "description": "...",
       "default_locale": "fr",
-      "locales": {"fr": "locales/fr.json"},
+      "locales": {"fr": "locales/fr.json", "de": "locales/de.json"},
       "theme": "theme/theme.json",
       "questionnaires": [{"id": "...", "title": "...", "file": "questionnaires/x.csv"}],
       "mappings": ["mappings/library.csv"],
@@ -27,17 +28,32 @@ root::
       "downloads": [{"title": "...", "file": "downloads/interview.xlsx"}]
     }
 
-Every entry but ``pack_format``, ``id`` and ``name`` is optional. A pack holds
-no code: Vigie reads JSON, CSV, Excel, PNG and PowerPoint files from it, checks
-each one, and never runs anything. Paths are relative to the root and stay
-inside it; a .zip may not hold links, absolute paths or ``..``, and the sizes of
-the pack, of each file and of what a .zip expands to are capped. Each file is
-read once, and what the pack uses counts against one budget, a file named twice
-counting twice: what a pack puts in a page stays within the same cap.
+Every entry but ``pack_format``, ``id`` and ``name`` is optional:
+
+- ``theme`` (a file of the pack, or the same object inline) dresses the pages and
+  the client report: see :mod:`vigie.packs.theme`;
+- ``default_locale`` is the language the pages open in, until ``--lang`` or the
+  user picks another;
+- ``locales`` maps a language to a file of texts, by the keys of Vigie's own
+  catalogs (``vigie pack messages`` lists them, with their English): a language
+  Vigie has (``en``, ``fr``) takes the pack's wording where it gives one, and a
+  new language falls back to English for what it leaves out;
+- ``mappings`` are mapping libraries, as ``vigie assess --links`` reads them
+  (:mod:`vigie.assess.links`): their links come before any word is read.
+
+A pack holds no code: Vigie reads JSON, CSV, Excel, PNG, SVG, JPEG and PowerPoint
+files from it, checks each one, and never runs anything. Paths are relative to the
+root and stay inside it; a .zip may not hold links, absolute paths or ``..``, and
+the sizes of the pack, of each file and of what a .zip expands to are capped. Each
+file is read once, and what the pack uses counts against one budget, a file named
+twice counting twice: what a pack puts in a page stays within the same cap.
 
 Vigie uses the pack given with ``--pack``, else the one named by the
-``VIGIE_PACK`` environment variable, else the one bundled in an app (the
-``vigie_pack`` folder next to the program).
+``VIGIE_PACK`` environment variable, else a ``pack`` folder (or ``pack.zip``) in
+its data folder, else the one bundled in an app (the ``vigie_pack`` folder next to
+the program). A pack in the data folder that cannot be used is left aside with a
+warning, so that a bad file there never stops Vigie; the others stop it with the
+reason.
 """
 
 from __future__ import annotations
@@ -54,14 +70,27 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from markupsafe import Markup
+
+from vigie import i18n
 from vigie.assess import questionnaire as questionnaires
 from vigie.assess.knowledge import default_knowledge, sector_key
-from vigie.assess.library import LibraryError, MappingLibrary, parse_library
+from vigie.assess.links import LinkRecord, LinksError, records_from_rows
 from vigie.assess.questionnaire import ZIP_ERRORS
-from vigie.packs.theme import ThemeError, check_theme, default_theme
+from vigie.packs.theme import (
+    ThemeError,
+    check_theme,
+    contrast_warnings,
+    default_theme,
+    page_css,
+    report_theme,
+)
+from vigie.userdirs import data_dir
 
 PACK_FORMAT = 1
 MANIFEST = "vigie-pack.json"
+# The manifest of an earlier, unreleased design: refused with how to convert it.
+OLD_MANIFEST = "pack.json"
 ENVIRONMENT = "VIGIE_PACK"
 BUNDLED = "vigie_pack"
 MAX_PACK_BYTES = 60 * 1024 * 1024  # the whole pack, expanded
@@ -85,9 +114,8 @@ DOWNLOAD_TYPES = {
 
 ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 LANG = re.compile(r"^[a-z]{2,3}(?:-[A-Z]{2})?$")
+MAX_LOCALE_NAME = 40
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$")
-PLACEHOLDER = re.compile(r"\{(\w+)\}")
-PARAGRAPH_KEY = re.compile(r"^[a-z]+(?:\.[a-z]+)+$")
 
 
 class PackError(ValueError):
@@ -145,17 +173,42 @@ class Pack:
     version: str = ""
     description: str = ""
     default_locale: str = ""
-    locales: dict[str, dict[str, str]] = field(default_factory=dict)
+    # language -> catalog key -> text (a plural is {"one": ..., "other": ...})
+    locales: dict[str, dict[str, Any]] = field(default_factory=dict)
+    locale_names: dict[str, str] = field(default_factory=dict)  # language -> its own name
     theme: dict[str, Any] = field(default_factory=default_theme)
     questionnaires: tuple[PackQuestionnaire, ...] = ()
-    library: MappingLibrary = field(default_factory=MappingLibrary)
+    library: tuple[LinkRecord, ...] = ()
     keywords: dict[str, Any] | None = None
     presets: tuple[Preset, ...] = ()
     downloads: tuple[Download, ...] = ()
     warnings: tuple[str, ...] = ()
 
+    @property
+    def lang(self) -> str | None:
+        """The language the pages open in, when the pack names one."""
+        return self.default_locale or None
+
     def questionnaire(self, questionnaire_id: str) -> PackQuestionnaire | None:
         return next((q for q in self.questionnaires if q.id == questionnaire_id), None)
+
+    def css(self) -> str:
+        """The style sheet that applies the pack to the pages, after their own tokens."""
+        return page_css(self.theme)
+
+    def template_values(self) -> dict[str, Any]:
+        page = self.theme["page"]
+        return {
+            # Checked values only (colors and font names by pattern): safe in <style>.
+            "pack_css": Markup(self.css()),
+            "pack_logo": page["logo"] or None,
+            "pack_logo_dark": page["logo_dark"] or page["logo"] or None,
+            "pack_name": self.name,
+        }
+
+    def report_theme(self) -> dict[str, Any]:
+        """The theme of the client report, as the assessment page reads it."""
+        return report_theme(self.theme)
 
     def describe(self) -> dict[str, Any]:
         """What the page shows of the pack (no file content)."""
@@ -174,6 +227,26 @@ class Pack:
             "library": len(self.library),
             "warnings": list(self.warnings),
         }
+
+
+NO_PACK_VALUES: dict[str, Any] = {
+    "pack_css": "",
+    "pack_logo": None,
+    "pack_logo_dark": None,
+    "pack_name": "",
+}
+
+
+def template_values(pack: Pack | None) -> dict[str, Any]:
+    """What the templates of the pages take from a pack: its style sheet, logos and name."""
+    return pack.template_values() if pack else dict(NO_PACK_VALUES)
+
+
+def texts_of(pack: Pack | None) -> dict[str, Any]:
+    """The arguments of :class:`vigie.i18n.Texts` that layer a pack's texts over Vigie's."""
+    if pack is None:
+        return {}
+    return {"extra": pack.locales, "names": pack.locale_names}
 
 
 # --------------------------------------------------------------------------- reading
@@ -344,6 +417,15 @@ def load_pack(path: str | Path) -> Pack:
     """Read and check the pack at ``path`` (a folder or a .zip)."""
     path = Path(path).expanduser()
     if path.is_dir():
+        if not (path / MANIFEST).exists() and (path / OLD_MANIFEST).is_file():
+            raise PackError(
+                f"{path}: this folder holds a {OLD_MANIFEST}, which Vigie no longer reads. Write "
+                f"a {MANIFEST} instead: "
+                '{"pack_format": 1, "id": "my-pack", "name": <its name>, '
+                '"default_locale": <its lang>, "theme": {"light": ..., "dark": ..., '
+                '"font": ..., "logo": ..., "logo_dark": ...}}, with the same values '
+                "(see docs/packs.md)"
+            )
         files: _Files = _Folder(path)
     elif path.is_file():
         files = _Zip(path)
@@ -398,12 +480,20 @@ class _Reader:
         }
         for key in sorted(set(m) - known):
             self.warnings.append(f"{MANIFEST}: unknown entry {key!r} ignored")
-        locales = self._locales(m.get("locales", {}))
+        locales, names = self._locales(m.get("locales", {}))
         default_locale = m.get("default_locale", "")
-        if default_locale and default_locale != "en" and default_locale not in locales:
-            raise PackError(f"{MANIFEST}: default_locale {default_locale!r} has no locale file")
+        if default_locale and (
+            not isinstance(default_locale, str)
+            or (default_locale not in i18n.LANGS and default_locale not in locales)
+        ):
+            raise PackError(
+                f"{MANIFEST}: default_locale {default_locale!r} is neither a language of Vigie "
+                f"({', '.join(i18n.LANGS)}) nor one of the pack's locales"
+            )
         questionnaires_ = self._questionnaires(m.get("questionnaires", []))
         presets = self._presets(m.get("presets", []), {q.id for q in questionnaires_})
+        theme = self._theme(m.get("theme"))
+        self.warnings.extend(f"theme: {warning}" for warning in contrast_warnings(theme))
         return Pack(
             id=pack_id,
             name=name,
@@ -411,7 +501,8 @@ class _Reader:
             description=self._text(m.get("description", ""), "description", 600),
             default_locale=default_locale,
             locales=locales,
-            theme=self._theme(m.get("theme")),
+            locale_names=names,
+            theme=theme,
             questionnaires=questionnaires_,
             library=self._library(m.get("mappings", [])),
             keywords=self._keywords(m.get("keywords")),
@@ -440,58 +531,69 @@ class _Reader:
             raise PackError(f"{MANIFEST}: {where} has more than {MAX_ITEMS} entries")
         return value
 
-    def _locales(self, value: object) -> dict[str, dict[str, str]]:
+    def _locales(self, value: object) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+        """Each language's texts, by the keys of Vigie's catalogs, checked as the catalogs
+        are (vigie.i18n.check_text); a text that fails is left out, with a warning."""
         if not isinstance(value, dict):
             raise PackError(f"{MANIFEST}: locales must map a language code to a file")
         if len(value) > MAX_ITEMS:
             raise PackError(f"{MANIFEST}: locales has more than {MAX_ITEMS} entries")
-        locales: dict[str, dict[str, str]] = {}
+        english = i18n.catalog(i18n.NAMESPACES)[i18n.DEFAULT_LANG]
+        locales: dict[str, dict[str, Any]] = {}
+        names: dict[str, str] = {}
         for lang, name in value.items():
-            if not isinstance(lang, str) or not LANG.match(lang) or lang == "en":
+            if not isinstance(lang, str) or not LANG.match(lang):
                 raise PackError(
-                    f"{MANIFEST}: locale {lang!r} must be a language code such as fr or pt-BR "
-                    "(English is built in)"
+                    f"{MANIFEST}: locale {lang!r} must be a language code such as fr or pt-BR"
                 )
             where = f"locales.{lang}"
             data = _json(self.files, _relative(name, where))
             if not isinstance(data, dict):
-                raise PackError(f"{name}: expected a JSON object of English text -> translation")
-            messages: dict[str, str] = {}
-            for source, target in data.items():
-                if source.startswith("_"):
-                    continue  # comments and metadata
-                if not isinstance(target, str) or not target:
-                    continue
+                raise PackError(f"{name}: expected a JSON object of text key -> text")
+            label = data.get("_name")
+            if isinstance(label, str) and 0 < len(label) <= MAX_LOCALE_NAME:
+                names[lang] = label
+            messages: dict[str, Any] = {}
+            unknown = 0
+            for key, target in data.items():
+                if key.startswith("_") or target in ("", None):
+                    continue  # comments, metadata, texts left to translate
                 if len(messages) >= MAX_MESSAGES:
-                    raise PackError(f"{name}: more than {MAX_MESSAGES} messages")
-                if len(source) > MAX_MESSAGE or len(target) > MAX_MESSAGE:
-                    self.warnings.append(f"{name}: a message longer than {MAX_MESSAGE} skipped")
+                    raise PackError(f"{name}: more than {MAX_MESSAGES} texts")
+                if key not in english:
+                    unknown += 1
                     continue
-                # A paragraph (key such as "method.path") gets its values by name; any other
-                # text must keep the placeholders of its English source.
-                if not PARAGRAPH_KEY.match(source) and set(PLACEHOLDER.findall(source)) != set(
-                    PLACEHOLDER.findall(target)
-                ):
-                    self.warnings.append(
-                        f"{name}: the translation of {source[:60]!r} does not keep its "
-                        "{placeholders}: skipped"
-                    )
+                problem = i18n.check_text(key, english[key], target, MAX_MESSAGE)
+                if problem:
+                    self.warnings.append(f"{name}: {key}: {problem}, left out")
                     continue
-                messages[source] = target
+                messages[key] = target
+            if unknown:
+                self.warnings.append(
+                    f"{name}: {unknown} key(s) that Vigie's catalogs do not have, left out "
+                    "(vigie pack messages lists the keys)"
+                )
             locales[lang] = messages
-        return locales
+        return locales, names
 
     def _theme(self, value: object) -> dict[str, Any]:
+        """The theme: a file of the pack, or the same object in the manifest."""
         if value is None:
             return default_theme()
-        name = _relative(value, "theme")
-        raw = _json(self.files, name)
+        if isinstance(value, dict):
+            name, raw = MANIFEST, value
+            where = f"{MANIFEST}: theme"
+        else:
+            name = _relative(value, "theme")
+            raw = _json(self.files, name)
+            where = name
         try:
             return check_theme(
-                raw, lambda path, limit: self.files.read(_relative(path, name), limit)
+                raw,
+                lambda path, limit: self.files.read(_relative(path, f"{where}: {path}"), limit),
             )
         except ThemeError as exc:
-            raise PackError(f"{name}: {exc}") from exc
+            raise PackError(f"{where}: {exc}") from exc
 
     def _questionnaires(self, value: object) -> tuple[PackQuestionnaire, ...]:
         found: list[PackQuestionnaire] = []
@@ -521,18 +623,26 @@ class _Reader:
             )
         return tuple(found)
 
-    def _library(self, value: object) -> MappingLibrary:
+    def _library(self, value: object) -> tuple[LinkRecord, ...]:
+        """The links of the pack's mapping libraries, in the format ``--links`` reads (the
+        wide format of a library, one row per control wording, too)."""
         names = [value] if isinstance(value, str) else self._list(value, "mappings")
-        library = MappingLibrary()
+        records: list[LinkRecord] = []
         for index, name in enumerate(names):
             name = _relative(name, f"mappings[{index}]")
             data = self.files.read(name)
             try:
-                library = library.merged(parse_library(_text_of(data), name))
-            except LibraryError as exc:
+                if name.lower().endswith(".json"):
+                    from vigie.assess.links import records_from_json
+
+                    records.extend(records_from_json(_json(self.files, name), name))
+                else:
+                    from vigie.assess.links import read_rows
+
+                    records.extend(records_from_rows(read_rows(data), name, library=True))
+            except LinksError as exc:
                 raise PackError(str(exc)) from exc
-        self.warnings.extend(library.warnings)
-        return library
+        return tuple(records)
 
     def _keywords(self, value: object) -> dict[str, Any] | None:
         if value is None:
@@ -657,19 +767,37 @@ def bundled_pack_path() -> Path | None:
     return path if (path / MANIFEST).is_file() else None
 
 
-def find_pack(explicit: str | Path | None = None) -> Path | None:
-    """Which pack to use: ``--pack``, then ``VIGIE_PACK``, then the bundled one."""
+def installed_pack_path() -> Path | None:
+    """The pack in Vigie's data folder: a ``pack`` folder, else a ``pack.zip``."""
+    folder = data_dir() / "pack"
+    if folder.is_dir() and ((folder / MANIFEST).exists() or (folder / OLD_MANIFEST).exists()):
+        return folder
+    archive = data_dir() / "pack.zip"
+    return archive if archive.is_file() else None
+
+
+def find_pack(explicit: str | Path | None = None) -> Pack | None:
+    """The pack to use: ``explicit`` (``--pack``), else ``VIGIE_PACK``, else the data folder's,
+    else the app's own.
+
+    A pack named by the first two, or bundled, that cannot be used raises
+    :class:`PackError`; one found in the data folder is left aside with a warning, so that
+    a bad file there never stops Vigie.
+    """
     if explicit:
-        return Path(explicit)
+        return load_pack(explicit)
     env = os.environ.get(ENVIRONMENT, "").strip()
     if env:
-        return Path(env)
-    return bundled_pack_path()
-
-
-def active_pack(explicit: str | Path | None = None) -> Pack | None:
-    path = find_pack(explicit)
-    return load_pack(path) if path else None
+        return load_pack(env)
+    installed = installed_pack_path()
+    if installed is not None:
+        try:
+            return load_pack(installed)
+        except (PackError, OSError) as exc:
+            print(f"warning: the pack in {installed} is not applied: {exc}", file=sys.stderr)
+            return None
+    bundled = bundled_pack_path()
+    return load_pack(bundled) if bundled is not None else None
 
 
 def encode(data: bytes) -> str:

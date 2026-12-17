@@ -1,30 +1,43 @@
-"""The look of the client report: colors, fonts, logo and PowerPoint template.
+"""The look of a pack: the pages' colors, font and logo, and the client report's theme.
 
-The client report (PowerPoint and PDF, built in the assessment page) and the
-page itself take their colors from a theme. Vigie has its own; a pack can give
-another one, ``theme.json``::
+A pack's ``theme`` (a file of the pack, or an object in ``vigie-pack.json``) dresses
+the pages of Vigie (the app, the HTML reports and the assessment page) and the client
+report (PowerPoint and PDF, built in the assessment page)::
 
     {
       "name": "Example",
+      "light": {"accent": "#0b5fff", "paper": "#f6f6f6", "ink": "#000000"},
+      "dark": {"accent": "#7fb0ff", "paper": "#0b1a33", "ink": "#ffffff"},
+      "font": "\\"Example Sans\\", \\"Segoe UI\\", Arial, sans-serif",
+      "logo": {"file": "theme/logo.png", "box": [828, 20, 96, 28]},
+      "logo_dark": "theme/logo-white.svg",
       "colors": {"primary": "#13212e", "accent": "#1d4f91", "facilitated": "#9f1239", ...},
       "fonts": {"heading": "Arial", "body": "Arial"},
       "min_font_pt": 10,
-      "logo": {"file": "theme/logo.png", "box": [828, 20, 96, 28]},
       "footer": "Confidential",
       "pptx": {"template": "theme/template.pptx", "layout": "Title Only",
                "title_box": [36, 24, 888, 48], "content_box": [36, 84, 888, 420]}
     }
 
-Paths are relative to the root of the pack. Boxes are ``[x, y, width, height]``
-in points on a 960 x 540 pt slide (16:9). Every value is checked: colors are
-``#rrggbb``, font names letters, digits, spaces and hyphens, ``min_font_pt`` from
-7 to 12, the logo a PNG of at most 1 MB and the template a PowerPoint file of at
-most 15 MB. What the page receives has the files inline (base64), so the page
-reads nothing from outside.
+The pages: ``light`` and ``dark`` override their design tokens (``_tokens.css.j2``) by
+name, colors only (hexadecimal, ``rgb()``/``rgba()``/``hsl()``/``hsla()``); ``font``
+replaces their text font; ``logo`` (a file name, or the object below) and
+``logo_dark`` show beside the name of Vigie: SVG, PNG or JPEG of 256 KB at most, shown
+as images, where an SVG cannot run scripts or load anything.
 
-The template's master, layouts and theme go into every client report, so what
-they keep is checked too (``check_template``): no link to a file or address
-outside the deck, no embedded object, ActiveX control or macro.
+The client report: ``colors`` are ``#rrggbb``, the status colors and the colors of the
+text written on them included; font names are letters, digits, spaces and hyphens;
+``min_font_pt`` goes from 7 to 12; ``logo`` as ``{"file", "box"}`` is a PNG placed in
+the box, and the pages show it too; the template is a PowerPoint file of at most 15 MB.
+Paths are relative to the root of the pack; boxes are ``[x, y, width, height]`` in
+points on a 960 x 540 pt slide (16:9). What the page receives has the files inline
+(base64), so the page reads nothing from outside.
+
+The template's master, layouts and theme go into every client report, so what they
+keep is checked too (``check_template``): no link to a file or address outside the
+deck, no embedded object, ActiveX control or macro. Text and background pairs that
+read below 4.5:1 (WCAG 2.1 AA), on the pages and on the report's status colors, are
+reported (``contrast_warnings``).
 """
 
 from __future__ import annotations
@@ -36,6 +49,7 @@ import re
 import struct
 import zipfile
 from collections.abc import Callable
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote
 from xml.etree import ElementTree
@@ -43,10 +57,40 @@ from xml.etree import ElementTree
 from vigie.assess.questionnaire import ZIP_ERRORS
 
 COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+# The pages' design tokens a theme may set (_tokens.css.j2).
+TOKENS = (
+    "paper", "surface", "raised", "sunken",
+    "ink", "ink-2", "muted", "line", "line-strong",
+    "accent", "accent-soft", "accent-on",
+    "heat-1", "heat-2", "heat-3", "heat-4", "heat-3-ink", "heat-4-ink",
+    "critical", "critical-soft", "critical-on",
+    "high", "high-soft", "high-on",
+    "medium", "medium-soft", "medium-on",
+    "low", "low-soft", "low-on",
+    "informational", "informational-soft", "informational-on",
+    "new", "new-soft", "beacon",
+)  # fmt: skip
+# One way only to read each color of the pages, so that a wrong value fails at once (no
+# backtracking).
+_NUMBER = r"-?(?:\d+(?:\.\d+)?|\.\d+)(?:%|deg)?"
+_SEPARATOR = r"(?:\s*[,/]\s*|\s+)"
+PAGE_COLOR = re.compile(
+    r"#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}"
+    rf"|(?:rgba?|hsla?)\(\s*{_NUMBER}(?:{_SEPARATOR}{_NUMBER}){{2,3}}\s*\)"
+)
+MAX_COLOR = 64
+PAGE_FONT = re.compile(r"[A-Za-z0-9 ,\"'\-]{1,300}")
+LOGO_TYPES = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+MAX_PAGE_LOGO_BYTES = 256 * 1024
 FONT = re.compile(r"^[A-Za-z0-9 \-]{1,64}$")
 LAYOUT = re.compile(r"^[^\x00-\x1f<>&\"]{1,80}$")
 SLIDE = (960.0, 540.0)
-MAX_LOGO_BYTES = 1024 * 1024
+MAX_LOGO_BYTES = MAX_PAGE_LOGO_BYTES  # the report's logo is the pages' too
 MAX_TEMPLATE_BYTES = 15 * 1024 * 1024
 MIN_FONT_PT = (7, 12)  # what the report's layout can hold: smaller is unreadable, larger overflows
 # A template's package, as the page reads it (_restitution.js.j2: unzip).
@@ -116,7 +160,10 @@ DEFAULT_THEME: dict[str, Any] = {
         "title_box": [36.0, 24.0, 888.0, 48.0],
         "content_box": [36.0, 84.0, 888.0, 420.0],
     },
+    # The pages: their tokens, font and logos (data: URIs), apart from the client report.
+    "page": {"light": {}, "dark": {}, "font": "", "logo": "", "logo_dark": ""},
 }
+REPORT_KEYS = ("name", "colors", "fonts", "min_font_pt", "logo", "footer", "pptx")
 
 
 class ThemeError(ValueError):
@@ -166,10 +213,27 @@ def check_theme(raw: object, read: Reader) -> dict[str, Any]:
     if not isinstance(footer, str) or len(footer) > 120 or re.search(r"[\x00-\x1f]", footer):
         raise ThemeError("footer must be one line of at most 120 characters")
     theme["footer"] = footer
+    unknown = sorted(set(raw) - {*REPORT_KEYS, "light", "dark", "font", "logo_dark"})
+    if unknown:
+        raise ThemeError(f"unknown entries: {', '.join(unknown)}")
+    page = theme["page"]
+    page["light"] = _page_colors(raw.get("light"), "light")
+    page["dark"] = _page_colors(raw.get("dark"), "dark")
+    font = raw.get("font") or ""
+    if font and (
+        not isinstance(font, str)
+        or not PAGE_FONT.fullmatch(font)
+        or font.count('"') % 2
+        or font.count("'") % 2
+    ):
+        raise ThemeError("font must be a list of font names, letters, digits and quotes only")
+    page["font"] = font
     logo = raw.get("logo")
-    if logo is not None:
+    if isinstance(logo, str):
+        page["logo"] = _page_logo(read, logo, "logo")
+    elif logo is not None:
         if not isinstance(logo, dict) or not isinstance(logo.get("file"), str):
-            raise ThemeError('logo must be {"file": "...png", "box": [x, y, w, h]}')
+            raise ThemeError('logo must be a file name, or {"file": "...png", "box": [x, y, w, h]}')
         data = read(logo["file"], MAX_LOGO_BYTES)
         width, height = png_size(data)
         theme["logo"] = {
@@ -177,6 +241,11 @@ def check_theme(raw: object, read: Reader) -> dict[str, Any]:
             "box": _box(logo.get("box"), "logo.box"),
             "pixels": [width, height],
         }
+        page["logo"] = "data:image/png;base64," + theme["logo"]["png"]
+    if raw.get("logo_dark") not in (None, ""):
+        if not isinstance(raw["logo_dark"], str):
+            raise ThemeError("logo_dark must be a file name")
+        page["logo_dark"] = _page_logo(read, raw["logo_dark"], "logo_dark")
     pptx = raw.get("pptx", {})
     if not isinstance(pptx, dict):
         raise ThemeError("pptx must be an object")
@@ -325,3 +394,151 @@ def png_size(data: bytes) -> tuple[int, int]:
     if not (0 < width <= 4096 and 0 < height <= 4096):
         raise ThemeError("the logo must be at most 4096 x 4096 pixels")
     return width, height
+
+
+def _page_colors(raw: object, where: str) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ThemeError(f"{where} must be an object of colors")
+    out = {}
+    for name, value in raw.items():
+        if name not in TOKENS:
+            raise ThemeError(f"{where}: unknown token {name!r}; known: {', '.join(TOKENS)}")
+        if (
+            not isinstance(value, str)
+            or len(value) > MAX_COLOR
+            or not PAGE_COLOR.fullmatch(value.strip())
+        ):
+            raise ThemeError(f"{where}.{name}: {value!r} is not a color (#rrggbb, rgb(), hsl())")
+        out[name] = value.strip()
+    return out
+
+
+def _page_logo(read: Reader, name: str, where: str) -> str:
+    """A logo for the pages, as a data: URI: SVG, PNG or JPEG of 256 KB at most."""
+    kind = LOGO_TYPES.get(PurePosixPath(name).suffix.lower())
+    if kind is None:
+        raise ThemeError(f"{where}: only SVG, PNG and JPEG logos are shown")
+    data = read(name, MAX_PAGE_LOGO_BYTES)
+    if kind == "image/png":
+        png_size(data)
+    return f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def page_css(theme: dict[str, Any]) -> str:
+    """The style sheet that applies a theme to the pages, after their own tokens."""
+    page = theme.get("page") or {}
+    out = []
+    light = _declarations(page.get("light") or {})
+    if page.get("font"):
+        light += f"\n  --font: {page['font']};"
+    if light:
+        out.append(f":root {{{light}\n}}")
+    dark = _declarations(page.get("dark") or {})
+    if dark:
+        system = ':root:not([data-theme="light"])'
+        out.append(f"@media (prefers-color-scheme: dark) {{\n{system} {{{dark}\n}}\n}}")
+        out.append(f':root[data-theme="dark"] {{{dark}\n}}')
+    return "\n".join(out)
+
+
+def _declarations(tokens: dict[str, str]) -> str:
+    return "".join(f"\n  --{name}: {value};" for name, value in tokens.items())
+
+
+def report_theme(theme: dict[str, Any]) -> dict[str, Any]:
+    """The part of a theme the client report reads (the pages' part stays in the HTML)."""
+    return {key: theme[key] for key in REPORT_KEYS}
+
+
+# --- Contrast ------------------------------------------------------------------------
+
+# The pages' default tokens that the pairs below read (_tokens.css.j2).
+_PAGE_DEFAULTS = {
+    "light": {"paper": "#f1f4f7", "surface": "#ffffff", "ink": "#13212e", "muted": "#5a6b7c",
+              "accent": "#1d4f91", "accent-on": "#ffffff"},
+    "dark": {"paper": "#0d1721", "surface": "#132130", "ink": "#e4eaf0", "muted": "#93a4b5",
+             "accent": "#8db8f2", "accent-on": "#0d1721"},
+}  # fmt: skip
+# Text and its background, checked for a contrast of at least 4.5:1 (WCAG 2.1 AA).
+PAGE_PAIRS = (("ink", "paper"), ("ink", "surface"), ("muted", "surface"), ("accent-on", "accent"))
+# The client report: its text on its paper, and the text written on each status color.
+REPORT_PAIRS = (
+    ("ink", "paper"),
+    ("muted", "paper"),
+    *((f"{status}_text", status) for status in STATUSES),
+)
+
+
+def _rgba(value: str) -> tuple[float, float, float, float] | None:
+    value = value.strip()
+    if value.startswith("#"):
+        digits = value[1:]
+        if len(digits) in (3, 4):
+            digits = "".join(c * 2 for c in digits)
+        alpha = int(digits[6:8], 16) / 255 if len(digits) == 8 else 1.0
+        return int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16), alpha
+    match = re.match(r"rgba?\(([^)]*)\)", value)
+    if not match:
+        return None  # hsl(): not checked
+    parts = [p for p in re.split(r"[,/ ]+", match.group(1).strip()) if p]
+    try:
+        nums = [float(p.rstrip("%")) * (2.55 if p.endswith("%") else 1) for p in parts[:3]]
+        alpha = (
+            float(parts[3].rstrip("%")) / (100 if parts[3].endswith("%") else 1)
+            if len(parts) > 3
+            else 1.0
+        )
+    except (ValueError, IndexError):
+        return None
+    return nums[0], nums[1], nums[2], alpha
+
+
+def _over(
+    top: tuple[float, float, float, float], below: tuple[float, float, float]
+) -> tuple[float, float, float]:
+    a = top[3]
+    return tuple(top[i] * a + below[i] * (1 - a) for i in range(3))  # type: ignore[return-value]
+
+
+def _luminance(rgb: tuple[float, float, float]) -> float:
+    def channel(c: float) -> float:
+        c = c / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (channel(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(text: str, background: str, base: str = "#ffffff") -> float | None:
+    """The WCAG contrast ratio of ``text`` on ``background`` (transparency over ``base``)."""
+    bottom, bg, fg = _rgba(base), _rgba(background), _rgba(text)
+    if not (bottom and bg and fg):
+        return None
+    solid_bg = _over(bg, bottom[:3])
+    solid_fg = _over(fg, solid_bg)
+    hi, lo = sorted((_luminance(solid_fg), _luminance(solid_bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def contrast_warnings(theme: dict[str, Any]) -> list[str]:
+    """The text and background pairs of a theme that read below 4.5:1: the pages' in both
+    modes, and the client report's, status colors included."""
+    out = []
+    page = theme.get("page") or {}
+    for mode in ("light", "dark"):
+        tokens = {**_PAGE_DEFAULTS[mode], **(page.get(mode) or {})}
+        base = tokens["paper"] if _rgba(tokens["paper"]) else "#ffffff"
+        for text, background in PAGE_PAIRS:
+            ratio = contrast(tokens[text], tokens[background], base)
+            if ratio is not None and ratio < 4.5:
+                out.append(f"{mode}: {text} on {background} reads at {ratio:.1f}:1 (4.5:1 needed)")
+    colors = theme["colors"]
+    for text, background in REPORT_PAIRS:
+        ratio = contrast(colors[text], colors[background], colors["paper"])
+        if ratio is not None and ratio < 4.5:
+            out.append(
+                f"client report: {text} on {background} reads at {ratio:.1f}:1 (4.5:1 needed)"
+            )
+    return out

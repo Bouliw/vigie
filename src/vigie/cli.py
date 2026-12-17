@@ -61,7 +61,7 @@ from vigie.atlas.context import render_text, technique_context
 from vigie.attack import default_attack_data
 from vigie.collect import detect_format
 from vigie.demo import DEMO_LOGS, DEMO_YEAR, DEMOS, Demo, demo_for
-from vigie.i18n import LANGS
+from vigie.i18n import LANGS, normalize_lang
 from vigie.models import LEVELS
 from vigie.packs import Pack, PackError, Preset, find_pack
 from vigie.parsers import unifiedlog
@@ -555,9 +555,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--lang",
-        choices=LANGS,
-        help="language the page and the Markdown summary are written in, en or fr "
-        "(default: the brand pack's, else en); the page can switch language itself, MITRE "
+        metavar="LANG",
+        help="language the page and the Markdown summary are written in: en, fr, or one a "
+        "pack adds (default: the pack's, else en); the page can switch language itself, MITRE "
         "texts stay in English unless asked for in French on the page",
     )
     _pack_argument(evaluate)
@@ -602,11 +602,12 @@ def _parser() -> argparse.ArgumentParser:
     pack_check.add_argument(
         "--strict",
         action="store_true",
-        help="also fail on warnings and on text of the page a locale leaves in English",
+        help="also fail on warnings, and on texts neither Vigie nor a locale of the pack "
+        "translates",
     )
     pack_messages = pack_commands.add_parser(
         "messages",
-        help="write the English text of the page, to translate (JSON: English -> translation)",
+        help="write the texts a pack can give, to translate or reword (JSON: key -> text)",
     )
     pack_messages.add_argument("output", type=Path, help="the JSON file to write")
     pack_messages.add_argument(
@@ -712,8 +713,9 @@ def _parser() -> argparse.ArgumentParser:
         "--mappings",
         action="append",
         type=Path,
-        metavar="CSV",
-        help="a library of validated mappings: the tools take them before mapping from words",
+        metavar="FILE",
+        help="a mapping library, as vigie assess --links reads it: the tools take its links "
+        "before mapping from words; repeatable",
     )
     _pack_argument(server)
     server.set_defaults(handler=_mcp)
@@ -760,12 +762,11 @@ def _plain_argument(parser: argparse.ArgumentParser) -> None:
 def _report_lang_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--lang",
-        choices=LANGS,
-        help="language the HTML report is written in, en or fr (default: the brand pack's, "
-        "else en); the page can switch language itself",
+        metavar="LANG",
+        help="language the HTML report is written in: en, fr, or one a pack adds (default: "
+        "the pack's, else en); the page can switch language itself",
     )
     _pack_argument(parser)
-
 
 
 MCP_HINT = 'vigie: vigie mcp needs the MCP SDK 2.x: pip install "vigie[mcp]"'
@@ -787,20 +788,18 @@ def _mcp(args: argparse.Namespace) -> int:
     from vigie.mcp_server import serve
 
     pack = _pack(args.pack)
-    library = MappingLibrary()
-    if pack is not None:
-        library = library.merged(pack.library)
-    if args.mappings:
+    library: list[LinkRecord] = list(pack.library) if pack is not None else []
+    for path in args.mappings or []:
         try:
-            library = library.merged(load_libraries(args.mappings))
-        except LibraryError as exc:
+            library.extend(read_links(path))
+        except LinksError as exc:
             raise UsageError(f"--mappings: {exc}") from exc
     words = (
         normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
         if pack is not None and pack.keywords
         else None
     )
-    return serve(folders, library or None, words)
+    return serve(folders, tuple(library), words)
 
 
 def _mcp_sdk_supported() -> bool:
@@ -1325,6 +1324,10 @@ def _assess(args: argparse.Namespace) -> int:
             profile = knowledge.profile(args.sector or "", names)
         except ProfileError as exc:
             raise UsageError(str(exc)) from exc
+    # The pack's mapping library first: links files given here review or extend it.
+    library: list[LinkRecord] = list(pack.library) if pack is not None else []
+    if library:
+        trace.rules["pack mapping library"] = f"{pack.id} {pack.version}: {len(library)} links"
     records: list[LinkRecord] = []
     for path in args.links or []:
         try:
@@ -1335,8 +1338,22 @@ def _assess(args: argparse.Namespace) -> int:
     if args.no_references:
         # Official mappings stay out, also as decisions kept in a mapping library.
         records = [record for record in records if record.source != "reference"]
+        library = [record for record in library if record.source != "reference"]
+    # A pack's own words for the wording rules, added to Vigie's.
+    words = (
+        normalized_keywords(merge_keywords(raw_keywords(), pack.keywords))
+        if pack is not None and pack.keywords
+        else None
+    )
     questionnaire = _link_questionnaire(
-        console, questionnaire, records, full, args.map, references=not args.no_references
+        console,
+        questionnaire,
+        records,
+        full,
+        args.map,
+        references=not args.no_references,
+        words=words,
+        library=library,
     )
     if not args.no_references and any(
         link.source == "reference"
@@ -1363,6 +1380,8 @@ def _assess(args: argparse.Namespace) -> int:
             args.map,
             quiet=True,
             references=not args.no_references,
+            words=words,
+            library=library,
         )
         for warning in baseline.warnings:
             console.print(f"warning: baseline: {printable(warning)}", err=True)
@@ -1433,21 +1452,22 @@ def _assess(args: argparse.Namespace) -> int:
         safeio.write_text(path, "\ufeff" + _mapped_csv(questionnaire, suggested))
         written.append(path)
         _mapping_summary(console, questionnaire, suggested)
-    if args.map or args.links:
+    if args.map or args.links or library:
         path = args.output / "mapping-library.json"
-        library = links_library(
+        exported = links_library(
             questionnaire,
             generated_by=f"Vigie {assessment.vigie_version}",
             digest=next((i.sha256 for i in trace.inputs if i.role == "questionnaire"), ""),
         )
-        safeio.write_text(path, json.dumps(library, indent=2, ensure_ascii=False) + "\n")
+        safeio.write_text(path, json.dumps(exported, indent=2, ensure_ascii=False) + "\n")
         written.append(path)
     for fmt in formats:
         path = args.output / f"assessment.{fmt}"
         # The page and the summary are written in the chosen language; the JSON is data.
         render = ASSESS_RENDERERS[fmt]
         if fmt == "html":
-            text = render(assessment, lang=lang, pack=pack)
+            # The page applies the links files to a questionnaire it reads, as here.
+            text = render(assessment, lang=lang, pack=pack, library=records)
         else:
             text = render(assessment) if fmt == "json" else render(assessment, lang=lang)
         safeio.write_text(path, text)
@@ -1481,10 +1501,20 @@ def _link_questionnaire(
     proposals: bool,
     quiet: bool = False,
     references: bool = True,
+    words: dict[str, Any] | None = None,
+    library: list[LinkRecord] | None = None,
 ) -> questionnaires.Questionnaire:
-    """Resolve the techniques named in words, apply people's links, then the official
-    mappings of the framework controls cited, then Vigie's reading of the wording."""
+    """Resolve the techniques named in words, apply people's links (a pack's mapping library,
+    then the links files), then the official mappings of the framework controls cited, then
+    Vigie's reading of the wording."""
     questionnaire = resolve_named(questionnaire, knowledge)
+    if library:
+        # A library covers more controls than one questionnaire has: no warning for those.
+        questionnaire, applied = apply_links(questionnaire, library, knowledge)
+        if not quiet and applied.added + applied.reviewed:
+            console.print(
+                f"Pack mapping library: {applied.added} link(s) added, {applied.reviewed} reviewed."
+            )
     if records:
         questionnaire, applied = apply_links(questionnaire, records, knowledge)
         if not quiet:
@@ -1515,7 +1545,7 @@ def _link_questionnaire(
     if references:
         questionnaire = add_automatic(questionnaire, reference_links(questionnaire))
     if proposals:
-        questionnaire, _ = map_questionnaire(questionnaire, set(knowledge.mitigations))
+        questionnaire, _ = map_questionnaire(questionnaire, set(knowledge.mitigations), words)
     return settle_links(questionnaire)
 
 
@@ -1658,10 +1688,15 @@ def _pack_check(args: argparse.Namespace) -> int:
         print(f"  {pack.description}")
     locales = ", ".join(sorted(pack.locales)) or "none"
     print(f"  locales: {locales} (default: {pack.default_locale or 'en'})")
+    page = pack.theme["page"]
+    styled = [part for part in ("light", "dark", "font", "logo") if page[part]]
     template = "yes" if pack.theme["pptx"]["template"] else "no"
-    print(f"  theme: {pack.theme['name']}, PowerPoint template: {template}")
+    print(
+        f"  theme: {pack.theme['name']}; pages: {', '.join(styled) or 'Vigie colors'}; "
+        f"PowerPoint template: {template}"
+    )
     print(f"  questionnaires: {', '.join(q.id for q in pack.questionnaires) or 'none'}")
-    print(f"  validated mappings: {len(pack.library)}")
+    print(f"  mapping library: {len(pack.library)} link(s)")
     print(f"  presets: {', '.join(p.id for p in pack.presets) or 'none'}")
     print(f"  downloads: {', '.join(d.name for d in pack.downloads) or 'none'}")
     problems = list(pack.warnings)
@@ -1673,12 +1708,13 @@ def _pack_check(args: argparse.Namespace) -> int:
             knowledge.profile(preset.sector, list(preset.groups))
         except ProfileError as exc:
             problems.append(f"preset {preset.id}: {exc}")
-    gaps = {lang: missing(messages) for lang, messages in pack.locales.items()}
+    # What neither Vigie nor the pack translates: the pages would show it in English.
+    gaps = {lang: missing(lang, texts) for lang, texts in pack.locales.items()}
     for problem in problems:
-        print(f"  warning: {problem}")
+        print(f"  warning: {printable(problem)}")
     for lang, left in gaps.items():
         if left:
-            print(f"  {lang}: {len(left)} text(s) left in English, e.g. {left[0][:70]!r}")
+            print(f"  {lang}: {len(left)} text(s) left in English, e.g. {left[0]}")
     if args.strict and (problems or any(gaps.values())):
         return 1
     return 0
@@ -1687,18 +1723,21 @@ def _pack_check(args: argparse.Namespace) -> int:
 def _pack_messages(args: argparse.Namespace) -> int:
     from vigie.packs.messages import catalog
 
-    existing: dict[str, str] = {}
+    existing: dict[str, Any] = {}
     if args.existing:
         try:
-            data = json.loads(args.existing.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as exc:
+            data = safeio.load_json(
+                args.existing.read_text(encoding="utf-8-sig"), max_chars=20 * 1024 * 1024
+            )
+        except (OSError, ValueError, safeio.LimitError) as exc:
             raise UsageError(f"--from: {exc}") from exc
         if isinstance(data, dict):
-            existing = {k: v for k, v in data.items() if isinstance(v, str)}
+            existing = data
     out = catalog(existing)
-    args.output.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    left = sum(1 for k, v in out.items() if not k.startswith("_") and v == "")
-    print(f"Wrote {len(out) - 2} texts to {args.output} ({left} to translate).")
+    texts = [key for key in out if not key.startswith("_")]
+    left = sum(1 for key in texts if out[key] in ("", {"one": "", "other": ""}))
+    safeio.write_text(args.output, json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+    print(f"Wrote {len(texts)} texts to {args.output} ({left} to fill).")
     return 0
 
 
@@ -1956,18 +1995,28 @@ def _ui(args: argparse.Namespace) -> int:
 
 
 def _lang(chosen: str | None, pack: Pack | None) -> str:
-    """The language pages are written in: --lang, else the brand pack's, else English."""
-    return chosen or (pack.lang if pack and pack.lang else "en")
+    """The language pages are written in: --lang, else the pack's, else English. A pack can
+    add languages to Vigie's."""
+    if not chosen:
+        return pack.lang if pack and pack.lang else "en"
+    added = [code for code in (pack.locales if pack else {}) if code not in LANGS]
+    lang = normalize_lang(chosen, added)
+    if lang is None:
+        raise UsageError(
+            f"--lang {chosen!r} is not a language of Vigie or of the pack",
+            f"choose one of {', '.join((*LANGS, *added))}",
+        )
+    return lang
 
 
 def _pack(path: str | None) -> Pack | None:
-    """The brand pack to apply, from --pack, $VIGIE_PACK or the data folder."""
+    """The pack to apply: --pack, else $VIGIE_PACK, else the data folder's, else the app's."""
     try:
         pack = find_pack(path)
-    except PackError as exc:
-        raise UsageError(f"brand pack: {exc}", "see the pack section of the README") from exc
+    except (PackError, OSError) as exc:
+        raise UsageError(f"pack: {exc}", "vigie pack check PATH explains what is wrong") from exc
     for warning in pack.warnings if pack else []:
-        print(f"warning: brand pack: {warning}", file=sys.stderr)
+        print(f"warning: pack: {warning}", file=sys.stderr)
     return pack
 
 

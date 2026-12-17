@@ -4,8 +4,8 @@
     <fieldset>
       <legend>{{ t("common.lang.interface") }}</legend>
       <div class="opts">
-        <label lang="en"><input type="radio" name="vigie-lang" value="en"> English</label>
-        <label lang="fr"><input type="radio" name="vigie-lang" value="fr"> Français</label>
+        {% for code, name in page_langs %}<label lang="{{ code }}"><input type="radio" name="vigie-lang" value="{{ code }}"> {{ name }}</label>
+        {% endfor %}
       </div>
     </fieldset>
     <fieldset>
