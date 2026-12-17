@@ -273,16 +273,17 @@ def test_a_group_of_the_users_own_has_the_users_name_and_no_one_else(monkeypatch
     import grp
     import pwd
 
-    groups = {1: ("ana", []), 2: ("ana", ["ana"]), 3: ("ana", ["bob"]), 4: ("staff", [])}
+    own, other = "analyst", "auditor"
+    groups = {1: (own, []), 2: (own, [own]), 3: (own, [other]), 4: ("staff", [])}
 
     def getgrgid(gid):
         name, members = groups[gid]  # KeyError for a number with no name, as grp raises
         return SimpleNamespace(gr_name=name, gr_mem=members)
 
-    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="ana"))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=own))
     monkeypatch.setattr(grp, "getgrgid", getgrgid)
-    own = [gid for gid in (1, 2, 3, 4, 5) if safeio._own_group(SimpleNamespace(st_gid=gid))]
-    assert own == [1, 2]
+    found = [gid for gid in (1, 2, 3, 4, 5) if safeio._own_group(SimpleNamespace(st_gid=gid))]
+    assert found == [1, 2]
 
 
 @posix
