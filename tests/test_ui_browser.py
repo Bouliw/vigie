@@ -277,8 +277,12 @@ def test_the_search_of_a_report_finds_a_source_without_a_card(page, app, tmp_pat
     report.wait_for_selector(".sources-card")
     assert "The app has no way to show every alert" in report.text_content("#grouped")
     report.fill("#q", flood_logs.ATTACKER)
-    # No card of alerts matches (the count leaves the list of sources out): the list does.
-    until(report, "document.querySelector('#count').textContent === 'Showing 0 of 25 cards'")
+    # No card of alerts matches: the list of sources does, and the count says so.
+    until(
+        report,
+        "document.querySelector('#count').textContent === "
+        "'Showing 0 of 25 cards, and 1 source found in the lists of sources'",
+    )
     listing = report.locator(".sources-card")
     assert listing.is_visible()
     listing.locator(".why").click()

@@ -240,6 +240,10 @@
       "other": "Showing {n} of {total} cards"
     },
     "toolbar.showing_cards_one": "Showing {n} of {total} card",
+    "toolbar.and_sources": {
+      "one": "{shown}, and {n} source found in the lists of sources",
+      "other": "{shown}, and {n} sources found in the lists of sources"
+    },
     "toolbar.remove_filter": "Remove this filter",
     "toolbar.clear": "Clear filters",
     "facet.tactic": "Tactic: {name}",
@@ -754,6 +758,10 @@
       "other": "{n} fiches affichées sur {total}"
     },
     "toolbar.showing_cards_one": "{n} fiche affichée sur {total}",
+    "toolbar.and_sources": {
+      "one": "{shown}, et {n} source trouvée dans les listes de sources",
+      "other": "{shown}, et {n} sources trouvées dans les listes de sources"
+    },
     "toolbar.remove_filter": "Retirer ce filtre",
     "toolbar.clear": "Effacer les filtres",
     "facet.tactic": "Tactique : {name}",

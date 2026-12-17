@@ -70,10 +70,13 @@ def test_grouped_report_switches_to_french(browser, tmp_path):
         assert said in text
     assert page.locator("#count").text_content() == "2 fiches affichées sur 2"
     # The search box finds a source in the list of the rule's sources, which has no card:
-    # the list shows its row only, and the count of cards of alerts falls to none.
+    # the list shows its row only, the count of cards of alerts falls to none, and the
+    # count says the list has it.
     page.fill("#q", "198.51.100.7")
     page.wait_for_function("() => document.querySelector('#count').textContent.startsWith('0 ')")
-    assert page.locator("#count").text_content() == "0 fiche affichée sur 2"
+    assert page.locator("#count").text_content() == (
+        "0 fiche affichée sur 2, et 1 source trouvée dans les listes de sources"
+    )
     assert page.locator(".sources-card:not([hidden])").count() == 1
     assert page.locator(".sources-card table.sources tbody tr:not([hidden])").count() == 1
     assert page.locator("#empty").is_hidden()
