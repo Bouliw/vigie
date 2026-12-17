@@ -26,7 +26,8 @@ invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
 (:func:`open_private` as a stream, while it is rendered) through a new private file
 renamed over the old one, so that a symbolic link planted in an output folder is
-replaced, never followed; :func:`private_dir` makes the folders outputs go to, readable
+replaced, never followed (:func:`write_public` the same way, for the files of a
+static site a web server reads); :func:`private_dir` makes the folders outputs go to, readable
 by the user only, and refuses one that someone else could change or replace, as a
 folder on its way that others may write to.
 """
@@ -432,21 +433,40 @@ def open_private(path: Path, *, errors: str = "strict") -> Iterator[IO[str]]:
     never held as one string. On error the new file is removed and ``path`` is left
     as it was.
     """
-    handle, name = _new_file(path)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
-            yield stream
-        os.replace(name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(name)
-        raise
+    with _replacing(path, errors, None) as stream:
+        yield stream
 
 
 def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Write ``text`` to ``path`` through :func:`open_private`."""
     with open_private(path, errors=errors) as stream:
         stream.write(text)
+
+
+PUBLIC_FILE = 0o644
+
+
+def write_public(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` as :func:`write_text` does, a new file taking its place,
+    but readable by everyone (0644, whatever the umask): for the files of a static site,
+    which a web server reads as a user of its own, and which hold nothing private."""
+    with _replacing(path, "strict", PUBLIC_FILE) as stream:
+        stream.write(text)
+
+
+@contextlib.contextmanager
+def _replacing(path: Path, errors: str, mode: int | None) -> Iterator[IO[str]]:
+    handle, name = _new_file(path)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
+            if mode is not None and os.name != "nt":
+                os.fchmod(stream.fileno(), mode)
+            yield stream
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
 
 
 # --- Text and tables from someone else -------------------------------------------------

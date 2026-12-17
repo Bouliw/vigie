@@ -634,7 +634,11 @@ and the hash of each of its own scripts) forbids it to load or send anything and
 to run any other script; `_headers` and `security-headers.conf` give the same
 policy and the usual headers for the server. The assessment page carries the
 hashes of its scripts in its policy wherever it is written, by `vigie assess` and
-in the app included.
+in the app included. Unlike reports, which only their owner can read, the files
+of the site are readable by everyone (0644): the web server reads them as a user
+of its own, and they are the page everyone is sent. Each one is written as a new
+file renamed over the old one, so a link planted in the folder is replaced, never
+followed.
 
 ## Use it from an AI agent (MCP)
 

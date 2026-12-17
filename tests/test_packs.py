@@ -1311,6 +1311,28 @@ def test_the_web_build_writes_a_closed_static_site(tmp_path):
     assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(", script)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links and modes of POSIX")
+def test_the_web_build_replaces_its_files_and_lets_the_server_read_them(tmp_path):
+    """A link planted at index.html is replaced, its target untouched; every file is 0644
+    whatever the umask, since the web server reads them as a user of its own."""
+    site = tmp_path / "site"
+    site.mkdir()
+    target = tmp_path / "authorized_keys"
+    target.write_text("key", encoding="utf-8")
+    (site / "index.html").symlink_to(target)
+    previous = os.umask(0o077)
+    try:
+        built = build(site)
+    finally:
+        os.umask(previous)
+    assert target.read_text(encoding="utf-8") == "key"
+    assert not (site / "index.html").is_symlink()
+    assert len(built.files) == 5
+    for path in built.files:
+        assert stat.S_IMODE(path.lstat().st_mode) == 0o644, path
+    assert sorted(p.name for p in site.iterdir()) == sorted(p.name for p in built.files)
+
+
 def _page_data(html: str) -> dict:
     return json.loads(html.split('id="vigie-data">')[1].split("</script>")[0])
 

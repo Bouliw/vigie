@@ -11,6 +11,10 @@ with ``default-src 'none'`` and the hash of each of its scripts: the browser
 lets it load nothing and send nothing, and runs no script but its own. The
 server adds the same policy as an HTTP header, with the other usual protections
 (``headers`` gives them for nginx and for hosts that read a ``_headers`` file).
+
+Its files are written as Vigie writes its reports, each a new file renamed over the
+old one, but readable by everyone (0644): the web server reads them as a user of its
+own, and they hold nothing private, being the page everyone is sent.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from vigie import safeio
 from vigie.assess.engine import assess
 from vigie.assess.knowledge import default_knowledge
 from vigie.assess.links import link_questionnaire, wording_suggestions
@@ -115,8 +120,11 @@ def build(
     html = render_html(assessment, knowledge, lang=lang, pack=pack, mode="web")
     csp = content_security_policy(html)
     output.mkdir(parents=True, exist_ok=True)
+    safeio.check_folder(output)  # no folder someone else could change or replace
+    # Each file is written as a new one renamed over the old (a link planted there is
+    # replaced, never followed), 0644: a web server reads them as a user of its own.
     index = output / "index.html"
-    index.write_text(html, encoding="utf-8")
+    safeio.write_public(index, html)
     sent = headers(csp)
     netlify = "/*\n" + "".join(f"  {name}: {value}\n" for name, value in sent.items())
     nginx = "".join(f'add_header {name} "{value}" always;\n' for name, value in sent.items())
@@ -137,6 +145,6 @@ def build(
     written = [index]
     for name, text in files.items():
         path = output / name
-        path.write_text(text, encoding="utf-8")
+        safeio.write_public(path, text)
         written.append(path)
     return Site(index=index, files=tuple(written), csp=csp)
