@@ -270,7 +270,9 @@ def _header(raw: str, lineno: int, name: str, warnings: list[str]) -> _Line | No
 
 def _classic_timestamp(line: _Line, year: int, tz: tzinfo) -> datetime:
     clock = line.clock  # HH:MM:SS, checked by the header regex
-    if year >= 1000:  # the four digits strptime's %Y needs
+    # The four digits strptime's %Y needs, and ASCII digits only: \d also matches
+    # Arabic-Indic or fullwidth digits, which int() reads and strptime refuses.
+    if year >= 1000 and clock.isascii():
         try:
             # Several times faster than strptime, for the same result.
             return datetime(

@@ -402,6 +402,9 @@ class TestRepeatedMessages:
         (1000, 1, 1, "00:00:00"),
         (9999, 12, 31, "23:59:59"),
         (10000, 1, 1, "00:00:00"),
+        (2024, 3, 10, "\u0661\u0662:\u0663\u0660:\u0660\u0660"),  # Arabic-Indic digits
+        (2024, 3, 10, "\uff11\uff12:\uff13\uff10:\uff10\uff10"),  # fullwidth digits
+        (2024, 3, 10, "1\u0662:30:00"),  # one of them
     ],
 )
 def test_classic_timestamp_matches_strptime(year, month, day, clock):
@@ -417,3 +420,28 @@ def test_classic_timestamp_matches_strptime(year, month, day, clock):
         assert str(raised.value) == str(exc)
     else:
         assert authlog._classic_timestamp(line, year, tz) == expected
+
+
+def test_clocks_in_other_digits_stay_invalid_dates(tmp_path):
+    """\\d of the header also matches Arabic-Indic and fullwidth digits: strptime refused
+    such clocks, and the lines stay warnings, not events at 12:30."""
+    clocks = (
+        "\u0661\u0662:\u0663\u0660:\u0660\u0660",
+        "\uff11\uff12:\uff13\uff10:\uff10\uff10",
+    )
+    log = tmp_path / "auth.log"
+    log.write_text(
+        "".join(
+            f"Mar 10 {clock} web01 sshd[1]: Failed password for root from 203.0.113.9 "
+            f"port {4000 + index} ssh2\n"
+            for index, clock in enumerate(clocks)
+        ),
+        encoding="utf-8",
+    )
+    result = authlog.parse(log, year=2024)
+    assert result.events == []
+    assert result.warnings == [
+        f"auth.log:{line}: invalid date (time data '2024-03-10 {clock}' does not match "
+        "format '%Y-%m-%d %H:%M:%S')"
+        for line, clock in enumerate(clocks, 1)
+    ]
