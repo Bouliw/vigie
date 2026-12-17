@@ -142,9 +142,13 @@
     if (memory) { copy.mem = memory(false); }
     if (put(copy)) { return; }
     // Too large for the storage of the tab (a flood of lines): without its lines, which
-    // the next reload then marks none of, rather than all.
+    // the next reload then marks none of, rather than all; then without anything of the
+    // page, so the filters, the search, the opened cards and the scroll still stay, and
+    // the next reload marks nothing.
     if (memory) {
       copy.mem = memory(true);
+      if (put(copy)) { return; }
+      delete copy.mem;
       if (put(copy)) { return; }
     }
     // An older state would mark old alerts as new again: none is better (or private mode).

@@ -499,8 +499,10 @@ finds no card, the page says how many alerts and sources it leaves out, so that
   is a salted fingerprint of each id and the alerts of each rule and listed
   source (`_report.js.j2`, "Live reload"); when a flood of lines fills the
   storage of the tab, the page keeps its cards and counts, marks no line, and
-  marks a card when its source or its rule gained alerts, and past that keeps
-  nothing, rather than an older state that would mark old alerts as new again (`browser/test_report.py:test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new`).
+  marks a card when its source or its rule gained alerts; past that, it keeps
+  the filters, the search, the opened cards and the scroll without anything of
+  the page, and then nothing, rather than an older state that would mark old
+  alerts as new again (`browser/test_report.py:test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new`).
 - Every page says where the alerts it leaves out are, and only where they
   are (`Report.elsewhere`): `report.json` when `vigie analyze` writes it with the
   page, `--all-alerts` or `--format ...,json` when it does not, the terminal of

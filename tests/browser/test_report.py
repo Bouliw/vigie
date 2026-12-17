@@ -354,14 +354,15 @@ def test_a_live_page_marks_the_new_alert_of_a_card_that_had_none_listed(browser,
 
 # Storage that holds at most localStorage["quota"] characters a value, as a full one would,
 # and, as one too full for them would, no state with the lines of a page (localStorage
-# "lean").
+# "lean") or with anything of the page (localStorage "nomem").
 QUOTA = """(() => {
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (key, value) {
     const quota = Number(localStorage.getItem("quota") || "Infinity");
     const text = String(value);
     if (this === sessionStorage && (text.length > quota ||
-        (localStorage.getItem("lean") && text.indexOf('"lines":"') >= 0))) {
+        (localStorage.getItem("lean") && text.indexOf('"lines":"') >= 0) ||
+        (localStorage.getItem("nomem") && text.indexOf('"mem":') >= 0))) {
       throw new DOMException("full", "QuotaExceededError");
     }
     return set.call(this, key, value);
@@ -411,6 +412,20 @@ def test_a_live_page_whose_state_fills_the_storage_marks_nothing_old_as_new(brow
     live_page(page_of(tmp_path, "u3002", new_users(3002), cards_per_rule=2), page_file)
     page.reload()
     page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator(".is-new").count() == 0
+    # Room for the filters, the search and the opened cards, but for nothing of the page:
+    # they stay, and the next page marks nothing.
+    page.evaluate("() => { localStorage.removeItem('quota'); localStorage.setItem('nomem', '1'); }")
+    search(page, "svc2999", "Showing 1 of 1 card")
+    page.locator("article.grouped-card .why").click()
+    page.wait_for_function("() => document.querySelector('.grouped-card.is-open')")
+    kept = stored(page)
+    assert kept["q"] == "svc2999" and kept["open"] and "mem" not in kept
+    live_page(page_of(tmp_path, "u3003", new_users(3003), cards_per_rule=2), page_file)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#count').textContent !== ''")
+    assert page.locator("#q").input_value() == "svc2999"
+    assert page.locator("article.grouped-card.is-open").count() == 1
     assert page.locator(".is-new").count() == 0
     assert errors == []
     context.close()
