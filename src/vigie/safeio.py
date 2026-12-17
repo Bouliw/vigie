@@ -125,15 +125,27 @@ def csv_text(rows: Iterable[Iterable[object]]) -> str:
 # to a terminal, ESC (\x1b) and CSI (\x9b) start escape sequences that move the cursor,
 # erase lines, retitle the window, make links or write the clipboard (OSC 52).
 _CONTROLS = "\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
-# Characters that do not show, or that reorder the text around them: the Arabic letter
-# mark, zero-width characters and the left-to-right and right-to-left marks, the
-# bidirectional embeddings, overrides and isolates, word joiners and invisible operators,
-# deprecated format characters, the byte order mark and Unicode tags ("ASCII smuggling").
-_HIDDEN = (
-    "\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\U000e0000-\U000e007f"
+# Characters that do not show, or that reorder the text around them, as the body of a
+# regular expression class: the soft hyphen, the combining grapheme joiner, the Arabic
+# letter mark, the Hangul fillers, the Khmer inherent vowels, the Mongolian variation
+# selectors and vowel separator, zero-width characters and the left-to-right and
+# right-to-left marks, the line and paragraph separators, the bidirectional embeddings,
+# overrides and isolates, word joiners and invisible operators, deprecated format
+# characters, variation selectors, the byte order mark, interlinear annotations, musical
+# formatting characters, Unicode tags ("ASCII smuggling") and the variation selectors of
+# ideographs. atlas/agent.py marks the same ones in what a model reads.
+HIDDEN = (
+    "\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001d173-\U0001d17a"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef"
 )
-_NOT_SHOWN = re.compile(f"[{_CONTROLS}{_HIDDEN}]")
-_NOT_SHOWN_ON_ONE_LINE = re.compile(f"[\n\r{_CONTROLS}{_HIDDEN}]")
+_NOT_SHOWN = re.compile(f"[{_CONTROLS}{HIDDEN}]")
+_NOT_SHOWN_ON_ONE_LINE = re.compile(f"[\n\r{_CONTROLS}{HIDDEN}]")
+# A variation selector picks how the character before it is drawn: U+FE0F after an emoji
+# shows it in color. One such selector on a character is shown as it is; a run of them,
+# one with no character to draw, and the selectors of ideographs (U+E0100 on), which can
+# carry a byte each, are marked.
+_SELECTORS = re.compile("[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
 def visible(value: object, *, one_line: bool = False) -> str:
@@ -142,15 +154,21 @@ def visible(value: object, *, one_line: bool = False) -> str:
     A control character becomes ``\\x1b``, an invisible or reordering one ``<U+202E>``:
     the reader sees that something was there, and what, rather than a terminal running
     it or a page reversing the text around it. With ``one_line``, line feeds and carriage
-    returns are shown too, so the text cannot pass for a line of its own.
+    returns are shown too, so the text cannot pass for a line of its own. One variation
+    selector on a character, which picks how it is drawn (an emoji in color), is kept.
     """
     pattern = _NOT_SHOWN_ON_ONE_LINE if one_line else _NOT_SHOWN
-    return pattern.sub(_mark, str(value))
+    return pattern.sub(lambda match: _mark(match, pattern), str(value))
 
 
-def _mark(match: re.Match[str]) -> str:
-    code = ord(match.group(0))
-    return f"\\x{code:02x}" if code < 0x100 else f"<U+{code:04X}>"
+def _mark(match: re.Match[str], pattern: re.Pattern[str]) -> str:
+    char, text, start = match.group(0), match.string, match.start()
+    if "\ufe00" <= char <= "\ufe0f" and start and not _SELECTORS.match(text, start + 1):
+        before = text[start - 1]
+        if not before.isspace() and not pattern.match(before):
+            return char  # one selector on a character: how it is drawn (an emoji in color)
+    code = ord(char)
+    return f"\\x{code:02x}" if code < 0xA0 else f"<U+{code:04X}>"  # controls end at U+009F
 
 
 # --- Files written by Vigie -------------------------------------------------------------

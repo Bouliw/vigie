@@ -142,7 +142,12 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
 (right-to-left overrides, zero-width characters, Unicode tags).
 
 - `safeio.py:visible` shows every control character as `\x1b` and every
-  invisible or reordering character as `<U+202E>`, in plain ASCII.
+  invisible or reordering character as `<U+202E>`, in plain ASCII: the set of
+  `safeio.py:HIDDEN`, which `atlas/agent.py:neutralize` marks for a model too
+  (zero-width and bidi characters, the soft hyphen, fillers, line and paragraph
+  separators, interlinear annotations, variation selectors, Unicode tags). One
+  variation selector on a character, which picks how it is drawn (an emoji in
+  color), is kept; a run of them, which can carry a byte each, is marked.
 - `term.py:printable` is the one way such text reaches the terminal, on one
   line: the alerts and notifications of `vigie watch` (`watch.py:describe`,
   `format_alert`), the progress line (file names), the summary box and toasts
@@ -156,7 +161,8 @@ sequences (erase the alert line above, retitle the window, a fake link, an OSC
   The JSON report keeps the log text byte for byte: it is data for programs.
 - Tests: `test_untrusted_text.py` (an OSC 52 clipboard write, line erasing,
   OSC 8 and OSC 0, C1 controls and bidi characters through `watch`, `analyze`,
-  `assess`, error messages, and the HTML, Markdown and JSON reports).
+  `assess`, error messages, and the HTML, Markdown and JSON reports; each kind
+  of hidden character, and runs of variation selectors).
 
 ### 6. The local app: its session, CSRF and DNS rebinding
 

@@ -84,6 +84,61 @@ def test_visible_keeps_line_breaks_unless_asked_for_one_line():
     )
 
 
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "\u00ad",  # soft hyphen
+        "\u034f",  # combining grapheme joiner
+        "\u115f",  # Hangul fillers
+        "\u1160",
+        "\u3164",
+        "\uffa0",
+        "\u17b4",  # Khmer inherent vowels
+        "\u17b5",
+        "\u180b",  # Mongolian variation selectors and vowel separator
+        "\u180e",
+        "\u180f",
+        "\u2028",  # line and paragraph separators
+        "\u2029",
+        "\ufff9",  # interlinear annotations
+        "\ufffa",
+        "\ufffb",
+        "\U0001d173",  # musical formatting characters
+        "\U0001d17a",
+        "\U000e0100",  # variation selectors of ideographs, a byte each
+        "\U000e01ef",
+    ],
+)
+def test_every_kind_of_hidden_character_is_marked(hidden):
+    mark = f"<U+{ord(hidden):04X}>"
+    assert visible(f"{hidden}a{hidden}") == f"{mark}a{mark}"
+    assert printable(f"{hidden}a") == f"{mark}a"
+
+
+def test_one_variation_selector_on_a_character_shows_runs_of_them_are_marked():
+    # Emoji in color, a keycap, text presentation, an ideograph variant: drawn as they are.
+    for text in ("\u2764\ufe0f ok", "1\ufe0f\u20e3", "\u21a9\ufe0e", "\u8fbb\ufe00"):
+        assert visible(text) == text
+    # A run of selectors (data hidden after a character, a byte or half a byte each), one
+    # with nothing to draw, or one after a mark: every selector is marked.
+    assert visible("ok\ufe00\ufe01\ufe0f") == "ok<U+FE00><U+FE01><U+FE0F>"
+    assert visible("ok\ufe0f\U000e0100") == "ok<U+FE0F><U+E0100>"
+    assert visible("\u845b\U000e0100") == "\u845b<U+E0100>"
+    assert visible("\ufe0fok") == "<U+FE0F>ok"
+    assert visible("ok \ufe0f") == "ok <U+FE0F>"
+    assert visible("\u200b\ufe0f") == "<U+200B><U+FE0F>"
+    assert visible("ok\n\ufe0f", one_line=True) == "ok\\x0a<U+FE0F>"
+
+
+def test_the_agent_marks_the_same_hidden_characters():
+    from vigie import safeio
+    from vigie.atlas import agent
+
+    assert safeio.HIDDEN in agent.INVISIBLE.pattern
+    # For a model, even the selector of an emoji: it needs none.
+    assert agent.neutralize("\u2764\ufe0f") == "\u2764[invisible character U+FE0F]"
+
+
 # --- vigie watch -----------------------------------------------------------------------------
 
 
