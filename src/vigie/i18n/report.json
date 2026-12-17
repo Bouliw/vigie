@@ -223,13 +223,13 @@
       "other": "{n} sources are not listed here."
     },
     "sources.rows_title": {
-      "one": "The alert of the source without a card, one line",
-      "other": "The {n} alerts of the sources without a card, one line each"
+      "one": "The alert of the listed source without a card, one line",
+      "other": "The {n} alerts of the listed sources without a card, one line each"
     },
-    "sources.rows_intro": "Every alert of the sources without a card, source by source in the order of the list above: when it happened, where it is in the logs, and its event. The search box above finds a word in these lines.",
+    "sources.rows_intro": "Every alert of the listed sources without a card, source by source in the order of the list above: when it happened, where it is in the logs, and its event. The search box above finds a word in these lines.",
     "sources.rows_intro_capped": {
-      "one": "The alerts of the sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the alert left out between them is not listed. The search box above finds a word in these lines.",
-      "other": "The alerts of the sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the {n} alerts left out between them are not listed. The search box above finds a word in these lines."
+      "one": "The alerts of the listed sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the alert left out between them is not listed. The search box above finds a word in these lines.",
+      "other": "The alerts of the listed sources without a card, source by source in the order of the list above: all those of a source when the page has room for them, its first and its last ones otherwise; the {n} alerts left out between them are not listed. The search box above finds a word in these lines."
     },
     "sources.rows_gap": {
       "one": "{n} alert of this source, from {first} to {last}, is not listed.",
@@ -754,13 +754,13 @@
       "other": "{n} sources ne sont pas listées ici."
     },
     "sources.rows_title": {
-      "one": "L'alerte de la source sans fiche, sur une ligne",
-      "other": "Les {n} alertes des sources sans fiche, chacune sur une ligne"
+      "one": "L'alerte de la source listée sans fiche, sur une ligne",
+      "other": "Les {n} alertes des sources listées sans fiche, chacune sur une ligne"
     },
-    "sources.rows_intro": "Chaque alerte des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : quand elle a eu lieu, où elle se trouve dans les journaux, et son événement. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+    "sources.rows_intro": "Chaque alerte des sources listées sans fiche, source par source dans l'ordre de la liste ci-dessus : quand elle a eu lieu, où elle se trouve dans les journaux, et son événement. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
     "sources.rows_intro_capped": {
-      "one": "Les alertes des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; l'alerte laissée de côté entre elles n'est pas listée. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
-      "other": "Les alertes des sources sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; les {n} alertes laissées de côté entre elles ne sont pas listées. Le champ de recherche ci-dessus trouve un mot dans ces lignes."
+      "one": "Les alertes des sources listées sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; l'alerte laissée de côté entre elles n'est pas listée. Le champ de recherche ci-dessus trouve un mot dans ces lignes.",
+      "other": "Les alertes des sources listées sans fiche, source par source dans l'ordre de la liste ci-dessus : toutes celles d'une source quand la page a la place, sinon ses premières et ses dernières ; les {n} alertes laissées de côté entre elles ne sont pas listées. Le champ de recherche ci-dessus trouve un mot dans ces lignes."
     },
     "sources.rows_gap": {
       "one": "{n} alerte de cette source, du {first} au {last}, n'est pas listée.",

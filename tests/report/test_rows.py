@@ -289,13 +289,13 @@ def test_the_alert_of_a_source_without_a_card_is_on_both_pages(tmp_path, capsys)
         listing,
     )
     shown = visible_text(listing)
-    assert "The 3 alerts of the sources without a card, one line each" in shown
-    assert "Every alert of the sources without a card, source by source" in shown
+    assert "The 3 alerts of the listed sources without a card, one line each" in shown
+    assert "Every alert of the listed sources without a card, source by source" in shown
     assert (
         "| host = web01 | 2024-03-10 01:05:30Z | auth.log:34 | new user: name=backdoor, "
         "UID=2033, GID=2033, home=/srv/backdoor, shell=/bin/bash, from=/dev/pts/1 |"
     ) in markdown
-    assert "Every alert of the sources without a card, one line each" in markdown
+    assert "Every alert of the listed sources without a card, one line each" in markdown
     # The capped timeline leaves it out: the list of sources does not.
     assert NEEDLE not in markdown.split("## Timeline")[1]
     # Every alert's evidence is on the page: none counted as left out.
@@ -303,8 +303,8 @@ def test_the_alert_of_a_source_without_a_card_is_on_both_pages(tmp_path, capsys)
     assert "| Local User Account Created (medium) | 56 | 27 | 25 | 53 | 0 |" in markdown
     assert empty_state(html).startswith("No alert matches these filters")
     french = visible_text(render_html(report, lang="fr"))
-    assert "Les 3 alertes des sources sans fiche, chacune sur une ligne" in french
-    assert "Chaque alerte des sources sans fiche, source par source" in french
+    assert "Les 3 alertes des sources listées sans fiche, chacune sur une ligne" in french
+    assert "Chaque alerte des sources listées sans fiche, source par source" in french
 
 
 def test_past_the_lines_of_a_page_a_source_without_a_card_counts_what_it_leaves_out(

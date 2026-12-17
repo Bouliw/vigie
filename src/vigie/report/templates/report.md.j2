@@ -145,7 +145,7 @@ What MITRE ATLAS {{ r.atlas_version | md }} says about each technique the alerts
 {% if g.lined_sources %}
 {% set left = g.lines_omitted %}
 
-{% if left %}The alerts of the sources without a card, one line each, source by source in the order of the list: all those of a source when the page has room for them, its first and its last ones otherwise; {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out between them {{ "is" if left == 1 else "are" }} not listed.{% else %}Every alert of the sources without a card, one line each, source by source in the order of the list.{% endif %}
+{% if left %}The alerts of the listed sources without a card, one line each, source by source in the order of the list: all those of a source when the page has room for them, its first and its last ones otherwise; {{ "the alert" if left == 1 else "the " ~ left ~ " alerts" }} left out between them {{ "is" if left == 1 else "are" }} not listed.{% else %}Every alert of the listed sources without a card, one line each, source by source in the order of the list.{% endif %}
 
 
 | Source | Time | Origin | Event |

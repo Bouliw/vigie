@@ -243,7 +243,7 @@ def test_the_search_finds_an_alert_of_a_source_without_a_card(browser, tmp_path)
     page.keyboard.press("Escape")
     text = page.evaluate(SHOWN_TEXT)
     assert {word for word in re.findall(r"[^\W\d_]+", text.lower())} & ENGLISH == set()
-    assert "Les 3 alertes des sources sans fiche, chacune sur une ligne" in text
+    assert "Les 3 alertes des sources listées sans fiche, chacune sur une ligne" in text
     search(
         page, "backdoor", "0 fiche affichée sur 25, et 1 source trouvée dans les listes de sources"
     )

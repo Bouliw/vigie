@@ -60,7 +60,7 @@
           </tbody></table></div>
           {% if g.unlisted %}<p class="note">{% if g.unlisted_first == g.unlisted_last %}{{ t("report.sources.unlisted_at", n=g.unlisted, when=g.unlisted_first | ts, max=sources_per_rule) }}{% else %}{{ t("report.sources.unlisted", n=g.unlisted, first=g.unlisted_first | ts, last=g.unlisted_last | ts, max=sources_per_rule) }}{% endif %} {{ every_alert(elsewhere) }}</p>{% endif %}
           {% if s.lines %}
-          {# The alerts of the sources without a card, one line each, as a grouped card lists its own. #}
+          {# The alerts of the listed sources without a card, one line each, as a grouped card lists its own. #}
           <div class="ev-head"><h4>{{ t("report.sources.rows_title", n=g.lined_alerts) }}</h4><button type="button" class="btn btn-quiet copy-all js-only" data-copy-table>{{ copy_icons() }}{{ t("report.copy.all") }}</button></div>
           <p class="note">{% if g.lines_omitted %}{{ t("report.sources.rows_intro_capped", n=g.lines_omitted) }}{% else %}{{ t("report.sources.rows_intro") }}{% endif %}</p>
           <div class="scroll rows"><table class="alert-rows">
