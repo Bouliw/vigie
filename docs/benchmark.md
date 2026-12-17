@@ -5,7 +5,7 @@ get, measured with [`tools/benchmark.py`](../tools/benchmark.py) on generated
 inputs. The tables compare two commits, on the same inputs and the same machine:
 
 - **before**: Vigie 0.8.1 as released, `main` at commit `711f42d`;
-- **after**: the performance branch at commit `4f83f8c`, its last change to the
+- **after**: the performance branch at commit `e3ae39e`, its last change to the
   code, which holds all the work merged on `main` after 0.8.1 (up to `79ece43`),
   the security work included, and the performance changes (see
   [What "after" includes](#what-after-includes)).
@@ -58,13 +58,13 @@ For each input the script records, as the median of its runs:
 | RAM | 7.8 GB, no swap |
 | OS | Linux 6.18 x86_64 (glibc 2.39), a cloud virtual machine |
 | Python | 3.13.18 |
-| Vigie | 0.8.1 at `711f42d` (before) and `4f83f8c` (after); both report version 0.8.1 |
+| Vigie | 0.8.1 at `711f42d` (before) and `e3ae39e` (after); both report version 0.8.1 |
 | Date | 2026-12-17 |
 
 Nothing else ran on the machine during the measures (load average from 0.7 to
 1.0, the benchmark itself), but it is a shared cloud machine, so wall times are
-noisy. Compare CPU times: the three runs of an input differ by at most 19%, and
-by less than 10% for most inputs.
+noisy. Compare CPU times: the three runs of an input differ by at most 19%,
+which is why the tables give their median.
 
 ## Results
 
@@ -73,24 +73,24 @@ Three runs per input, the median, both commits on the same machine with
 
 | Input | Size | CPU s before | CPU s after | Change | Wall s before | Wall s after | Peak RSS MB before | Peak RSS MB after | Events / CPU s before | Events / CPU s after |
 |---|---|---|---|---|---|---|---|---|---|---|
-| auth.log, 100,000 lines | 10.4 MB | 10.48 | 4.03 | -62% | 10.59 | 4.09 | 397 | 212 | 9,542 | 24,815 |
-| auth.log, 1,000,000 lines | 104.2 MB | 90.27 | 33.97 | -62% | 91.40 | 34.76 | 3,479 | 1,669 | 11,078 | 29,438 |
-| auth.log hammered, 100,000 lines | 9.4 MB | 38.94 | 4.16 | -89% | 39.15 | 4.23 | 495 | 220 | 2,568 | 24,038 |
-| AI agent JSONL, 100,000 records | 75.4 MB | 14.40 | 10.91 | -24% | 14.53 | 11.01 | 319 | 321 | 6,945 | 9,166 |
-| Windows JSON, 100,000 events | 51.1 MB | 12.02 | 5.86 | -51% | 12.31 | 5.94 | 645 | 334 | 8,320 | 17,065 |
-| Hostile agent records, 8 x 64 KiB | 0.5 MB | 5.96 | 0.75 | -87% | 6.03 | 0.77 | 46 | 60 | - | - |
-| `vigie assess`, 2,000 controls | 0.6 MB | 0.66 | 0.89 | +35% | 0.67 | 0.91 | 50 | 61 | - | - |
+| auth.log, 100,000 lines | 10.4 MB | 9.55 | 4.15 | -57% | 9.60 | 4.21 | 397 | 217 | 10,472 | 24,098 |
+| auth.log, 1,000,000 lines | 104.2 MB | 94.95 | 30.80 | -68% | 95.64 | 31.46 | 3,479 | 1,669 | 10,532 | 32,468 |
+| auth.log hammered, 100,000 lines | 9.4 MB | 40.33 | 4.30 | -89% | 40.57 | 4.39 | 495 | 221 | 2,480 | 23,256 |
+| AI agent JSONL, 100,000 records | 75.4 MB | 17.71 | 12.43 | -30% | 17.77 | 12.52 | 319 | 321 | 5,647 | 8,045 |
+| Windows JSON, 100,000 events | 51.1 MB | 11.79 | 5.97 | -49% | 11.93 | 6.08 | 645 | 334 | 8,482 | 16,751 |
+| Hostile agent records, 8 x 64 KiB | 0.5 MB | 6.87 | 0.72 | -90% | 6.92 | 0.75 | 46 | 60 | - | - |
+| `vigie assess`, 2,000 controls | 0.6 MB | 0.68 | 0.91 | +34% | 0.69 | 0.93 | 50 | 60 | - | - |
 
 Reports:
 
 | Input | Alerts | HTML MB before | HTML MB after | Markdown MB before | Markdown MB after | JSON MB before | JSON MB after | Cards before | Cards after |
 |---|---|---|---|---|---|---|---|---|---|
-| auth.log, 100,000 lines | 7,590 | 62.66 | 3.87 | 14.47 | 1.01 | 42.14 | 42.14 | 7,590 | 66 |
-| auth.log, 1,000,000 lines | 75,815 | 613.83 | 4.59 | 139.43 | 1.36 | 407.52 | 407.53 | 75,815 | 66 |
-| auth.log hammered, 100,000 lines | 10,000 | 86.49 | 2.27 | 19.10 | 0.62 | 58.39 | 58.39 | 10,000 | 2 |
-| AI agent JSONL, 100,000 records | 350 | 2.93 | 2.66 | 0.65 | 0.43 | 1.55 | 1.55 | 350 | 179 |
-| Windows JSON, 100,000 events | 11,685 | 97.23 | 5.03 | 23.11 | 1.70 | 58.03 | 58.04 | 11,685 | 82 |
-| Hostile agent records, 8 x 64 KiB | 2 | 0.12 | 0.27 | 0.02 | 0.02 | 0.03 | 0.03 | 2 | 2 |
+| auth.log, 100,000 lines | 7,590 | 62.66 | 3.91 | 14.47 | 1.01 | 42.14 | 42.14 | 7,590 | 66 |
+| auth.log, 1,000,000 lines | 75,815 | 613.83 | 4.64 | 139.43 | 1.36 | 407.52 | 407.53 | 75,815 | 66 |
+| auth.log hammered, 100,000 lines | 10,000 | 86.49 | 2.29 | 19.10 | 0.62 | 58.39 | 58.39 | 10,000 | 2 |
+| AI agent JSONL, 100,000 records | 350 | 2.93 | 2.76 | 0.65 | 0.47 | 1.55 | 1.55 | 350 | 179 |
+| Windows JSON, 100,000 events | 11,685 | 97.23 | 5.09 | 23.11 | 1.70 | 58.03 | 58.04 | 11,685 | 82 |
+| Hostile agent records, 8 x 64 KiB | 2 | 0.12 | 0.28 | 0.02 | 0.02 | 0.03 | 0.03 | 2 | 2 |
 | `vigie assess`, 2,000 controls | - | 1.25 | 2.24 | 0.00 | 0.03 | 0.56 | 0.80 | - | - |
 
 `vigie assess` does more work after: each result of an assessment now comes with
@@ -142,7 +142,7 @@ terminal and the reports, private report files written then renamed into place,
 Windows programs started by their full path, the hash-pinned installer
 dependencies, bounded warnings of followed sources, the app opened with a
 one-time code and its log pages sandboxed, and linear long-query expressions in
-two AI rules. `git log --oneline 711f42d..4f83f8c` lists every commit.
+two AI rules. `git log --oneline 711f42d..e3ae39e` lists every commit.
 
 ## Reproduce
 
@@ -160,9 +160,9 @@ python tools/benchmark.py --auth 1000000 --hammer 0 --agent 0 --windows 0 --host
 ```
 
 Sizes are arguments (`--auth`, `--hammer`, `--agent`, `--windows`, `--hostile`,
-`--assess`; 0 leaves an input out). One run of the defaults takes about 82 s of
-CPU time with 0.8.1 and 27 s with `4f83f8c`, plus the time to write the inputs:
-with `--runs 3`, about 4 and 1.5 minutes on the machine above. `--keep DIR` keeps
+`--assess`; 0 leaves an input out). One run of the defaults takes about 87 s of
+CPU time with 0.8.1 and 28 s with `e3ae39e`, plus the time to write the inputs:
+with `--runs 3`, about 4.5 and 1.5 minutes on the machine above. `--keep DIR` keeps
 the inputs and the reports, to compare them; `--json FILE` saves the results,
 every run included, with a description of the machine. Peak memory is not
 measured on Windows.
@@ -182,9 +182,9 @@ measured on Windows.
   hidden; a flood of such alerts, on one host or on thousands, makes a page of a
   few MB per rule, not of hundreds.
 - **AI agent logs** spend most of their time reading JSON and matching rules
-  against long texts: their CPU time falls by a quarter, less than for the other
+  against long texts: their CPU time falls by about 30%, less than for the other
   inputs.
-- **A small report is larger than before** (0.27 MB against 0.12 MB for the two
+- **A small report is larger than before** (0.28 MB against 0.12 MB for the two
   alerts of the hostile records): the page now carries its texts in English and
   French and the French versions of the MITRE texts it shows, about 0.09 MB, and
   the scripts and styles of the work merged since 0.8.1. This cost is fixed: it
