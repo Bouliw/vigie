@@ -7,22 +7,24 @@
   "use strict";
 
   // ------------------------------------------------------------------ translation
+  // The texts are keys of Vigie's catalogs (vigie/i18n/assess.json, "report."), written by the
+  // page's own translation (VigieI18n, given as ctx.T), with a pack's texts over them.
 
-  function plainT(s, p) {
-    return String(s).replace(/\{(\w+)\}/g, function (m, k) { return p && k in p ? String(p[k]) : m; });
+  function plainT(key, p) {
+    return String(key).replace(/\{(\w+)\}/g, function (m, k) { return p && k in p ? String(p[k]) : m; });
   }
   var currentT = null;
-  function T(s, p) { return (currentT || window.VigieT || plainT)(s, p); }
+  function T(key, p) { return (currentT || plainT)(key, p); }
 
   // ------------------------------------------------------------------ theme
 
   var W = 960, H = 540, EMU = 12700;
-  var STATUSES = ["facilitated", "unpreventable", "partial", "hindered", "unassessed"];
+  var STATUSES = ["facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed"];
   var DEFAULT_THEME = {
     name: "Vigie",
     colors: {
       primary: "#13212e", accent: "#1d4f91", ink: "#13212e", muted: "#5a6b7c", paper: "#ffffff", line: "#d9e0e7",
-      facilitated: "#9f1239", unpreventable: "#c2410c", partial: "#a15c00", hindered: "#0d7a55", unassessed: "#5b6b7b"
+      facilitated: "#9f1239", unpreventable: "#3451d1", partial: "#a15c00", hindered: "#0d7a55", uncovered: "#c2410c", unassessed: "#5b6b7b"
     },
     fonts: { heading: "Arial", body: "Arial" },
     logo: null,
@@ -338,14 +340,21 @@
   function fmtLevel(v) { return v === null || v === undefined ? "\u2013" : String(Math.round(v * 100) / 100); }
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
 
+  // MITRE's names as the page shows them (in French on request: VigieI18n.source), given
+  // with ctx.labels; MITRE's own English otherwise.
+  var NAMES = {};
+  function stageLabel(stage) { return NAMES.stage ? NAMES.stage(stage) : stage.name; }
+  function techLabel(t) { return NAMES.technique ? NAMES.technique(t) : t.name; }
+
   function profileText(profile, DATA) {
-    if (!profile || (!profile.sector && !(profile.groups || []).length)) { return T("every ATT&CK technique"); }
+    if (!profile || (!profile.sector && !(profile.groups || []).length)) { return T("assess.report.profile_none"); }
     if (!profile.groups || !profile.groups.length) {
-      return T("the groups that target {sector}", { sector: (DATA.sectors || {})[profile.sector] || profile.sector });
+      var sector = NAMES.sector ? NAMES.sector(profile.sector) : (DATA.sectors || {})[profile.sector] || profile.sector;
+      return T("assess.report.profile_sector", { sector: sector });
     }
     var names = profile.groups.map(function (id) { return DATA.groups && DATA.groups[id] ? DATA.groups[id].name : id; })
       .sort(function (a, b) { return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0; });
-    return names.length > 3 ? T("{names} and {count} more", { names: names.slice(0, 3).join(", "), count: names.length - 3 }) : names.join(", ");
+    return names.length > 3 ? T("assess.report.profile_more", { names: names.slice(0, 3).join(", "), count: names.length - 3 }) : names.join(", ");
   }
 
   // The template inspection, checked: boxes of four numbers, a size, an anchor and an alignment.
@@ -377,41 +386,42 @@
     var onPath = {};
     result.frameworks.forEach(function (f) { f.path.forEach(function (s) { if (s.step) { onPath[s.step.t.id] = true; } }); });
     var answered = controls.filter(function (c) { return c.maturity !== null && c.maturity !== undefined; }).length;
-    var qTitle = state.title || META.title || T("Maturity assessment");
+    var qTitle = state.title || META.title || T("assess.report.subject");
     var frameworks = result.frameworks.map(function (f) { return f.fw.label + " " + f.fw.version; }).join(", ");
     var env = {
       theme: theme, C: C, S: S, DATA: DATA, META: META, state: state, result: result, options: o,
       template: !!theme.pptx.template, tpl: templateInfoOf(ctx.templateInfo), byControl: byControl, scale: scale, target: target, onPath: onPath,
       answered: answered, facBelow: facBelow, hinderedFrom: hinderedFrom,
       labels: {
-        facilitated: T("Facilitated"), unpreventable: T("No preventive control"), partial: T("Partly hindered"),
-        hindered: T("Hindered"), unassessed: T("Not assessed")
+        facilitated: T("assess.status.facilitated"), unpreventable: T("assess.status.unpreventable"), partial: T("assess.status.partial"),
+        hindered: T("assess.status.hindered"), uncovered: T("assess.status.uncovered"), unassessed: T("assess.status.unassessed")
       },
       levelName: function (v) {
         var names = META.levels || [];
-        return typeof v === "number" && Math.floor(v) === v && names[v] ? names[v] : "";
+        if (typeof v !== "number" || Math.floor(v) !== v || !names[v]) { return ""; }
+        return META.named_levels ? T("assess.level." + v) : names[v];
       },
-      rule: state.rule === "weakest" ? T("the weakest link") : T("the strongest counter-measure"),
+      rule: T(state.rule === "weakest" ? "assess.rule.weakest" : "assess.rule.strongest"),
       profile: profileText(state.profile, DATA),
       qTitle: qTitle,
       frameworks: frameworks,
       version: META.vigie_version || ""
     };
-    env.source = T("Source: {questionnaire}, {answered} of {total} controls answered \u00b7 {frameworks} \u00b7 Vigie {version}", {
+    env.source = T("assess.report.source", {
       questionnaire: qTitle, answered: answered, total: controls.length, frameworks: frameworks, version: env.version
     });
-    env.caveat = T("\u201cFacilitated\u201d is a heuristic built on MITRE's mapping of mitigations to techniques, not a probability of attack.");
+    env.caveat = T("assess.report.heuristic");
     var parts = [];
     if (o.client) { parts.push(o.client); }
     parts.push(qTitle);
     if (o.date) { parts.push(o.date); }
-    parts.push(T("Threat profile: {profile}", { profile: env.profile }));
-    if (META.ai_offense) { parts.push(T("ATLAS: attacks augmented by AI")); }
-    parts.push(T("Rule: {rule}", { rule: env.rule }));
+    parts.push(T("assess.report.threat_profile", { profile: env.profile }));
+    if (META.ai_offense) { parts.push(T("assess.report.offense")); }
+    parts.push(T("assess.report.rule", { rule: env.rule }));
     env.subtitle = parts.join(" \u00b7 ");
     var fac = result.frameworks.reduce(function (s, f) { return s + f.counts.facilitated; }, 0);
-    env.mainTitle = !answered ? T("Maturity assessment") : !fac ? T("No assessed technique is facilitated")
-      : fac === 1 ? T("1 technique facilitated by the current maturity") : T("{count} techniques facilitated by the current maturity", { count: fac });
+    env.mainTitle = !answered ? T("assess.report.subject") : !fac ? T("assess.report.none_facilitated")
+      : T("assess.report.facilitated_count", { n: fac });
     env.frame = frameOf(env);
     return env;
   }
@@ -511,7 +521,7 @@
 
   function legendItems(env, beyond) {
     var C = env.C, items = STATUSES.map(function (s) { return { fill: C[s], stroke: null, label: env.labels[s] }; });
-    if (beyond) { items.push({ fill: C.paper, stroke: C.line, label: T("Beyond the block") }); }
+    if (beyond) { items.push({ fill: C.paper, stroke: C.line, label: T("assess.report.beyond_block") }); }
     return items;
   }
   function legendWidth(env, items) {
@@ -553,20 +563,20 @@
 
   function stageName(f, shortname) {
     var s = f.fw.stages.filter(function (x) { return x.shortname === shortname; })[0];
-    return s ? s.name : shortname;
+    return s ? stageLabel(s) : shortname;
   }
   function verdictOf(env, f) {
-    if (!f.assessed) { return T("none of its techniques is assessed yet"); }
-    if (f.blockedAt) { return T("the easiest path is blocked at {stage}", { stage: stageName(f, f.blockedAt) }); }
+    if (!f.assessed) { return T("assess.report.none_assessed"); }
+    if (f.blockedAt) { return T("assess.report.blocked_at", { stage: stageName(f, f.blockedAt) }); }
     var open = f.path.filter(function (s) { return s.status === "facilitated"; }).length;
-    return T("nothing blocks the easiest path: {open} of its {count} stages go through a facilitated technique", { open: open, count: f.path.length });
+    return T("assess.report.not_blocked", { open: open, count: f.path.length });
   }
   function countsText(env, f) {
-    var c = f.counts, total = STATUSES.reduce(function (s, k) { return s + c[k]; }, 0);
-    var text = T("{total} techniques: {facilitated} facilitated, {unpreventable} with no preventive control, {partial} partly hindered, {hindered} hindered", {
-      total: total, facilitated: c.facilitated, unpreventable: c.unpreventable, partial: c.partial, hindered: c.hindered
+    var c = f.counts, total = STATUSES.reduce(function (s, k) { return s + (c[k] || 0); }, 0);
+    var text = T("assess.report.counts", {
+      n: total, facilitated: c.facilitated, unpreventable: c.unpreventable, uncovered: c.uncovered || 0, partial: c.partial, hindered: c.hindered
     });
-    return text + (c.unassessed ? T(", {count} not assessed", { count: c.unassessed }) : "") + ".";
+    return text + (c.unassessed ? T("assess.report.counts_unassessed", { count: c.unassessed }) : "") + ".";
   }
   // WCAG contrast: a status color writes on paper only when it reads (3:1), else ink does; a
   // fill too close to paper gets a border.
@@ -599,7 +609,7 @@
       var widest = split && dot > 0 ? Math.max(widthOf(id.slice(0, dot), S.small, true), widthOf(id.slice(dot), S.small, true)) : widthOf(id, S.small, true);
       return fitW(widest) + 8 - (i === 0 || i === n - 1 ? d / 2 : 0);
     }
-    var nameNeeds = stages.map(function (s, i) { return Math.max(fitW(minWidth([run(s.stage.name, nameSize, C.ink, true)], 2)) + (i ? d + 2 : 4), 4 * nameSize); });
+    var nameNeeds = stages.map(function (s, i) { return Math.max(fitW(minWidth([run(stageLabel(s.stage), nameSize, C.ink, true)], 2)) + (i ? d + 2 : 4), 4 * nameSize); });
     var extra = blocked >= 0 && blocked < n - 1 ? stopGap - gap : 0, avail = w - d - gap * (n - 1) - extra;
     var needs = stages.map(function (s, i) { return Math.max(nameNeeds[i], idNeed(s, i, false)); });
     if (needs.reduce(function (a, b) { return a + b; }, 0) > avail) {
@@ -608,7 +618,7 @@
     var widths = spread(needs, avail);
     var names = stages.map(function (s, i) {
       var tl = (i ? d + 1 : 3), tr = widths[i] - 1, beyond = blocked >= 0 && i > blocked;
-      return P([run(s.stage.name, nameSize, beyond ? C.muted : C[s.status + "_text"], true)], tr - tl, { align: "c", lines: nameLines || 3, lh: 1.15 });
+      return P([run(stageLabel(s.stage), nameSize, beyond ? C.muted : C[s.status + "_text"], true)], tr - tl, { align: "c", lines: nameLines || 3, lh: 1.15 });
     });
     if (!slide) { return Math.max(2, Math.max.apply(null, names.map(function (p) { return p.lines.length; }))); }
     var head = P([run(f.fw.label + " " + f.fw.version + " \u00b7 " + f.fw.scope, S.small, C.ink, true),
@@ -623,10 +633,10 @@
       if (s.step) {
         paras.push(P([run(s.step.t.id, S.small, beyond ? C.muted : onPaper(env, C[s.status]), true)], inner, { align: "c", lines: 2 }));
         if (v.names) {
-          paras.push(P([run(s.step.t.name, S.tiny, beyond ? C.muted : C.ink)], inner, { align: "c", lines: v.names, lh: 1.15, space: 1 }));
+          paras.push(P([run(techLabel(s.step.t), S.tiny, beyond ? C.muted : C.ink)], inner, { align: "c", lines: v.names, lh: 1.15, space: 1 }));
         }
       } else {
-        paras.push(P([run(T("No technique"), S.tiny, C.muted)], inner, { align: "c", lines: 2 }));
+        paras.push(P([run(T("assess.report.no_technique"), S.tiny, C.muted)], inner, { align: "c", lines: 2 }));
       }
       return { left: left, right: right, paras: paras, beyond: beyond };
     });
@@ -650,7 +660,7 @@
 
   function exposureColumn(env, slide, x, y, w, v) {
     var C = env.C, S = env.S;
-    y += sectionHead(env, slide, x, y, w, T("Exposure index"), null, null) + (v.tight ? 4 : 6);
+    y += sectionHead(env, slide, x, y, w, T("assess.report.index"), null, null) + (v.tight ? 4 : 6);
     if (v.side) {
       // The knowledge bases side by side: the number, the bar, no counts.
       var fws = env.result.frameworks, n = fws.length || 1, bw = (w - 12 * (n - 1)) / n, bottom = y;
@@ -682,32 +692,32 @@
   function factRuns(env, p, size) {
     var C = env.C, out = [];
     function sep() { if (out.length) { out.push(run(" \u00b7 ", size, C.muted)); } }
-    if (p.onPath) { sep(); out.push(run(T("{count} on the easiest path", { count: p.onPath }), size, C.accent, true)); }
-    if (p.observed) { sep(); out.push(run(T("{count} seen in the logs", { count: p.observed }), size, onPaper(env, C.facilitated), true)); }
+    if (p.onPath) { sep(); out.push(run(T("assess.report.on_path", { count: p.onPath }), size, C.accent, true)); }
+    if (p.observed) { sep(); out.push(run(T("assess.report.seen", { count: p.observed }), size, onPaper(env, C.facilitated), true)); }
     if (p.control.domain) { sep(); out.push(run(p.control.domain, size, C.muted)); }
     return out;
   }
 
   function noPriorities(env) {
-    return env.answered ? T("No assessed control below level {level} leaves a technique facilitated.", { level: env.target })
-      : T("Priorities appear once controls are rated.");
+    return env.answered ? T("assess.report.no_priority", { level: env.target })
+      : T("assess.report.no_rating");
   }
 
   function levelColumn(env) {
-    var S = env.S, names = (env.META.levels || []).slice(0, 11);
+    var S = env.S, names = (env.META.levels || []).slice(0, 11).map(function (n, i) { return env.levelName(i) || n; });
     var widest = names.reduce(function (m, nm) { return Math.max(m, widthOf(nm, S.tiny, false)); }, 0);
-    return Math.ceil(Math.max(44, fitW(widest) + 4, fitW(widthOf(T("Target"), S.tiny, false)) + 4));
+    return Math.ceil(Math.max(44, fitW(widest) + 4, fitW(widthOf(T("assess.report.target"), S.tiny, false)) + 4));
   }
 
   function prioritiesTable(env, slide, x, y, w, v, maxY, more) {
     var C = env.C, S = env.S, list = env.result.priorities.slice(0, v.prios), level = env.target, name = env.levelName(level);
-    y += sectionHead(env, slide, x, y, w, T("What to raise first"),
-      name ? T("raise to level {level} ({name})", { level: level, name: name }) : T("raise to level {level}", { level: level }), null) + (v.tight ? 4 : 6);
+    y += sectionHead(env, slide, x, y, w, T("assess.report.raise_first"),
+      name ? T("assess.report.raise_named", { level: level, name: name }) : T("assess.report.raise", { level: level }), null) + (v.tight ? 4 : 6);
     if (!list.length) { return y + addText(slide, x, y, w, [P([run(noPriorities(env), S.body, C.muted)], w, { lines: 3 })]); }
-    var lc = levelColumn(env), rc = Math.max(58, Math.ceil(fitW(widthOf(T("techniques"), S.tiny, false)) + 4));
+    var lc = levelColumn(env), rc = Math.max(58, Math.ceil(fitW(widthOf(T("assess.report.technique_word", { n: 2 }), S.tiny, false)) + 4));
     var cols = { ctl: x + 18, now: x + w - rc - 2 * lc, target: x + w - rc - lc, rel: x + w - rc };
     var ctlW = cols.now - cols.ctl - 10;
-    var heads = [[cols.ctl, ctlW, T("Control"), "l"], [cols.now, lc, T("Now"), "c"], [cols.target, lc, T("Target"), "c"], [cols.rel, rc, T("Relieves"), "c"]];
+    var heads = [[cols.ctl, ctlW, T("assess.report.control"), "l"], [cols.now, lc, T("assess.report.now"), "c"], [cols.target, lc, T("assess.report.target"), "c"], [cols.rel, rc, T("assess.report.relieves"), "c"]];
     heads.forEach(function (h) { addText(slide, h[0], y, h[1], [P([run(h[2], S.tiny, C.muted)], h[1], { align: h[3], lines: 1 })]); });
     y += r2(S.tiny * LH) + 3;
     addLine(slide, x, y, x + w, y, { color: C.line, sw: 0.75 });
@@ -721,7 +731,7 @@
       if (v.levels) {
         now.push(P([run(env.levelName(p.control.maturity), S.tiny, C.muted)], lc, { align: "c", lines: 1 }));
         tgt.push(P([run(env.levelName(p.target), S.tiny, C.muted)], lc, { align: "c", lines: 1 }));
-        rel.push(P([run(p.relieved.length === 1 ? T("technique") : T("techniques"), S.tiny, C.muted)], rc, { align: "c", lines: 1 }));
+        rel.push(P([run(T("assess.report.technique_word", { n: p.relieved.length }), S.tiny, C.muted)], rc, { align: "c", lines: 1 }));
       }
       var rh = r2(Math.max(parasHeight(ctl), parasHeight(now), parasHeight(tgt), parasHeight(rel)) + 2 * pad);
       if (v.clip && y + rh > maxY) { break; }
@@ -757,7 +767,7 @@
     spare = spare || { rows: 0, section: 0, pad: 0 };
     var lines = frameworks.reduce(function (m, f) { return Math.max(m, chainRow(env, null, f, b.x, 0, b.w, v)); }, 2);
     var beyond = frameworks.some(function (f) { return f.blockedAt && f.stages[f.stages.length - 1].stage.shortname !== f.blockedAt; });
-    y += sectionHead(env, slide, b.x, y, b.w, T("The easiest way through"), null, legendItems(env, beyond)) + (v.tight ? 4 : 6);
+    y += sectionHead(env, slide, b.x, y, b.w, T("assess.report.easiest"), null, legendItems(env, beyond)) + (v.tight ? 4 : 6);
     frameworks.forEach(function (f, i) {
       if (i) { y += (v.tight ? 6 : 9) + spare.rows; }
       y += chainRow(env, slide, f, b.x, y, b.w, v, lines);
@@ -817,7 +827,7 @@
     blocks.forEach(function (bl) {
       if (!first && page.y + gap + bl.h > page.bottom + 0.01) {
         slides.push(page.slide);
-        page = open(T("{title} (continued)", { title: title }));
+        page = open(T("assess.report.continued", { title: title }));
         first = true;
       }
       if (!first) { page.y += gap; }
@@ -831,8 +841,8 @@
 
   function prioritySlides(env) {
     var C = env.C, S = env.S, list = env.result.priorities.slice(0, 5);
-    var title = T("Priorities in detail");
-    var sub = T("Annex") + " \u00b7 " + T("The controls whose raise to level {level} relieves the most facilitated techniques. Techniques on the easiest path count double, those seen in the logs triple.", { level: env.target });
+    var title = T("assess.report.priorities_detail");
+    var sub = T("assess.report.annex") + " \u00b7 " + T("assess.report.priorities_intro", { level: env.target });
     if (!list.length) {
       var empty = newSlide("priorities", title), c = env.frame.content, top = header(env, empty, title, sub);
       addText(empty, c.x, c.y + top, c.w, [P([run(noPriorities(env), S.body, C.muted)], c.w, { lines: 3 })]);
@@ -845,11 +855,11 @@
       var left = [P([run(p.control.id, S.body, C.ink, true), run("  " + p.control.title, S.body, C.ink)], tw, { lines: v.titles })];
       if (p.control.domain && !v.compact) { left.push(P([run(p.control.domain, S.tiny, C.muted)], tw, { lines: 1, space: 1 })); }
       var now = env.levelName(p.control.maturity), to = env.levelName(p.target);
-      left.push(P([run(T("Level now: {level}", { level: fmtLevel(p.control.maturity) + (now ? " (" + now + ")" : "") }) + " \u00b7 " +
-        T("target: {level}", { level: fmtLevel(p.target) + (to ? " (" + to + ")" : "") }), S.tiny, C.ink)], tw, { lines: 2, space: 2 }));
-      var facts = [run(p.relieved.length === 1 ? T("Relieves 1 technique") : T("Relieves {count} techniques", { count: p.relieved.length }), S.tiny, C.ink, true)];
-      if (p.onPath) { facts.push(run(" \u00b7 " + T("{count} on the easiest path", { count: p.onPath }), S.tiny, C.accent, true)); }
-      if (p.observed) { facts.push(run(" \u00b7 " + T("{count} seen in the logs", { count: p.observed }), S.tiny, onPaper(env, C.facilitated), true)); }
+      left.push(P([run(T("assess.report.level_now", { level: fmtLevel(p.control.maturity) + (now ? " (" + now + ")" : "") }) + " \u00b7 " +
+        T("assess.report.level_target", { level: fmtLevel(p.target) + (to ? " (" + to + ")" : "") }), S.tiny, C.ink)], tw, { lines: 2, space: 2 }));
+      var facts = [run(T("assess.report.relieves_n", { n: p.relieved.length }), S.tiny, C.ink, true)];
+      if (p.onPath) { facts.push(run(" \u00b7 " + T("assess.report.on_path", { count: p.onPath }), S.tiny, C.accent, true)); }
+      if (p.observed) { facts.push(run(" \u00b7 " + T("assess.report.seen", { count: p.observed }), S.tiny, onPaper(env, C.facilitated), true)); }
       left.push(P(facts, tw, { lines: 2, space: 1 }));
       var ids = p.relieved.slice().sort(function (a, b) {
         var ka = (env.onPath[a] ? 0 : 2) + ((env.result.byId[a] || {}).observed ? 0 : 1), kb = (env.onPath[b] ? 0 : 2) + ((env.result.byId[b] || {}).observed ? 0 : 1);
@@ -870,16 +880,16 @@
           ids.slice(0, shown).forEach(function (id, j) {
             var e = env.result.byId[id], col = Math.floor(j / rows), row = j % rows;
             var cx = x + lw + gap + col * (colW + 12), cy = y + pad + row * lh;
-            var suffix = env.onPath[id] ? [run("  " + T("easiest path"), S.tiny, C.accent, true)] : [];
-            if (e && e.observed) { suffix.push(run("  " + T("seen in the logs"), S.tiny, onPaper(env, C.facilitated), true)); }
+            var suffix = env.onPath[id] ? [run("  " + T("assess.report.easiest_path"), S.tiny, C.accent, true)] : [];
+            if (e && e.observed) { suffix.push(run("  " + T("assess.report.seen_logs"), S.tiny, onPaper(env, C.facilitated), true)); }
             var room = colW - slack(colW) - widthOf(id + "  ", S.tiny, true) - lineWidth(suffix);
-            var nameText = e ? fitText(e.t.name, Math.max(0, room), S.tiny, false) : "";
+            var nameText = e ? fitText(techLabel(e.t), Math.max(0, room), S.tiny, false) : "";
             addText(slide, cx, cy, colW, [P([run(id, S.tiny, onPaper(env, C.facilitated), true), run("  " + nameText, S.tiny, C.ink)].concat(suffix), colW, { lines: 1 })]);
           });
           if (shown < ids.length) {
             var j = shown, col = Math.floor(j / rows), row = j % rows;
             addText(slide, x + lw + gap + col * (colW + 12), y + pad + row * lh, colW,
-              [P([run(T("and {count} more", { count: ids.length - shown }), S.tiny, C.muted)], colW, { lines: 1 })]);
+              [P([run(T("assess.report.and_more", { count: ids.length - shown }), S.tiny, C.muted)], colW, { lines: 1 })]);
           }
           addLine(slide, x, bottom, x + w, bottom, { color: C.line, sw: 0.5 });
         }
@@ -891,28 +901,28 @@
   function chainSlides(env, f) {
     var C = env.C, S = env.S, L = env.labels, n = f.stages.length;
     var name = f.fw.label + " " + f.fw.version;
-    var title = T("The easiest way through: {framework}", { framework: name });
-    var sub = T("Annex") + " \u00b7 " + f.fw.scope + ": " + verdictOf(env, f) + ". " +
-      T("Exposure index: {index}.", { index: f.index === null ? T("not assessed") : f.index + "/100" });
+    var title = T("assess.report.easiest_in", { framework: name });
+    var sub = T("assess.report.annex") + " \u00b7 " + f.fw.scope + ": " + verdictOf(env, f) + ". " +
+      T("assess.report.index_is", { index: f.index === null ? T("assess.report.not_assessed") : f.index + "/100" });
     var blocked = -1;
     f.stages.forEach(function (s, i) { if (s.stage.shortname === f.blockedAt) { blocked = i; } });
     function columns(w) {
-      var num = 18, stage = Math.round(w * 0.15), tech = Math.round(w * 0.27), status = Math.max(96, Math.ceil(fitW(widthOf(L.unpreventable, S.tiny, true)) + 14));
+      var num = 18, stage = Math.round(w * 0.15), tech = Math.round(w * 0.27), status = Math.max(96, Math.ceil(fitW(Math.max.apply(null, STATUSES.map(function (k) { return widthOf(L[k], S.tiny, true); }))) + 14));
       return { num: 0, stage: num, tech: num + stage + 10, status: num + stage + tech + 20, ctl: num + stage + tech + status + 30, end: w, stageW: stage, techW: tech, statusW: status, ctlW: w - (num + stage + tech + status + 30) };
     }
     function head(slide, x, y, w) {
       var c = columns(w), lh = r2(S.tiny * LH);
-      [[c.stage, c.stageW, T("Stage")], [c.tech, c.techW, T("Easiest technique")], [c.status, c.statusW, T("Status")], [c.ctl, c.ctlW, T("Controls involved (level)")]].forEach(function (h) {
+      [[c.stage, c.stageW, T("assess.report.stage")], [c.tech, c.techW, T("assess.report.easiest_technique")], [c.status, c.statusW, T("assess.report.status")], [c.ctl, c.ctlW, T("assess.report.controls_involved")]].forEach(function (h) {
         addText(slide, x + h[0], y, h[1], [P([run(h[2], S.tiny, C.muted)], h[1], { lines: 1 })]);
       });
       addLine(slide, x, y + lh + 3, x + w, y + lh + 3, { color: C.line, sw: 0.75 });
       return lh + 3;
     }
     function controlsPara(e, width, lines, ink) {
-      if (!e) { return P([run(T("No technique at this stage"), S.small, C.muted)], width, { lines: lines }); }
+      if (!e) { return P([run(T("assess.report.no_technique_stage"), S.small, C.muted)], width, { lines: lines }); }
       var ids = e.controls.slice();
       if (!ids.length) {
-        return P([run(e.status === "unpreventable" ? T("MITRE lists no preventive mitigation: detection is the defense.") : T("No control of the questionnaire maps to it."), S.small, C.muted)], width, { lines: lines });
+        return P([run(e.status === "unpreventable" ? T("assess.report.no_mitigation_sentence") : T("assess.report.no_control"), S.small, C.muted)], width, { lines: lines });
       }
       ids.sort(function (a, b) {
         var ma = env.byControl[a] ? env.byControl[a].maturity : null, mb = env.byControl[b] ? env.byControl[b].maturity : null;
@@ -927,7 +937,7 @@
           out.push(run(id, S.small, ink, true));
           out.push(run(" " + (c ? c.title : "") + " (" + fmtLevel(c ? c.maturity : null) + ")", S.small, ink));
         });
-        if (k < ids.length) { out.push(run("; " + T("{count} more", { count: ids.length - k }), S.small, C.muted)); }
+        if (k < ids.length) { out.push(run("; " + T("assess.report.more", { count: ids.length - k }), S.small, C.muted)); }
         return out;
       }
       for (var k = ids.length; k >= 1; k--) {
@@ -938,13 +948,13 @@
     }
     function block(s, i, w, v) {
       var c = columns(w), pad = 4, beyond = blocked >= 0 && i > blocked, ink = beyond ? C.muted : C.ink;
-      var stage = [P([run(s.stage.name, S.small, ink, true)], c.stageW, { lines: v.lines })];
+      var stage = [P([run(stageLabel(s.stage), S.small, ink, true)], c.stageW, { lines: v.lines })];
       var assessed = s.counts.facilitated + s.counts.partial + s.counts.hindered;
-      var note = i === blocked ? run(T("Path blocked here"), S.tiny, onPaper(env, C.hindered), true) : beyond ? run(T("Beyond the block"), S.tiny, C.muted)
-        : run(assessed ? T("{count} of {total} facilitated", { count: s.counts.facilitated, total: assessed }) : T("{count} techniques", { count: s.techniques.length }), S.tiny, C.muted);
+      var note = i === blocked ? run(T("assess.report.blocked_here"), S.tiny, onPaper(env, C.hindered), true) : beyond ? run(T("assess.report.beyond_block"), S.tiny, C.muted)
+        : run(assessed ? T("assess.report.of_facilitated", { count: s.counts.facilitated, total: assessed }) : T("assess.report.techniques", { count: s.techniques.length }), S.tiny, C.muted);
       if (v.lines > 1 || i === blocked) { stage.push(P([note], c.stageW, { lines: 1, space: 1 })); }
-      var tech = [s.step ? P([run(s.step.t.id, S.small, beyond ? C.muted : onPaper(env, C[s.status]), true), run("  " + s.step.t.name, S.small, ink)], c.techW, { lines: v.lines })
-        : P([run(T("No technique"), S.small, C.muted)], c.techW, { lines: 1 })];
+      var tech = [s.step ? P([run(s.step.t.id, S.small, beyond ? C.muted : onPaper(env, C[s.status]), true), run("  " + techLabel(s.step.t), S.small, ink)], c.techW, { lines: v.lines })
+        : P([run(T("assess.report.no_technique"), S.small, C.muted)], c.techW, { lines: 1 })];
       var ctl = [controlsPara(s.step, c.ctlW, v.lines, ink)];
       var label = L[s.status], pillW = Math.min(c.statusW, fitW(widthOf(label, S.tiny, true)) + 10), pillH = r2(S.tiny * LH + 4);
       var h = r2(Math.max(parasHeight(stage), parasHeight(tech), parasHeight(ctl), pillH) + 2 * pad);
@@ -970,25 +980,26 @@
 
   function methodSlides(env) {
     var C = env.C, S = env.S, L = env.labels, scale = env.scale;
-    var title = T("Method and limits");
-    var sub = T("Annex") + " \u00b7 " + T("How these results are computed, and what they do not say.");
+    var title = T("assess.report.method");
+    var sub = T("assess.report.annex") + " \u00b7 " + T("assess.report.method_intro");
     var fac = Math.round(env.facBelow * 100), hin = Math.round(env.hinderedFrom * 100);
     var blocks = [
-      [T("From controls to techniques"), T("Each control implements MITRE mitigations (ATT&CK M1032, ATLAS AML.M0020) or counters techniques directly. A mitigation is as strong as the most mature control implementing it, and a technique as hard as the strongest mitigation MITRE lists against it, its sub-techniques' included. With the weakest link, a technique is as hard as the weakest of its assessed mitigations.") + " " + T("Rule used here: {rule}.", { rule: env.rule })],
-      [T("Statuses"), null],
-      [T("The easiest way through"), T("At each stage of an attack, the path takes a facilitated technique first, then one no control prevents, then the least hindered; among equals, the one seen in the logs, then the most common in real attacks. The path is blocked at the first stage where even the easiest technique is hindered.")],
-      [T("Exposure index"), T("The mean of 1 - m/{scale} over the assessed techniques that controls can prevent, weighted by how common each one is in real attacks: 0 when all of them are at the top of the scale, 100 when all of them are at level 0.", { scale: scale })],
-      [T("Priorities"), T("The assessed controls below level {level} whose raise to level {level} would stop the most techniques from being facilitated. Techniques on the easiest path count double, those seen in the logs triple, those before the compromise half.", { level: env.target }) +
-        (env.state.rule === "weakest" ? " " + T("With the weakest link, a control relieves a technique only if raising it alone is enough.") : "")],
-      [T("What it does not say"), T("\u201cFacilitated\u201d is a heuristic built on MITRE's mapping of mitigations to techniques, not a probability of attack. A real attack does not go through every stage, and a detection rule mapped to a technique does not mean that the logs it needs are collected. Read these results with the people who know the systems.") + " " +
-        T("Data: {frameworks}. Threat profile: {profile}.", { frameworks: env.frameworks, profile: env.profile })]
+      [T("assess.report.method_controls"), T("assess.report.method_controls_text") + " " + T("assess.report.rule_used", { rule: env.rule })],
+      [T("assess.report.statuses"), null],
+      [T("assess.report.easiest"), T("assess.report.method_path")],
+      [T("assess.report.index"), T("assess.report.method_index", { scale: scale })],
+      [T("assess.report.priorities"), T("assess.report.method_priorities", { level: env.target }) +
+        (env.state.rule === "weakest" ? " " + T("assess.report.method_weakest") : "")],
+      [T("assess.report.limits"), T("assess.report.limits_text") + " " +
+        T("assess.report.data", { frameworks: env.frameworks, profile: env.profile })]
     ];
     var statusText = {
-      facilitated: T("maturity below {pct}% of the scale", { pct: fac }),
-      partial: T("from {low}% to below {high}% of the scale", { low: fac, high: hin }),
-      hindered: T("from {pct}% of the scale: level {level} and above", { pct: hin, level: env.target }),
-      unpreventable: T("MITRE lists no preventive mitigation: detection is the defense"),
-      unassessed: T("none of its mitigations was rated")
+      facilitated: T("assess.report.status_facilitated", { pct: fac }),
+      partial: T("assess.report.status_partial", { low: fac, high: hin }),
+      hindered: T("assess.report.status_hindered", { pct: hin, level: env.target }),
+      unpreventable: T("assess.report.status_unpreventable"),
+      uncovered: T("assess.report.status_uncovered"),
+      unassessed: T("assess.report.status_unassessed")
     };
     var slide = newSlide("method", title), c = env.frame.content, top = header(env, slide, title, sub);
     var b = { x: c.x, y: c.y + top, w: c.w, h: c.h - top }, gap = 24, colW = (b.w - 2 * gap) / 3;
@@ -996,7 +1007,7 @@
       return blocks.map(function (bl) {
         var head = P([run(bl[0], S.label, C.accent, true)], colW, { lines: 1 });
         if (bl[1] !== null) { return { head: head, body: [P([run(bl[1], size, C.ink)], colW, { lines: cap, lh: 1.3 })] }; }
-        var intro = P([run(T("With a maturity m on a 0-{scale} scale, a technique is:", { scale: scale }), size, C.ink)], colW, { lines: 2, lh: 1.3 });
+        var intro = P([run(T("assess.report.statuses_intro", { scale: scale }), size, C.ink)], colW, { lines: 2, lh: 1.3 });
         var items = STATUSES.map(function (s) { return P([run(L[s], size, C.ink, true), run(": " + statusText[s], size, C.ink)], colW - size - 6, { lines: 2, lh: 1.3, space: 3 }); });
         return { head: head, body: [intro], items: items, size: size };
       });
@@ -1093,6 +1104,7 @@
   // 960 x 540 page. Plain JSON, the same for the same input; the deck and the PDF draw it.
   function buildModel(ctx) {
     currentT = typeof ctx.T === "function" ? ctx.T : null;
+    NAMES = ctx.labels && typeof ctx.labels === "object" ? ctx.labels : {};
     try {
       var env = makeEnv(ctx), o = env.options, wanted = Array.isArray(o.annexes) ? o.annexes : [];
       var slides = [mainSlide(env)];
@@ -1109,7 +1121,7 @@
         fonts: { heading: env.theme.fonts.heading, body: env.theme.fonts.body },
         meta: {
           title: title || (client ? client + " \u00b7 " : "") + env.qTitle,
-          subject: T("Maturity assessment"),
+          subject: T("assess.report.subject"),
           author: cleanText(o.author || "").trim(),
           creator: "Vigie" + (env.version ? " " + env.version : ""),
           date: /^\d{4}-\d{2}-\d{2}$/.test(o.date || "") ? o.date : ""
@@ -1118,6 +1130,7 @@
       };
     } finally {
       currentT = null;
+      NAMES = {};
     }
   }
 
@@ -1166,13 +1179,13 @@
   }
   // Inflate, refusing to produce more than limit bytes (a zip bomb lies about its sizes).
   function inflate(bytes, format, limit) {
-    if (typeof DecompressionStream === "undefined") { return Promise.reject(new Error(T("this browser cannot read compressed files"))); }
+    if (typeof DecompressionStream === "undefined") { return Promise.reject(new Error(T("assess.report.err_inflate"))); }
     var reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format)).getReader(), chunks = [], size = 0;
     function pump() {
       return reader.read().then(function (r) {
         if (r.done) { return concat(chunks); }
         size += r.value.length;
-        if (size > limit) { reader.cancel(); throw new Error(T("a compressed part is larger than it says")); }
+        if (size > limit) { reader.cancel(); throw new Error(T("assess.report.err_inflated_size")); }
         chunks.push(r.value);
         return pump();
       });
@@ -1218,24 +1231,24 @@
     for (var i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
       if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    if (eocd < 0) { return Promise.reject(new Error(T("the PowerPoint template is not a .pptx file"))); }
+    if (eocd < 0) { return Promise.reject(new Error(T("assess.report.err_not_pptx"))); }
     var count = view.getUint16(eocd + 10, true), p = view.getUint32(eocd + 16, true), jobs = [], total = 0;
-    if (count > MAX_ENTRIES) { return Promise.reject(new Error(T("the PowerPoint template has too many parts"))); }
+    if (count > MAX_ENTRIES) { return Promise.reject(new Error(T("assess.report.err_parts"))); }
     try {
       for (var n = 0; n < count; n++) {
-        if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) { throw new Error(T("the PowerPoint template is damaged")); }
+        if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x02014b50) { throw new Error(T("assess.report.err_damaged")); }
         var flags = view.getUint16(p + 8, true), method = view.getUint16(p + 10, true);
         var csize = view.getUint32(p + 20, true), usize = view.getUint32(p + 24, true);
         var nameLen = view.getUint16(p + 28, true), extra = view.getUint16(p + 30, true), comment = view.getUint16(p + 32, true);
         var local = view.getUint32(p + 42, true), name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
         p += 46 + nameLen + extra + comment;
-        if (flags & 1) { throw new Error(T("the PowerPoint template is encrypted")); }
-        if (method !== 0 && method !== 8) { throw new Error(T("the PowerPoint template uses an unknown compression")); }
+        if (flags & 1) { throw new Error(T("assess.report.err_encrypted")); }
+        if (method !== 0 && method !== 8) { throw new Error(T("assess.report.err_compression")); }
         total += usize;
-        if (total > MAX_UNZIPPED || csize === 0xffffffff) { throw new Error(T("the PowerPoint template is too large")); }
-        if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) { throw new Error(T("the PowerPoint template is damaged")); }
+        if (total > MAX_UNZIPPED || csize === 0xffffffff) { throw new Error(T("assess.report.err_large")); }
+        if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) { throw new Error(T("assess.report.err_damaged")); }
         var start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-        if (start + csize > bytes.length) { throw new Error(T("the PowerPoint template is damaged")); }
+        if (start + csize > bytes.length) { throw new Error(T("assess.report.err_damaged")); }
         var data = bytes.subarray(start, start + csize);
         if (/\/$/.test(name)) { continue; }
         jobs.push({ name: name, job: method === 0 ? Promise.resolve(data.slice()) : inflate(data, "deflate-raw", usize) });
@@ -1350,7 +1363,7 @@
           xfrm(o, x, y, Math.abs(el.x2 - el.x1), Math.abs(el.y2 - el.y1), el.x2 < el.x1, el.y2 < el.y1) +
           "<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom>" + lnXml(el.color, el.sw) + "</p:spPr></p:cxnSp>");
       } else if (el.type === "image" && o.images[el.ref]) {
-        shapes.push("<p:pic><p:nvPicPr><p:cNvPr id=\"" + id + "\" name=\"Logo " + (id - 1) + "\" descr=\"" + esc(T("Logo")) + "\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>" +
+        shapes.push("<p:pic><p:nvPicPr><p:cNvPr id=\"" + id + "\" name=\"Logo " + (id - 1) + "\" descr=\"" + esc(T("assess.report.logo")) + "\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>" +
           "<p:blipFill><a:blip r:embed=\"" + o.images[el.ref] + "\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>" + xfrm(o, el.x, el.y, el.w, el.h) +
           "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>");
       } else {
@@ -1414,7 +1427,7 @@
   }
   function appXml(count) {
     return XML_HEAD + "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">" +
-      "<Application>Vigie</Application><PresentationFormat>" + esc(T("Widescreen")) + "</PresentationFormat><Slides>" + count + "</Slides></Properties>";
+      "<Application>Vigie</Application><PresentationFormat>" + esc(T("assess.report.widescreen")) + "</PresentationFormat><Slides>" + count + "</Slides></Properties>";
   }
 
   function themeXml(theme) {
@@ -1444,7 +1457,7 @@
       "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title Placeholder 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>" +
       "<p:spPr>" + xfrm(o, tb[0], tb[1], tb[2], tb[3]) + "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>" +
       "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" anchor=\"t\"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>" +
-      esc(T("Title")) + "</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>" +
+      esc(T("assess.report.title")) + "</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>" +
       "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>" +
       "<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle>" + level(2000, 1, c.primary, "+mj-lt") +
       "</p:titleStyle><p:bodyStyle>" + level(1400, 0, c.ink, "+mn-lt") + "</p:bodyStyle><p:otherStyle>" + level(1200, 0, c.ink, "+mn-lt") + "</p:otherStyle></p:txStyles></p:sldMaster>";
@@ -1454,7 +1467,7 @@
     return XML_HEAD + "<p:sldLayout " + NS + " type=\"titleOnly\" preserve=\"1\"><p:cSld name=\"Title Only\"><p:spTree>" +
       "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>" +
       "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr/>" +
-      "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>" + esc(T("Title")) + "</a:t></a:r></a:p></p:txBody></p:sp>" +
+      "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>" + esc(T("assess.report.title")) + "</a:t></a:r></a:p></p:txBody></p:sp>" +
       "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>";
   }
 
@@ -1561,7 +1574,7 @@
       order.forEach(function (k) { lower[k.toLowerCase()] = k; });
       function real(name) { return lower[String(name).toLowerCase()] || null; }
       function read(name) { var k = real(name); return k === null ? null : k in changed ? changed[k] : dec.decode(files[k]); }
-      function fail() { throw new Error(T("the PowerPoint template is not a presentation")); }
+      function fail() { throw new Error(T("assess.report.err_not_presentation")); }
       var types = read("[Content_Types].xml"), rootRels = parseRels(read("_rels/.rels"));
       var mainRel = rootRels.filter(function (r) { return /\/officeDocument$/.test(r.type); })[0];
       var presPath = types && mainRel ? real(resolvePart("", mainRel.target)) : null;
@@ -1570,7 +1583,7 @@
       function byId(rels, id) { return rels.filter(function (r) { return r.id === id; })[0]; }
       var masterTag = /<p:sldMasterId\b[^>]*>/.exec(pres), masterRel = masterTag && byId(presRels, attr(masterTag[0], "r:id"));
       var masterPath = masterRel && real(resolvePart(presPath, masterRel.target));
-      if (!masterPath) { throw new Error(T("the PowerPoint template has no slide master")); }
+      if (!masterPath) { throw new Error(T("assess.report.err_no_master")); }
       var master = read(masterPath), masterRels = parseRels(read(relsPath(masterPath))), layouts = [];
       (master.match(/<p:sldLayoutId\b[^>]*>/g) || []).forEach(function (tag) {
         var rel = byId(masterRels, attr(tag, "r:id")), path = rel && real(resolvePart(masterPath, rel.target));
@@ -1578,7 +1591,7 @@
         var xml = read(path), cs = /<p:cSld\b[^>]*>/.exec(xml);
         layouts.push({ path: path, name: cs ? attr(cs[0], "name") || "" : "", title: /<p:ph\b[^>]*\btype="title"/.test(xml) ? "title" : /<p:ph\b[^>]*\btype="ctrTitle"/.test(xml) ? "ctrTitle" : null });
       });
-      if (!layouts.length) { throw new Error(T("the PowerPoint template has no slide layout")); }
+      if (!layouts.length) { throw new Error(T("assess.report.err_no_layout")); }
       var want = String(theme.pptx.layout || "").trim().toLowerCase();
       var layout = layouts.filter(function (l) { return want && l.name.trim().toLowerCase() === want; })[0] ||
         layouts.filter(function (l) { return l.title === "title"; })[0] || layouts.filter(function (l) { return l.title; })[0] || layouts[0];
@@ -1737,11 +1750,11 @@
   function decodePng(bytes) {
     try {
       var sig = [137, 80, 78, 71, 13, 10, 26, 10];
-      if (bytes.length < 33 || sig.some(function (b, i) { return bytes[i] !== b; })) { throw new Error(T("the logo is not a PNG image")); }
+      if (bytes.length < 33 || sig.some(function (b, i) { return bytes[i] !== b; })) { throw new Error(T("assess.report.err_logo_png")); }
       var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), pos = 8, hdr = null, palette = null, trns = null, idat = [];
       while (pos + 12 <= bytes.length) {
         var len = view.getUint32(pos), type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
-        if (pos + 12 + len > bytes.length) { throw new Error(T("the logo is a damaged PNG image")); }
+        if (pos + 12 + len > bytes.length) { throw new Error(T("assess.report.err_logo_damaged")); }
         var data = bytes.subarray(pos + 8, pos + 8 + len);
         if (type === "IHDR") { hdr = { w: view.getUint32(pos + 8), h: view.getUint32(pos + 12), depth: bytes[pos + 16], color: bytes[pos + 17], interlace: bytes[pos + 20] }; }
         else if (type === "PLTE") { palette = data; }
@@ -1753,7 +1766,7 @@
       var depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
       if (!hdr || !depths[hdr.color] || depths[hdr.color].indexOf(hdr.depth) < 0 || !hdr.w || !hdr.h || hdr.w * hdr.h > MAX_PIXELS ||
           (hdr.color === 3 && !palette) || hdr.interlace > 1) {
-        throw new Error(T("the logo is a PNG image Vigie cannot read"));
+        throw new Error(T("assess.report.err_logo_unreadable"));
       }
     } catch (err) { return Promise.reject(err); }
     var channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[hdr.color], bits = channels * hdr.depth, bpp = Math.max(1, bits >> 3);
@@ -1766,7 +1779,7 @@
       return { x: p[0], y: p[1], dx: p[2], dy: p[3], w: pw, h: ph, rowBytes: rowBytes };
     });
     return inflate(concat(idat), "deflate", expected).then(function (raw) {
-      if (raw.length < expected) { throw new Error(T("the logo is a damaged PNG image")); }
+      if (raw.length < expected) { throw new Error(T("assess.report.err_logo_damaged")); }
       var rgb = new Uint8Array(hdr.w * hdr.h * 3), alpha = new Uint8Array(hdr.w * hdr.h), opaque = true, at = 0, max = (1 << hdr.depth) - 1;
       passes.forEach(function (p) {
         if (p.w <= 0 || p.h <= 0) { return; }
@@ -1777,7 +1790,7 @@
             var a = i >= bpp ? row[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0, v = raw[at++];
             if (filter === 1) { v += a; } else if (filter === 2) { v += b; } else if (filter === 3) { v += (a + b) >> 1; }
             else if (filter === 4) { var pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-            else if (filter !== 0) { throw new Error(T("the logo is a damaged PNG image")); }
+            else if (filter !== 0) { throw new Error(T("assess.report.err_logo_damaged")); }
             row[i] = v & 255;
           }
           for (var x = 0; x < p.w; x++) {

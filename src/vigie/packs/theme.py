@@ -118,7 +118,7 @@ ACTIVE_RELATIONSHIPS = frozenset(
     }
 )
 ACTIVE_PART = re.compile(r"(^|/)(embeddings|activeX)/|vbaProject|vbaData", re.IGNORECASE)
-STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "unassessed")
+STATUSES = ("facilitated", "unpreventable", "partial", "hindered", "uncovered", "unassessed")
 COLOR_KEYS = (
     "primary",
     "accent",
@@ -139,15 +139,18 @@ DEFAULT_THEME: dict[str, Any] = {
         "muted": "#5a6b7c",
         "paper": "#ffffff",
         "line": "#d9e0e7",
+        # As the assessment page shows them (_assess.css.j2, _tokens.css.j2).
         "facilitated": "#9f1239",
-        "unpreventable": "#c2410c",
+        "unpreventable": "#3451d1",
         "partial": "#a15c00",
         "hindered": "#0d7a55",
+        "uncovered": "#c2410c",
         "unassessed": "#5b6b7b",
         "facilitated_text": "#ffffff",
         "unpreventable_text": "#ffffff",
         "partial_text": "#ffffff",
         "hindered_text": "#ffffff",
+        "uncovered_text": "#ffffff",
         "unassessed_text": "#ffffff",
     },
     "fonts": {"heading": "Arial", "body": "Arial"},

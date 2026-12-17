@@ -54,7 +54,7 @@ from vigie.assess.trace import SHORT, fingerprint
 from vigie.demo import DEMOS
 from vigie.i18n import DEFAULT_LANG, Texts, format_number, namespace, normalize_lang, text
 from vigie.packs import Pack, encode, template_values, texts_of
-from vigie.packs.theme import default_theme
+from vigie.packs.theme import default_theme, report_theme
 from vigie.report.render import md
 from vigie.schemas import ASSESSMENT_FORMAT, ASSESSMENT_SUMMARY_FORMAT
 
@@ -260,7 +260,8 @@ def payload(
         ),
         "keywords": merge_keywords(raw_keywords(), pack.keywords if pack else None),
         "library": record_rows(records),
-        "theme": pack.theme if pack is not None else default_theme(),
+        # The client report's part of the theme: the pages' is in their style sheet.
+        "theme": (pack.report_theme() if pack is not None else report_theme(default_theme())),
         "pack": pack.describe() if pack is not None else None,
         "templates": _templates(pack),
         "downloads": [
