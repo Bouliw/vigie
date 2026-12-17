@@ -638,9 +638,18 @@ def test_the_user_is_looked_up_before_anything_is_read(app, monkeypatch):
             answer += chunk
     assert time.monotonic() - started < 5
     assert json.loads(head_and_body(answer)[2])["code"] == "app.err.other_user"
-    # A request line of any length is not parsed: the answer is the same.
+    # A request line of any length is not parsed: the answer is the same. Nor is a body: a
+    # header there does not count.
     status, _, body = head_and_body(raw(app, b"X" * 4000 + b"\r\n\r\n"))
     assert status.split()[1] == "403" and json.loads(body)["code"] == "app.err.other_user"
+    sent = b"POST / HTTP/1.0\r\nContent-Length: 19\r\n\r\nAccept: text/html\r\n"
+    status, headers, body = head_and_body(raw(app, sent))
+    assert headers["content-type"] == "application/json" and json.loads(body)["code"]
+    # A request of HTTP/0.9, a line alone, gets its answer at once.
+    monkeypatch.setattr(ui, "REFUSED_TIMEOUT", 10.0)
+    started = time.monotonic()
+    assert b"app.err.other_user" in raw(app, b"GET /\r\n")
+    assert time.monotonic() - started < 5
 
 
 def test_a_silent_connection_is_closed_and_event_streams_go_on(app, monkeypatch):

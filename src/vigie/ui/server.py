@@ -1151,8 +1151,8 @@ class Handler(BaseHTTPRequestHandler):
         code, cookie and token are never looked at, and the answer is the same for all.
         """
         self.close_connection = True
-        head = self._read_head()
-        lines = head.decode("latin-1").split("\n")[1:]
+        head = self._read_head().replace(b"\r\n", b"\n").split(b"\n\n")[0]
+        lines = head.decode("latin-1").split("\n")[1:]  # the headers, not what follows
         fields = {}
         for line in lines:
             name, colon, value = line.partition(":")
