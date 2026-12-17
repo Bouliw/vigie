@@ -42,7 +42,8 @@ def parser() -> argparse.ArgumentParser:
         prog="python -m evals.agent",
         description="Ask the reference questions of the agent mode and score the answers.",
         epilog="Exit codes: 0 done, 1 the score dropped beyond --max-drop below the baseline "
-        "of the same model or no case got an answer, 2 wrong usage or cases file.",
+        "of the same model, that baseline was made with another build of the model (see "
+        "--model-digest), or no case got an answer, 2 wrong usage or cases file.",
     )
     parser.add_argument(
         "--provider",
@@ -54,7 +55,10 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument("--url", help="address of the provider (VIGIE_LLM_URL for local)")
     parser.add_argument("--model", help="model to ask (VIGIE_LLM_MODEL for local)")
     parser.add_argument(
-        "--model-digest", default="", help="digest of the model build, kept with its baseline"
+        "--model-digest",
+        default="",
+        help="digest of the model build, kept with its baseline: a run whose digest differs "
+        "from the one of the baseline fails, until --update-baseline records the new build",
     )
     parser.add_argument("--cases", type=Path, default=CASES_FILE, help="cases file (YAML)")
     parser.add_argument(
@@ -84,7 +88,7 @@ def parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--update-baseline",
         action="store_true",
-        help="write the score of this run as the baseline of its model",
+        help="write the score and the model digest of this run as the baseline of its model",
     )
     parser.add_argument(
         "--replay",
@@ -181,8 +185,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.update_baseline:
         if not summary["model"]:
             return _usage("no model name to keep the baseline under: give --model")
+        before = ((baseline or {}).get("models") or {}).get(summary["model"])
         args.baseline.write_text(dumps(with_baseline(baseline, summary)), encoding="utf-8")
         print(f"Baseline of {summary['model']} set to {summary['score']} in {args.baseline}")
+        if isinstance(before, dict) and (before.get("model_digest") or "") != (
+            summary["model_digest"] or ""
+        ):
+            print(
+                f"Model build changed: {before.get('model_digest') or '(none named)'} -> "
+                f"{summary['model_digest'] or '(none named)'}"
+            )
         return 0
     if summary["counts"]["errors"] == len(results):
         print("error: no case got an answer: is the provider running?", file=sys.stderr)

@@ -10,7 +10,9 @@ name: Apps
 # attestation of its SBOM (FILE.sbom.intoto.jsonl, made by actions/attest) and a
 # Sigstore signature of the zip and of the SBOM (FILE.sigstore.json), all made
 # from the files this run built, in the provenance job: the build jobs, which run
-# third-party build code, cannot mint an OIDC token or write attestations.
+# third-party build code, cannot mint an OIDC token or write attestations. That job
+# and the release job download the build jobs' uploads by their IDs and check each
+# file against the SHA-256 its build job computed.
 #
 # To check a download of a release (README, "Check a download"):
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
@@ -23,10 +25,11 @@ name: Apps
 # Signing the apps: with no certificate, as in this repository, the Mac app is
 # signed ad hoc and the Windows app is not signed. An organization can call this
 # workflow from its own repository to build signed apps, with a pack of its own
-# inside: see docs/building-signed-apps.md. The test-signing input (here or by
-# hand: gh workflow run apps.yml --ref <branch> -f test-signing=true) signs with
-# throwaway certificates made in the run, to try the signing steps without real
-# ones; test-pack bundles a minimal pack the same way.
+# inside: see docs/building-signed-apps.md. Called that way, it builds only reviewed
+# code of this repository: a commit that main holds or a version tag names. The
+# test-signing input (here or by hand: gh workflow run apps.yml --ref <branch> -f
+# test-signing=true) signs with throwaway certificates made in the run, to try the
+# signing steps without real ones; test-pack bundles a minimal pack the same way.
 
 on:
   push:
@@ -45,8 +48,9 @@ on:
     inputs:
       core-ref:
         description: >-
-          The commit (or tag, or branch) of Bouliw/vigie to build. Empty: the commit of this
-          workflow file, the one in the caller's "uses:".
+          The commit (or tag, or branch) of Bouliw/vigie to build: a commit that main holds,
+          or a version tag; never a pull request's ref. Empty: the commit of this workflow
+          file, the one in the caller's "uses:", which must be such a commit too.
         type: string
         default: ""
       pack-artifact:
@@ -191,6 +195,11 @@ jobs:
             echo "::error::core-ref is not a commit, tag or branch name."
             exit 1
           fi
+          if [[ "$ref" == refs/* && "$ref" != refs/heads/* && "$ref" != refs/tags/* ]]; then
+            # refs/pull/N/head and refs/pull/N/merge: code nobody merged.
+            echo "::error::core-ref names $ref: only a commit, a branch or a tag, never a pull request's ref."
+            exit 1
+          fi
           if [ "$TEST_PACK" = true ] && [ -z "$PACK_ARTIFACT" ]; then
             PACK_ARTIFACT=vigie-test-pack
           fi
@@ -277,6 +286,12 @@ jobs:
     environment: ${{ inputs.environment }}  # empty unless a caller names one
     runs-on: windows-latest
     timeout-minutes: 45
+    # The upload of this job by its ID, and its files by their SHA-256: what the provenance
+    # and release jobs take, rather than whatever artifact has this name when they run.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      zip-sha256: ${{ steps.hashes.outputs.zip }}
+      sbom-sha256: ${{ steps.hashes.outputs.sbom }}
     # Runs third-party build code: it can neither mint an OIDC token nor write attestations.
     permissions:
       contents: read
@@ -285,7 +300,35 @@ jobs:
         with:
           repository: ${{ needs.plan.outputs.repository }}
           ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
           persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -475,7 +518,22 @@ jobs:
         env:
           PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
         run: bash packaging/make_sbom.sh Vigie-windows.cdx.json tzdata
+      - name: Hash the zip and the SBOM
+        # The provenance and release jobs check the files they download against these.
+        id: hashes
+        shell: bash
+        env:
+          APP: Vigie-windows
+        run: |
+          sha256() {
+            python -I -S -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$1"
+          }
+          zip=$(sha256 "$APP.zip")
+          sbom=$(sha256 "$APP.cdx.json")
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
         with:
           name: Vigie-windows
           path: |
@@ -500,6 +558,12 @@ jobs:
     environment: ${{ inputs.environment }}  # empty unless a caller names one
     runs-on: macos-latest
     timeout-minutes: 60  # notarization usually takes minutes, sometimes more
+    # The upload of this job by its ID, and its files by their SHA-256: what the provenance
+    # and release jobs take, rather than whatever artifact has this name when they run.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      zip-sha256: ${{ steps.hashes.outputs.zip }}
+      sbom-sha256: ${{ steps.hashes.outputs.sbom }}
     # Runs third-party build code: it can neither mint an OIDC token nor write attestations.
     permissions:
       contents: read
@@ -508,7 +572,35 @@ jobs:
         with:
           repository: ${{ needs.plan.outputs.repository }}
           ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
           persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -613,7 +705,8 @@ jobs:
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$password" -T /usr/bin/codesign
+          # -x: the private key cannot be exported from the keychain while it is unlocked.
+          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$password" -T /usr/bin/codesign -x
           rm "$dir/certificate.p12"
           # Lets codesign use the key without a dialog that nobody would answer.
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
@@ -648,7 +741,7 @@ jobs:
           # The pack (vigie_pack) is data from its authors: PyInstaller would have signed a Mach-O
           # file of it with the app, which packaging/build_support.py refuses to bundle.
           while IFS= read -r -d '' file; do
-            if file -b "$file" | grep -q Mach-O; then
+            if grep -q Mach-O <<< "$(file -b "$file")"; then
               echo "::error::$file is a program of the pack"
               exit 1
             fi
@@ -666,7 +759,7 @@ jobs:
             fi
             count=0
             while IFS= read -r -d '' file; do
-              file -b "$file" | grep -q Mach-O || continue
+              grep -q Mach-O <<< "$(file -b "$file")" || continue
               details=$(codesign --display --verbose=2 "$file" 2>&1)
               if ! grep -Eq "flags=0x[0-9a-f]+\([^)]*runtime" <<< "$details" \
                 || ! grep -q "^Timestamp=" <<< "$details" \
@@ -695,7 +788,7 @@ jobs:
             security delete-keychain "$keychain"
           fi
           rm -rf "$RUNNER_TEMP/signing"
-          if security list-keychains -d user | grep -qF "$keychain"; then
+          if grep -qF "$keychain" <<< "$(security list-keychains -d user)"; then
             echo "::error::The signing keychain is still in the search list."
             exit 1
           fi
@@ -752,7 +845,22 @@ jobs:
         env:
           PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
         run: bash packaging/make_sbom.sh Vigie-macos.cdx.json
+      - name: Hash the zip and the SBOM
+        # The provenance and release jobs check the files they download against these.
+        id: hashes
+        shell: bash
+        env:
+          APP: Vigie-macos
+        run: |
+          sha256() {
+            python -I -S -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$1"
+          }
+          zip=$(sha256 "$APP.zip")
+          sbom=$(sha256 "$APP.cdx.json")
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
         with:
           name: Vigie-macos
           path: |
@@ -788,16 +896,42 @@ jobs:
       contents: read
       attestations: write  # build provenance and SBOM of the zips
       id-token: write  # keyless signing (Sigstore) and the attestations
+    # What this job uploads, by its ID and by the SHA-256 of its files, for the release job.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
-      # The two apps by name: another artifact of the run (a caller's pack) stays out.
+      # The uploads of the two build jobs by their IDs, not by name: another job of the run (a
+      # caller's) can upload an artifact of the same name over them, and another artifact (a
+      # caller's pack) stays out. Each file is then checked against the SHA-256 its build job
+      # computed, before anything is attested or signed.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: Vigie-windows
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }},${{ needs.macos.outputs.artifact-id }}
           path: apps
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: Vigie-macos
-          path: apps
+          merge-multiple: true
+      - name: Check the apps against the hashes of the jobs that built them
+        env:
+          WINDOWS_ZIP: ${{ needs.windows.outputs.zip-sha256 }}
+          WINDOWS_SBOM: ${{ needs.windows.outputs.sbom-sha256 }}
+          MACOS_ZIP: ${{ needs.macos.outputs.zip-sha256 }}
+          MACOS_SBOM: ${{ needs.macos.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          check() {
+            if ! [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::no SHA-256 of $1 from the job that built it"
+              exit 1
+            fi
+            if ! echo "$2  apps/$1" | sha256sum --check --strict --quiet -; then
+              echo "::error::apps/$1 is not the file its build job uploaded"
+              exit 1
+            fi
+          }
+          check Vigie-windows.zip "$WINDOWS_ZIP"
+          check Vigie-windows.cdx.json "$WINDOWS_SBOM"
+          check Vigie-macos.zip "$MACOS_ZIP"
+          check Vigie-macos.cdx.json "$MACOS_SBOM"
       - name: Build provenance of the Windows zip
         id: windows
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
@@ -845,7 +979,21 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com \
               --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
           done
+      - name: Hash the attestations and the signatures
+        # The release job checks the files it downloads against this.
+        id: hashes
+        run: |
+          set -euo pipefail
+          for app in Vigie-windows Vigie-macos; do
+            for name in "$app.zip.intoto.jsonl" "$app.zip.sbom.intoto.jsonl" "$app.zip.sigstore.json" \
+                "$app.cdx.json.sigstore.json"; do
+              sha256sum -- "apps/$name"
+            done
+          done > "$RUNNER_TEMP/provenance.sha256"
+          cat "$RUNNER_TEMP/provenance.sha256"
+          echo "sha256=$(sha256sum < "$RUNNER_TEMP/provenance.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
         with:
           name: provenance
           path: |
@@ -870,20 +1018,54 @@ jobs:
     concurrency:
       group: release-${{ github.ref_name }}
     steps:
-      # The apps and what the provenance job made of them, by name: another artifact of the
-      # run (a caller's pack) stays out of the release.
+      # The apps and what the provenance job made of them, by the IDs of their uploads, each
+      # file checked against the SHA-256 of the job that made it: neither an artifact of the
+      # same name that another job of the run uploaded over them, nor another artifact (a
+      # caller's pack), goes into the release.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: Vigie-windows
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }},${{ needs.macos.outputs.artifact-id }},${{ needs.provenance.outputs.artifact-id }}
           path: apps
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: Vigie-macos
-          path: apps
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: provenance
-          path: apps
+          merge-multiple: true
+      - name: Check the apps against the hashes of the jobs that built them
+        env:
+          WINDOWS_ZIP: ${{ needs.windows.outputs.zip-sha256 }}
+          WINDOWS_SBOM: ${{ needs.windows.outputs.sbom-sha256 }}
+          MACOS_ZIP: ${{ needs.macos.outputs.zip-sha256 }}
+          MACOS_SBOM: ${{ needs.macos.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          check() {
+            if ! [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::no SHA-256 of $1 from the job that built it"
+              exit 1
+            fi
+            if ! echo "$2  apps/$1" | sha256sum --check --strict --quiet -; then
+              echo "::error::apps/$1 is not the file its build job uploaded"
+              exit 1
+            fi
+          }
+          check Vigie-windows.zip "$WINDOWS_ZIP"
+          check Vigie-windows.cdx.json "$WINDOWS_SBOM"
+          check Vigie-macos.zip "$MACOS_ZIP"
+          check Vigie-macos.cdx.json "$MACOS_SBOM"
+      - name: Check the attestations and the signatures against the hashes of the provenance job
+        env:
+          PROVENANCE: ${{ needs.provenance.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          for app in Vigie-windows Vigie-macos; do
+            for name in "$app.zip.intoto.jsonl" "$app.zip.sbom.intoto.jsonl" "$app.zip.sigstore.json" \
+                "$app.cdx.json.sigstore.json"; do
+              sha256sum -- "apps/$name"
+            done
+          done > "$RUNNER_TEMP/provenance.sha256"
+          held=$(sha256sum < "$RUNNER_TEMP/provenance.sha256" | cut -d' ' -f1)
+          if ! [[ "$PROVENANCE" =~ ^[0-9a-f]{64}$ ]] || [ "$held" != "$PROVENANCE" ]; then
+            cat "$RUNNER_TEMP/provenance.sha256"
+            echo "::error::the attestations and signatures are not the files the provenance job uploaded"
+            exit 1
+          fi
       - name: Attach the apps to the release
         env:
           GH_TOKEN: ${{ github.token }}
