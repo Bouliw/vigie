@@ -23,10 +23,11 @@ name: Apps
 # Signing the apps: with no certificate, as in this repository, the Mac app is
 # signed ad hoc and the Windows app is not signed. An organization can call this
 # workflow from its own repository to build signed apps, with a pack of its own
-# inside: see docs/building-signed-apps.md. The test-signing input (here or by
-# hand: gh workflow run apps.yml --ref <branch> -f test-signing=true) signs with
-# throwaway certificates made in the run, to try the signing steps without real
-# ones; test-pack bundles a minimal pack the same way.
+# inside: see docs/building-signed-apps.md. Called that way, it builds only reviewed
+# code of this repository: a commit that main holds or a version tag names. The
+# test-signing input (here or by hand: gh workflow run apps.yml --ref <branch> -f
+# test-signing=true) signs with throwaway certificates made in the run, to try the
+# signing steps without real ones; test-pack bundles a minimal pack the same way.
 
 on:
   push:
@@ -45,8 +46,9 @@ on:
     inputs:
       core-ref:
         description: >-
-          The commit (or tag, or branch) of Bouliw/vigie to build. Empty: the commit of this
-          workflow file, the one in the caller's "uses:".
+          The commit (or tag, or branch) of Bouliw/vigie to build: a commit that main holds,
+          or a version tag; never a pull request's ref. Empty: the commit of this workflow
+          file, the one in the caller's "uses:", which must be such a commit too.
         type: string
         default: ""
       pack-artifact:
@@ -191,6 +193,11 @@ jobs:
             echo "::error::core-ref is not a commit, tag or branch name."
             exit 1
           fi
+          if [[ "$ref" == refs/* && "$ref" != refs/heads/* && "$ref" != refs/tags/* ]]; then
+            # refs/pull/N/head and refs/pull/N/merge: code nobody merged.
+            echo "::error::core-ref names $ref: only a commit, a branch or a tag, never a pull request's ref."
+            exit 1
+          fi
           if [ "$TEST_PACK" = true ] && [ -z "$PACK_ARTIFACT" ]; then
             PACK_ARTIFACT=vigie-test-pack
           fi
@@ -285,7 +292,35 @@ jobs:
         with:
           repository: ${{ needs.plan.outputs.repository }}
           ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
           persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -508,7 +543,35 @@ jobs:
         with:
           repository: ${{ needs.plan.outputs.repository }}
           ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
           persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"

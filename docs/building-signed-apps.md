@@ -40,10 +40,38 @@ Release of the calling repository.
   attests the build provenance and the SBOM of each zip and signs each zip
   and SBOM with Sigstore, then the release job publishes them together.
 
+## Reviewed code only
+
+Called from another repository, the workflow signs what it builds with that
+repository's certificates, and neither the CI of this repository nor its
+release gate runs. So it builds only code that this repository has reviewed:
+right after the checkout, before anything of it runs, each build job fetches
+`main` and the tags of `Bouliw/vigie` and stops unless
+
+- the commit it checked out is on `main` (`git merge-base --is-ancestor HEAD
+  origin/main`) or carries a version tag (`v1.2.3`), and
+- the commit of the workflow file itself, the one your `uses:` names, passes
+  the same test.
+
+`core-ref` may name such a commit, a version tag or `main`, never a pull
+request's ref (`refs/pull/N/head` or `refs/pull/N/merge`, refused before any
+job starts). A branch other than `main`, a pull request's head, or a commit of
+a fork, which GitHub serves under this repository's name when asked for it by
+its SHA, stops the run. Runs of this repository itself (a version tag, or a
+run by hand to try the signing steps on a branch) skip the check: they sign
+with no certificate of yours, and a release of this repository waits for CI
+and the release gate.
+
+The check runs in the workflow file your `uses:` pins, so it holds only if
+that file is this repository's: check the SHA you pin before you pin it, for
+example with `git merge-base --is-ancestor <sha> origin/main` in a clone of
+`Bouliw/vigie`, or take the SHA of a release tag.
+
 ## Example caller workflow
 
-Pin the workflow to a full commit SHA of this repository and keep `core-ref`
-empty, so that the workflow and the code it builds are the same commit.
+Pin the workflow to a full commit SHA of this repository, one that `main`
+holds or a release tag names (see above), and keep `core-ref` empty, so that
+the workflow and the code it builds are the same commit.
 
 ```yaml
 name: Signed apps
@@ -111,7 +139,7 @@ permissions than it has: without `release`, `contents: read` is enough.
 
 | Input | Default | Use |
 |---|---|---|
-| `core-ref` | the commit in `uses:` | The commit, tag or branch of `Bouliw/vigie` to build. |
+| `core-ref` | the commit in `uses:` | The commit, tag or branch of `Bouliw/vigie` to build: a commit that `main` holds, a version tag, or `main` (see "Reviewed code only"). |
 | `pack-artifact` | none | Name of an artifact of the same run holding the pack (or the folder that holds it). |
 | `release` | `false` | Publish a release of the calling repository, named after the tag that started the run. |
 | `test-signing` | `false` | Sign with throwaway certificates made in the run (see below). |

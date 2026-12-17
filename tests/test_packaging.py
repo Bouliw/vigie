@@ -528,8 +528,11 @@ def step(workflow: str, job: str, name: str) -> dict:
     return next(s for s in found if s.get("name") == name)
 
 
-def run_step(script: str, env: dict[str, str], tmp_path: Path) -> tuple[int, dict[str, str]]:
-    """Run a step's script as the runner does (bash -eo pipefail), with its outputs."""
+def run_step(
+    script: str, env: dict[str, str], tmp_path: Path, cwd: Path | None = None, *, full=False
+):
+    """Run a step's script as the runner does (bash -eo pipefail), with its outputs: the exit
+    code and the outputs, or with ``full`` the completed process and the outputs."""
     output = tmp_path / "github-output"
     output.write_text("", encoding="utf-8")
     result = subprocess.run(
@@ -537,11 +540,13 @@ def run_step(script: str, env: dict[str, str], tmp_path: Path) -> tuple[int, dic
         capture_output=True,
         text=True,
         env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), **env},
+        cwd=cwd,
         timeout=60,
         check=False,
     )
     lines = output.read_text(encoding="utf-8").splitlines()
-    return result.returncode, dict(line.split("=", 1) for line in lines if "=" in line)
+    outputs = dict(line.split("=", 1) for line in lines if "=" in line)
+    return (result if full else result.returncode), outputs
 
 
 PLAN = {
@@ -598,6 +603,141 @@ class TestWhatToBuild:
         code, out = plan(GITHUB_REPOSITORY="Bouliw/vigie", JOB_WORKFLOW_REPOSITORY="")
         assert code == 1
         assert out == {}
+
+    @pytest.mark.parametrize(
+        ("ref", "accepted"),
+        [
+            ("refs/pull/7/head", False),
+            ("refs/pull/7/merge", False),
+            ("refs/remotes/origin/main", False),
+            ("refs/heads/main", True),
+            ("refs/tags/v0.9.0", True),
+            ("main", True),
+        ],
+    )
+    def test_a_pull_request_ref_is_refused(self, plan, ref, accepted):
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie", CORE_REF=ref
+        )
+        assert (code == 0) is accepted
+        assert out.get("ref") == (ref if accepted else None)
+
+
+needs_git = pytest.mark.skipif(
+    sys.platform == "win32" or not all(shutil.which(t) for t in ("bash", "git")),
+    reason="the workflow script needs bash and git on macOS or Linux",
+)
+REVIEWED = "Check that the code is reviewed code of Bouliw/vigie"
+
+
+def git(folder: Path, *args: str) -> str:
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(folder.parent),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    result = subprocess.run(
+        ["git", "-C", str(folder), *args],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=60,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+@needs_git
+class TestReviewedCode:
+    """The check of the build jobs, after the checkout of Bouliw/vigie in a run that another
+    repository calls: the code and the workflow file come from main or a version tag."""
+
+    def test_both_build_jobs_check_before_anything_runs(self, workflows):
+        apps = yaml.safe_load(workflows["apps.yml"])
+        scripts = []
+        for job in ("windows", "macos"):
+            steps = apps["jobs"][job]["steps"]
+            checkout = steps[0]
+            assert checkout["uses"].startswith("actions/checkout@")
+            assert checkout["with"]["fetch-depth"] == 0
+            assert checkout["with"]["persist-credentials"] is False
+            check = steps[1]
+            assert check["name"] == REVIEWED
+            assert check["if"] == "needs.plan.outputs.own-release != 'true'"
+            assert check["shell"] == "bash"
+            assert check["env"] == {"JOB_WORKFLOW_SHA": "${{ job.workflow_sha }}"}
+            scripts.append(check["run"])
+        assert scripts[0] == scripts[1]
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        """Bouliw/vigie as the check sees it: main, a branch, a release tag off main, a tag
+        that is no version, and a pull request's head that no branch holds."""
+        origin = tmp_path / "origin"
+        work = tmp_path / "work"
+        git(tmp_path, "init", "-q", "-b", "main", str(work))
+        commit = lambda name: (  # noqa: E731
+            git(work, "commit", "-q", "--allow-empty", "-m", name),
+            git(work, "rev-parse", "HEAD"),
+        )[1]
+        shas = {"m1": commit("m1"), "m2": commit("m2")}
+        git(work, "checkout", "-q", "-b", "feature", shas["m1"])
+        shas["f1"] = commit("f1")
+        git(work, "tag", "latest")
+        git(work, "checkout", "-q", "-b", "release", shas["m1"])
+        shas["t1"] = commit("t1")
+        git(work, "tag", "-a", "v0.9.0", "-m", "v0.9.0")
+        git(work, "checkout", "-q", "--detach", shas["m2"])
+        shas["p1"] = commit("p1")
+        git(work, "update-ref", "refs/pull/1/head", shas["p1"])
+        git(work, "branch", "-q", "-D", "release")
+        git(tmp_path, "clone", "-q", "--bare", str(work), str(origin))
+        git(work, "push", "-q", str(origin), "refs/pull/1/head:refs/pull/1/head")
+        clone = tmp_path / "clone"
+        git(tmp_path, "clone", "-q", "--no-tags", str(origin), str(clone))
+        git(clone, "fetch", "-q", "origin", "refs/pull/1/head")
+        return clone, shas
+
+    @pytest.fixture
+    def check(self, workflows, repo, tmp_path):
+        clone, shas = repo
+        script = step(workflows["apps.yml"], "windows", REVIEWED)["run"]
+
+        def run(head: str, workflow: str):
+            git(clone, "checkout", "-q", "--detach", shas.get(head, head))
+            env = {"HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+            env["JOB_WORKFLOW_SHA"] = shas.get(workflow, workflow)
+            return run_step(script, env, tmp_path, clone, full=True)[0]
+
+        return run
+
+    @pytest.mark.parametrize("head", ["m1", "m2", "t1"])
+    def test_a_commit_of_main_or_a_version_tag(self, check, head):
+        result = check(head, "m2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "::notice title=Reviewed code::" in result.stdout
+
+    @pytest.mark.parametrize("head", ["f1", "p1"])
+    def test_a_branch_a_pull_request_or_a_tag_that_is_no_version(self, check, head):
+        result = check(head, "m2")
+        assert result.returncode == 1
+        assert "is not on main and has no version tag: core-ref" in result.stdout
+
+    @pytest.mark.parametrize("workflow", ["f1", "p1", "0" * 40, "", "main"])
+    def test_a_workflow_file_from_anywhere_else(self, check, workflow):
+        result = check("m2", workflow)
+        assert result.returncode == 1
+        assert "This workflow file comes from" in result.stdout
+
+    def test_the_document_says_so(self):
+        text = (ROOT / "docs" / "building-signed-apps.md").read_text(encoding="utf-8")
+        section = text.split("## Reviewed code only", 1)[1].split("\n## ", 1)[0]
+        for words in ("main", "v1.2.3", "refs/pull/", "fork", "uses:", "--is-ancestor"):
+            assert words in section, words
 
 
 def shell_commands(text: str, program: str) -> list[list[str]]:
