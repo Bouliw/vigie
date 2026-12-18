@@ -652,7 +652,7 @@ of that assessment, and map controls written in plain words to MITRE mitigations
 needs the official MCP SDK, an optional extra:
 
 ```bash
-pip install "vigie[mcp]"          # from a clone: pip install ".[mcp]"
+pip install ".[mcp]"              # in your clone of Vigie, or: pip install "mcp>=2.3,<3"
 vigie mcp --allow-dir ~/audits    # run by the MCP client, not by hand
 ```
 
@@ -1092,7 +1092,7 @@ vigie atlas explain "Sensitive Tool Call" --ask "How do I fix it?"
 | `mitre` | the [MITRE ATLAS Knowledge Base Agent](https://github.com/mitre-atlas/atlas-knowledge-base-agent), through the run API of a Langflow server on this machine | `VIGIE_MITRE_AGENT_URL` (default `http://127.0.0.1:7860`), `VIGIE_MITRE_AGENT_FLOW`, `VIGIE_MITRE_AGENT_KEY` |
 | `mitre-mcp` | the same agent, as a tool of the MCP server Langflow runs for its project (streamable HTTP) | the settings of `mitre`; `VIGIE_MITRE_MCP_URL`, `VIGIE_MITRE_MCP_TOOL` and `VIGIE_MITRE_MCP_KEY` for another server, tool or key |
 | `local` | a server that speaks the OpenAI chat API (LM Studio, llama.cpp, Ollama) | `VIGIE_LLM_URL` (default `http://127.0.0.1:1234/v1`), `VIGIE_LLM_MODEL`, `VIGIE_LLM_KEY`; `VIGIE_LLM_TEMPERATURE` (default 0.2), `VIGIE_LLM_SEED` and `VIGIE_LLM_MAX_TOKENS` if the server takes them |
-| `anthropic` | Anthropic models, through the Anthropic API | `pip install "vigie[agent]"`, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
+| `anthropic` | Anthropic models, through the Anthropic API | `pip install ".[agent]"` in your clone of Vigie, the credentials of the Anthropic SDK, `VIGIE_ANTHROPIC_MODEL` |
 
 `--provider auto` (the default, or `VIGIE_AGENT_PROVIDER`) tries `mitre` then
 `local`, on this machine only: log content goes to a cloud API only when that

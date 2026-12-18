@@ -454,4 +454,4 @@ def test_vigie_mcp_without_the_extra_says_how_to_install_it(monkeypatch, capsys)
     monkeypatch.setitem(sys.modules, "mcp.server", None)
     assert main(["mcp"]) == 2
     err = capsys.readouterr().err
-    assert err.count("\n") == 1 and 'pip install "vigie[mcp]"' in err
+    assert err.count("\n") == 1 and 'pip install "mcp>=2.3,<3"' in err

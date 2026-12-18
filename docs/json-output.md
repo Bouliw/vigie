@@ -128,7 +128,7 @@ branch or a release; the files themselves are the ones shipped in the package.
 | `schema` | `vigie-assessment/1` |
 | `title`, `source` | Title of the questionnaire; its file name (`generic` for Vigie's, `inline` for controls given to `vigie mcp`) |
 | `scale` | Top of the maturity scale, 1 to 100 |
-| `generated_at`, `generated_by` | When, and by which release (`Vigie 0.8.1`) |
+| `generated_at`, `generated_by` | When, and by which release (`Vigie 0.9.0`) |
 | `trace` | What the results were computed from: the versions of Vigie, ATT&CK and ATLAS, the `rule`, `ai_offense` and `profile`, the `inputs` read (`role`, `name`, `sha256`), the `rules` and data used with their versions or digests (a pack's mapping library included), the `convictions` set, and the `fingerprint` of the results (SHA-256, no title, date or free text: the same inputs give the same fingerprint) |
 | `statuses` | Each status, with what it means |
 | `convictions` | The expert convictions used (`--convictions`), each with its rationale and version; or null |
@@ -196,9 +196,9 @@ for this page (it still validates against the schema; a test checks it):
   "source": "controls.csv",
   "scale": 5,
   "generated_at": "2026-12-15T10:42:07+00:00",
-  "generated_by": "Vigie 0.8.1",
+  "generated_by": "Vigie 0.9.0",
   "trace": {
-    "vigie": "0.8.1",
+    "vigie": "0.9.0",
     "attack": "19.2",
     "atlas": "2026.10",
     "rule": "strongest",
