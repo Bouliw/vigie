@@ -1,3 +1,3 @@
 """Vigie: blue team log analyzer driven by Sigma rules, MITRE ATT&CK and MITRE ATLAS."""
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
