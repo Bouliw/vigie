@@ -37,7 +37,8 @@ cannot make a pack slow to load.
   come by chance in compressed data, count where a value follows them. A link
   (``/URI``) goes to a web page or an e-mail address. Object streams are found by their
   dictionary (``/Type /ObjStm``, or ``/N`` and ``/First``), read past strings and
-  comments, and must inflate whole with Flate; those of all the PDFs of a pack expand
+  comments, and must inflate whole with one Flate filter alone (no second filter and no
+  predictor, which would leave the objects unread); those of all the PDFs of a pack expand
   to MAX_PDF_INFLATED at most. A string, hex string or comment that holds ``endobj`` or
   ``endstream``, a stream that holds ``endstream``, begins inside a dictionary or whose
   keyword no end of line follows, and an ``/ObjStm`` outside the dictionary of a stream
@@ -177,6 +178,16 @@ _THREAD = _name(b"Thread")
 _THREAD_TYPE = re.compile(b"/" + _spelled(b"Type") + _WHITE + rb"*\Z")
 _N = _name(b"N")
 _FIRST = _name(b"First")
+# The filters of an object stream: one Flate filter, which _inflate reverses, and nothing
+# after it (a second filter, as ASCIIHexDecode, would leave text Vigie reads as it is).
+_FILTER = re.compile(
+    b"/" + _spelled(b"Filter") + _END + _WHITE + rb"*(\[[^\]]*\]|/[^" + _DELIMITERS + rb"]*)?"
+)
+_FILTER_NAME = re.compile(rb"/([^" + _DELIMITERS + rb"]*)")
+_FLATE = frozenset({b"FlateDecode", b"Fl"})
+_DECODE_PARMS = re.compile(
+    b"/(?:" + _spelled(b"DecodeParms") + b"|" + _spelled(b"DP") + b")" + _END
+)
 _URI = re.compile(b"/" + _spelled(b"URI") + _END + _WHITE + b"*")
 # A direct length; one followed by a generation number and R is a reference.
 _LENGTH = re.compile(
@@ -296,6 +307,7 @@ def check_pdf(data: bytes, name: str, checker: Checker | None = None) -> None:
             raise DownloadError(
                 f"{name}: the PDFs of the pack hold more than {MAX_OBJECT_STREAMS:,} object streams"
             )
+        _one_flate(data[dictionary[0] : dictionary[1]], name)
         inflated = _inflate(stream, checker, name)
         if not _OBJECTS.match(inflated):
             # Not the numbers that start an object stream: filtered further (a predictor),
@@ -314,6 +326,27 @@ def check_pdf(data: bytes, name: str, checker: Checker | None = None) -> None:
                 f"{name}: an object stream Vigie did not find where a reader does; a PDF of a "
                 "pack must be readable whole"
             )
+
+
+def _one_flate(dictionary: bytes, name: str) -> None:
+    """Refuse an object stream whose filters are not one Flate filter alone: Vigie reverses
+    only that one, and would read the text another filter leaves as if it were the objects."""
+    found = list(_FILTER.finditer(dictionary))
+    filters = [
+        _PDF_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), part)
+        for match in found
+        for part in _FILTER_NAME.findall(match.group(1) or b"")
+    ]
+    if (
+        len(found) != 1
+        or len(filters) != 1
+        or filters[0] not in _FLATE
+        or _DECODE_PARMS.search(dictionary)
+    ):
+        raise DownloadError(
+            f"{name}: an object stream filtered otherwise than by one Flate filter alone, which "
+            "Vigie does not read; a PDF of a pack must be readable whole"
+        )
 
 
 def _check_threads(data: bytes, name: str, checker: Checker) -> None:

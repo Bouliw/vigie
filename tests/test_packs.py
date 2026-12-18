@@ -1125,10 +1125,14 @@ HIDDEN_PDF_MESSAGES = {
 }
 
 
-def _hidden_object_stream(decoy: bytes, keyword: bytes = b"stream\n") -> bytes:
+def _hidden_object_stream(
+    decoy: bytes, keyword: bytes = b"stream\n", ascii_hex: bool = False
+) -> bytes:
     """A valid PDF whose catalog, in an object stream read through an xref stream, opens
     a script, after the object ``decoy``: byte for byte the trapped files of the third
-    review (name_decoy.pdf, name_dot_decoy.pdf, space_eol.pdf)."""
+    review (name_decoy.pdf, name_dot_decoy.pdf, space_eol.pdf). With ``ascii_hex``, the
+    objects are written in hex digits before they are compressed, as the filters
+    [/FlateDecode /ASCIIHexDecode] read them back."""
     inside = {
         1: b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
         4: b"<< /S /JavaScript /JS (app.alert(1)) >>",
@@ -1137,7 +1141,11 @@ def _hidden_object_stream(decoy: bytes, keyword: bytes = b"stream\n") -> bytes:
     for number, content in inside.items():
         header += b"%d %d " % (number, len(body))
         body += content + b"\n"
-    packed = zlib.compress(header + body, 9)
+    objects = header + body
+    if ascii_hex:
+        objects = objects.hex(" ").encode() + b">"
+    packed = zlib.compress(objects, 9)
+    filters = b"[/FlateDecode /ASCIIHexDecode]" if ascii_hex else b"/FlateDecode"
     out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets: dict[int, int] = {}
 
@@ -1150,8 +1158,8 @@ def _hidden_object_stream(decoy: bytes, keyword: bytes = b"stream\n") -> bytes:
     add(5, decoy)
     add(
         6,
-        b"<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\n"
-        % (len(inside), len(header), len(packed))
+        b"<< /Type /ObjStm /N %d /First %d /Filter %s /Length %d >>\n"
+        % (len(inside), len(header), filters, len(packed))
         + keyword
         + packed
         + b"\nendstream",
@@ -1190,6 +1198,9 @@ HIDDEN_PDF |= {
     "hex string with %": _hidden_object_stream(b"[<0%>]"),
     "thread": _pdf(CATALOG, b"<< /S /Thread /D 0 /F (\\\\\\\\host\\\\x.pdf) >>"),
     "object stream nowhere": _pdf(CATALOG, b"<< /T (/ObjStm) >>"),
+    # A second filter after Flate leaves hex digits, where no name shows: readers act on
+    # what ASCIIHexDecode gives back (the fourth review: flate_hex_min.pdf).
+    "flate then hex": _hidden_object_stream(b"[/Foo]", ascii_hex=True),
 }
 HIDDEN_PDF_MESSAGES |= {
     "name decoy": "/OpenAction",
@@ -1200,7 +1211,39 @@ HIDDEN_PDF_MESSAGES |= {
     "hex string with %": "/OpenAction",
     "thread": "a thread action",
     "object stream nowhere": "an object stream Vigie did not find",
+    "flate then hex": "filtered otherwise than by one Flate filter alone",
 }
+
+
+@pytest.mark.parametrize(
+    "dictionary",
+    [
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode /ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/Fl /AHx] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /Filter /AHx >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter 5 0 R >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Fil#74er /ASCIIHexDecode >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl /DP << /Predictor 2 >> >>",
+        b"<< /Type /ObjStm /N 2 /First 9 >>",
+    ],
+)
+def test_an_object_stream_is_read_only_through_one_flate_filter(dictionary):
+    with pytest.raises(downloads.DownloadError, match="one Flate filter alone"):
+        downloads._one_flate(dictionary, "x.pdf")
+
+
+@pytest.mark.parametrize(
+    "dictionary",
+    [
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /Length 40 >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl#61teDecode >>",
+    ],
+)
+def test_an_object_stream_with_one_flate_filter_is_read(dictionary):
+    downloads._one_flate(dictionary, "x.pdf")
 
 
 def test_the_object_stream_of_the_trapped_pdfs_is_read_without_a_decoy():
