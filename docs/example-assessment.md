@@ -1,10 +1,10 @@
 # Sample organization (demo)
 
-84 of 84 controls answered, on a 0-5 scale. Made with Vigie 0.8.1 on 2026-12-17 09:00 UTC.
+84 of 84 controls answered, on a 0-5 scale. Made with Vigie 0.9.0 on 2026-12-18 09:00 UTC.
 
 ## Trace
 
-- Vigie 0.8.1, MITRE ATT&CK 19.2, MITRE ATLAS 2026.10
+- Vigie 0.9.0, MITRE ATT&CK 19.2, MITRE ATLAS 2026.10
 - Rule: strongest counter-measure: as hard as its most mature assessed mitigation
 - Questionnaire: assessment.csv, SHA-256 `73b11a643b55d9fadbde5cd7b4c4251452323f4c1a8dc5bf75c8503082ad46da`
 - Detection rules: `53 rules, c18f05464ab44aa6f14874c27b0cea1cb13c3a2b4c54b976778c3db723e46920`

@@ -462,7 +462,7 @@ def test_anthropic_provider_reports_a_refusal_a_missing_or_an_old_package(monkey
     with pytest.raises(agent.AgentError, match="not set up"):
         ask("anthropic", {})
     monkeypatch.setitem(sys.modules, "anthropic", None)  # as when it is not installed
-    with pytest.raises(agent.AgentError, match="pip install 'vigie\\[agent\\]'"):
+    with pytest.raises(agent.AgentError, match=r"pip install 'anthropic>=0\.120\.0'"):
         ask("anthropic", {})
 
 

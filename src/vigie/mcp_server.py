@@ -1,7 +1,7 @@
 """``vigie mcp``: Vigie's assessment tools for AI agents, over the Model Context Protocol.
 
 The server speaks MCP over stdio with the official Python SDK (``pip install
-"vigie[mcp]"``, version 2.x): the stateless protocol revision 2026-07-28, and the
+"mcp>=2.3,<3"``, version 2.x): the stateless protocol revision 2026-07-28, and the
 earlier revisions through their initialize handshake, for older clients. It offers five
 tools (``vigie.mcp_tools``), each with an input schema, an output schema and structured
 results, and the JSON Schemas of Vigie's JSON outputs as resources

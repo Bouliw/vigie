@@ -772,7 +772,8 @@ def _anthropic(env: Mapping[str, str]) -> Call:
             import anthropic
         except ImportError as exc:
             raise AgentError(
-                "the anthropic provider needs the anthropic package: pip install 'vigie[agent]'"
+                "the anthropic provider needs the anthropic package: "
+                "pip install 'anthropic>=0.120.0'"
             ) from exc
         model = env.get("VIGIE_ANTHROPIC_MODEL", ANTHROPIC_MODEL)
         try:

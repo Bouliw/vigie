@@ -667,7 +667,7 @@ def _parser() -> argparse.ArgumentParser:
         "server of its Langflow project (VIGIE_MITRE_MCP_URL, _TOOL); "
         "local is an OpenAI-compatible server such as "
         "LM Studio (VIGIE_LLM_URL, _MODEL, _KEY); anthropic is the Anthropic API "
-        "(pip install 'vigie[agent]', VIGIE_ANTHROPIC_MODEL). auto tries mitre then local, "
+        "(pip install 'anthropic>=0.120.0', VIGIE_ANTHROPIC_MODEL). auto tries mitre then local, "
         "on this machine only: log content goes to a cloud API only when you name it.",
     )
     explain.add_argument(
@@ -702,7 +702,7 @@ def _parser() -> argparse.ArgumentParser:
         "profiles (threat_profiles). The JSON Schemas of Vigie's JSON outputs are resources "
         "(vigie://schemas/assessment-1, vigie://schemas/report-1). Offline: no network, no "
         "file written, and no file read outside the folders given with --allow-dir. Needs "
-        'the MCP SDK: pip install "vigie[mcp]".',
+        'the MCP SDK: pip install "mcp>=2.3,<3".',
         epilog='MCP client configuration: {"mcpServers": {"vigie": {"command": "vigie", '
         '"args": ["mcp", "--allow-dir", "/path/to/questionnaires"]}}}. The agent\'s arguments '
         "are treated as untrusted data: sizes are capped and errors never quote a file.",
@@ -776,7 +776,7 @@ def _report_lang_argument(parser: argparse.ArgumentParser) -> None:
     _pack_argument(parser)
 
 
-MCP_HINT = 'vigie: vigie mcp needs the MCP SDK 2.x: pip install "vigie[mcp]"'
+MCP_HINT = 'vigie: vigie mcp needs the MCP SDK 2.x: pip install "mcp>=2.3,<3"'
 
 
 def _mcp(args: argparse.Namespace) -> int:
