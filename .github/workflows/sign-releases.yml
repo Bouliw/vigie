@@ -1,19 +1,22 @@
 # Signs the files attached to a release that have no Sigstore bundle yet (keyless, through this workflow's GitHub
 # identity) and attaches a FILE.sigstore.json next to each: files attached by hand, and the releases made before
-# apps.yml signed the zips it builds. Runs when a release is published by hand, and by hand from main for the given
-# tags (the last five releases when none are given), one job per tag: each job takes the concurrency group of that
-# tag's release job in apps.yml, so it never runs while that job replaces the files of its release.
+# apps.yml signed the zips and the SBOMs it builds. Runs when a release is published by hand, and by hand from main
+# for the given tags (the last five releases when none are given), one job per tag: each job takes the concurrency
+# group of that tag's release job in apps.yml, so it never runs while that job replaces the files of its release.
+# The attestation bundles (FILE.intoto.jsonl) are signed already and left as they are.
 #
 # A bundle that is already there is checked, not trusted: if its file no longer matches it (the file was replaced
-# after it was signed), the job fails and names the file instead of signing the new bytes, which did not come from
-# CI. Check that file, then delete the stale bundle (gh release delete-asset TAG FILE.sigstore.json) and run this
-# workflow again to sign it.
+# after it was signed), or it was signed by another workflow or in another repository, the job fails and names the
+# file instead of signing the new bytes, which did not come from CI. Check that file, then delete the stale bundle
+# (gh release delete-asset TAG FILE.sigstore.json) and run this workflow again to sign it.
 #
 # A signature made here says that the file was on the release when this job ran, not that CI built it (for that,
 # see the apps.yml identity in the README, "Check a download"). To check one:
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
 #     --certificate-identity-regexp '^https://github\.com/Bouliw/vigie/\.github/workflows/sign-releases\.yml@refs/(heads/main|tags/vX\.Y\.Z)$' \
-#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-github-workflow-repository Bouliw/vigie
+# The identity names this workflow file and the ref it ran on, the repository the run that signed.
 name: Sign releases
 
 on:
@@ -97,7 +100,8 @@ jobs:
               gh release download "$tag" --pattern "$name.sigstore.json" --dir "$dir" --clobber
               if cosign verify-blob "$dir/$name" --bundle "$dir/$name.sigstore.json" \
                   --certificate-identity-regexp "$identity" \
-                  --certificate-oidc-issuer https://token.actions.githubusercontent.com; then
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                  --certificate-github-workflow-repository "$GH_REPO"; then
                 echo "$tag/$name: already signed, and it matches its signature"
               else
                 echo "::error::$tag/$name does not match $name.sigstore.json: it changed after it was signed, or was signed elsewhere. Not signed again (see the top of sign-releases.yml)."

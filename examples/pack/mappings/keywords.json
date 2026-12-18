@@ -1,0 +1,8 @@
+{
+  "context": [],
+  "model_words": [],
+  "offense": [],
+  "mitigations": {
+    "M1053": {"terms": ["restore tests", "restore test"]}
+  }
+}

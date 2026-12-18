@@ -277,8 +277,8 @@ try { var vigieTheme = localStorage.getItem("vigie-theme"); if (vigieTheme === "
     </ul>
     <fieldset class="welcome-lang">
       <legend>{{ t("common.lang.interface") }}</legend>
-      <label lang="en"><input type="radio" name="welcome-lang" value="en"> English</label>
-      <label lang="fr"><input type="radio" name="welcome-lang" value="fr"> Français</label>
+      {% for code, name in page_langs %}<label lang="{{ code }}"><input type="radio" name="welcome-lang" value="{{ code }}"> {{ name }}</label>
+      {% endfor %}
     </fieldset>
     <div class="welcome-actions">
       <button type="submit" class="btn btn-quiet" value="skip" id="welcome-skip">{{ t("tour.welcome.skip") }}</button>

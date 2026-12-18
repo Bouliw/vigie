@@ -5,12 +5,15 @@
 
 It runs the demo, starts the app and analyzes the sample logs through it as the
 page does. --shortcut checks the desktop icon the first run adds on Windows;
---double-click opens the macOS app twice, the way the Finder does.
+--double-click opens the macOS app twice, the way the Finder does; --pack DIR
+checks that the app carries the pack built into it (VIGIE_BUNDLE_PACK) file for file: the
+files Vigie reads from it, and no other.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -25,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "authlog"
+BUNDLED_PACK = "vigie_pack"  # where packaging/vigie.spec puts VIGIE_BUNDLE_PACK
 ADDRESS = re.compile(r"Vigie is running at (http://127\.0\.0\.1:\d+)/\?code=([\w-]+)")
 TOKEN = re.compile(rb'<meta name="vigie-token" content="([\w-]+)">')
 PREFERRED_PORT = 47731
@@ -39,6 +43,7 @@ def main() -> int:
     parser.add_argument("program", type=Path, help="the built program")
     parser.add_argument("--shortcut", action="store_true", help="Windows: check the first run")
     parser.add_argument("--double-click", type=Path, metavar="APP", help="macOS: the app bundle")
+    parser.add_argument("--pack", type=Path, metavar="DIR", help="the pack bundled in the app")
     args = parser.parse_args()
     program = args.program.resolve()
     with tempfile.TemporaryDirectory(prefix="vigie-smoke-") as folder:
@@ -49,6 +54,8 @@ def main() -> int:
             "VIGIE_CONFIG_DIR": str(work / "config"),
         }
         try:
+            if args.pack:
+                check_pack(program, args.pack)
             check_demo(program, work, env)
             check_assess(program, work, env)
             check_time_zone(program, work, env)
@@ -112,6 +119,54 @@ def wait_for(what: str, test: Callable[[], object], timeout: float = 60) -> obje
     raise Failed(f"timed out waiting for {what}")
 
 
+def bundled_pack(program: Path) -> Path:
+    """Where the app keeps its bundled pack: next to its other data files."""
+    for folder in (
+        program.parent / "_internal",  # Windows (and Linux) folder
+        program.parent.parent / "Resources",  # macOS app: Contents/Resources
+    ):
+        if (folder / BUNDLED_PACK).is_dir():
+            return folder / BUNDLED_PACK
+    raise Failed(f"the app has no {BUNDLED_PACK} folder")
+
+
+def pack_files(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def build_support():
+    """packaging/build_support.py, which chooses the files of a pack that the spec bundles."""
+    found = importlib.util.spec_from_file_location(
+        "build_support", Path(__file__).with_name("build_support.py")
+    )
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return module
+
+
+def check_pack(program: Path, pack: Path) -> None:
+    step("the app carries the pack it was built with")
+    try:
+        root, files = build_support().pack_files(pack)
+    except ValueError as exc:
+        raise Failed(f"the pack {pack}: {exc}") from exc
+    bundled = bundled_pack(program)
+    if not (bundled / "vigie-pack.json").is_file():
+        raise Failed(f"no {BUNDLED_PACK}/vigie-pack.json in the app")
+    expected = {file.as_posix(): (root / file).read_bytes() for file in files}
+    found = pack_files(bundled)
+    if expected != found:
+        differ = sorted(set(expected) ^ set(found)) or [
+            name for name in expected if expected[name] != found[name]
+        ]
+        raise Failed(f"the bundled pack differs from {root}: {', '.join(differ[:10])}")
+    note("Pack", f"{BUNDLED_PACK}/ holds the {len(found)} files Vigie reads from {root.name}")
+
+
 def check_demo(program: Path, work: Path, env: dict[str, str]) -> None:
     step("the demo writes its report")
     code, _ = run(program, ["demo", "--no-open", "-o", str(work / "demo")], work, env)
@@ -133,7 +188,12 @@ def check_assess(program: Path, work: Path, env: dict[str, str]) -> None:
     if code != 0 or not page.is_file() or not results.is_file():
         raise Failed(f"vigie assess --demo: exit code {code}, page written: {page.is_file()}")
     data = json.loads(results.read_text(encoding="utf-8"))
-    if data["controls"]["answered"] != 86 or not data["observed_open"]:
+    controls = data["controls"]
+    if (
+        not controls["answered"]
+        or controls["answered"] != controls["total"]
+        or not data["observed_open"]
+    ):
         raise Failed("the assessment demo has no answers or no alert crossed with them")
     note("Assess", f"assessment.html of {page.stat().st_size:,} bytes")
 

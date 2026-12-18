@@ -4,6 +4,7 @@
 
   var DATA = JSON.parse(document.getElementById("vigie-data").textContent);
   var META = DATA.meta;
+
   var SCALE = META.scale;
   var FACILITATED_BELOW = META.facilitated_below;
   var HINDERED_FROM = META.hindered_from;
@@ -33,6 +34,7 @@
     techLimit: 120,
     profile: DATA.profile ? { sector: DATA.profile.sector, groups: DATA.profile.groups.slice() } : null,
     rule: META.rule === "weakest" ? "weakest" : "strongest",
+    offense: !!META.ai_offense,
     convictions: !!META.convictions,
     review: false,
     baseline: DATA.baseline ? { title: DATA.baseline.title, controls: onScale(DATA.baseline.controls, DATA.baseline.scale) } : null,
@@ -371,7 +373,8 @@
   // Mitigations a control's wording points to (vigie/assess/suggest.py: keep in step).
   function singular(w) { return w.length > 3 && (/s$/.test(w) || /eaux$/.test(w)) ? w.slice(0, -1) : w; }
   function normalizeText(text) {
-    var t = String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    // Every combining mark goes (Unicode category Mn), as unicodedata.category in Python.
+    var t = String(text || "").toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
     return (t.match(/[a-z0-9]+/g) || []).map(singular).join(" ");
   }
   var KW = (function () {
@@ -523,10 +526,19 @@
   function applyLibrary(lib, controls) {
     var items = Array.isArray(lib) ? lib : (lib && lib.links);
     if (!Array.isArray(items)) { throw failure("assess.err.library_shape"); }
-    var byId = Object.create(null), byTitle = Object.create(null), report = { added: 0, reviewed: 0, unmatched: 0, unknown: 0, ignored: 0 };
-    controls.forEach(function (c) { byId[c.id] = c; byTitle[normKey(c.title)] = c; });
+    var byId = Object.create(null), byTitle = Object.create(null), byWording = Object.create(null), report = { added: 0, reviewed: 0, unmatched: 0, unknown: 0, ignored: 0 };
+    controls.forEach(function (c) {
+      byId[c.id] = c; byTitle[normKey(c.title)] = c;
+      var w = normalizeText(c.title); if (!(w in byWording)) { byWording[w] = c; }
+    });
+    // Who validated a link of the library, when, and their notes, kept with it (links.py: apply).
+    function review(r) {
+      var out = {};
+      ["validated_by", "validated_on", "notes"].forEach(function (k) { if (typeof r[k] === "string" && r[k]) { out[k] = r[k].slice(0, 500); } });
+      return out;
+    }
     items.forEach(function (r) {
-      var c = byId[r.control] || (r.title ? byTitle[normKey(r.title)] : null);
+      var c = (r.control ? byId[r.control] : null) || (r.title ? byTitle[normKey(r.title)] || byWording[normalizeText(r.title)] : null);
       if (!c) { report.unmatched += 1; return; }
       var target = String(r.target || "").toUpperCase();
       if (!/^(AML\.[MT]\d{4}(\.\d{3})?|[MT]\d{4}(\.\d{3})?)$/.test(target) || !(DATA.mitigations[target] || techniqueById(target))) { report.unknown += 1; return; }
@@ -538,8 +550,8 @@
       var waiting = c.standby.filter(same);
       if (hit.length || waiting.length) {
         report.reviewed += 1;
-        hit.forEach(function (l) { l.status = status; });
-        waiting.forEach(function (l) { l.status = status; c.links.push(l); });
+        hit.forEach(function (l) { l.status = status; Object.assign(l, review(r)); });
+        waiting.forEach(function (l) { l.status = status; Object.assign(l, review(r)); c.links.push(l); });
         c.standby = c.standby.filter(function (l) { return waiting.indexOf(l) < 0; });
       } else {
         // As vigie/assess/links.py: apply. A link the questionnaire or Vigie made in another
@@ -553,8 +565,8 @@
         }
         report.added += 1;
         var conf = typeof r.confidence === "number" && isFinite(r.confidence) && r.confidence >= 0 && r.confidence <= 1 ? r.confidence : (META.confidence[source] || META.confidence.expert);
-        c.links.push({ target: target, source: source, status: status, confidence: conf,
-          basis: basis || "from a mapping library", ref: r.ref || "mapping library", role: role });
+        c.links.push(Object.assign({ target: target, source: source, status: status, confidence: conf,
+          basis: basis || "from a mapping library", ref: r.ref || "mapping library", role: role }, review(r)));
       }
       syncLinks(c);
     });
@@ -591,10 +603,49 @@
     };
   }
 
+  // A cell a spreadsheet will not run as a formula, and how it reads back
+  // (vigie/safeio.py: formula_like, safe_csv_cell, restore_csv_cell, csv_text).
+  var FORMULA_LIKE = /^[ \t\r\n\u00a0]*[=+\-@\t\r\uff1d\uff0b\uff0d\uff20]/;
+  function csvCell(v) {
+    v = v === null || v === undefined ? "" : String(v);
+    if (FORMULA_LIKE.test(v.replace(/^'+/, ""))) { v = "'" + v; }
+    return /[",\n\r;\t]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function restoreCell(v) {
+    return v.length > 1 && v.charAt(0) === "'" && FORMULA_LIKE.test(v.slice(1).replace(/^'+/, "")) ? v.slice(1) : v;
+  }
+
+  // ATT&CK groups named by id, name or alias, case ignored (vigie/assess/knowledge.py: profile).
+  function groupIds(names) {
+    var ids = [];
+    names.forEach(function (name) {
+      var wanted = String(name).trim().toLowerCase();
+      Object.keys(DATA.groups).forEach(function (id) {
+        var g = DATA.groups[id];
+        if (id.toLowerCase() === wanted || g.name.toLowerCase() === wanted || g.aliases.some(function (a) { return a.toLowerCase() === wanted; })) { ids.push(id); }
+      });
+    });
+    return ids.filter(function (id, i) { return ids.indexOf(id) === i; });
+  }
+  // The threat profile of a pack's preset, as Python builds it (KnowledgeBase.profile): a sector
+  // alone stays a sector; with groups, the groups that target the sector and the groups named.
+  function presetProfile(preset) {
+    var sector = preset.sector && Object.prototype.hasOwnProperty.call(DATA.sectors, preset.sector) ? preset.sector : null;
+    var ids = groupIds(preset.groups || []);
+    if (sector && !ids.length) { return { sector: sector, groups: [] }; }
+    if (sector) {
+      Object.keys(DATA.groups).forEach(function (id) {
+        if (DATA.groups[id].sectors.indexOf(sector) >= 0 && ids.indexOf(id) < 0) { ids.push(id); }
+      });
+    }
+    return ids.length ? { sector: null, groups: ids.sort() } : null;
+  }
+
   // Exposed for the tests, which run this file in Node and compare with Python.
   if (typeof window.__vigieAssessTest === "function") {
     window.__vigieAssessTest({ compute: compute, compareFw: compareFw, suggest: suggest, fromRows: fromRows, bestSheet: bestSheet, ratingOf: ratingOf, state: state, DATA: DATA,
-      explain: explain, mapControls: mapControls, syncLinks: syncLinks, applyLibrary: applyLibrary, accuracyOf: accuracyOf });
+      explain: explain, mapControls: mapControls, syncLinks: syncLinks, applyLibrary: applyLibrary, accuracyOf: accuracyOf,
+      normalizeText: normalizeText, presetProfile: presetProfile, csvCell: csvCell, restoreCell: restoreCell, parseCsv: parseCsv });
     return;
   }
 
@@ -721,6 +772,7 @@
     return m ? srcEl("span", "", id, "name", m.name) : el("span", "", id);
   }
   function sectorName(key) { return src("sector:" + key, "name", DATA.sectors[key] || key); }
+  function mitName(id) { var m = DATA.mitigations[id]; return m ? src(id, "name", m.name) : id; }
   var NO_DOMAIN = " ";
   function domainOf(c) { return c.domain || NO_DOMAIN; }
   function domainName(name) { return name === NO_DOMAIN ? T("assess.q.no_domain") : src("domain:" + name, "name", name); }
@@ -898,7 +950,8 @@
     $("rule-label").textContent = T(state.rule === "weakest" ? "assess.rule.weakest" : "assess.rule.strongest");
     $("rule-btn").classList.toggle("on", state.rule === "weakest");
     $("rule-btn").setAttribute("aria-pressed", state.rule === "weakest" ? "true" : "false");
-    $("offense-label").hidden = !META.ai_offense;
+    renderOffense();
+    renderPackBar();
     var cb = $("conv-btn");
     if (META.convictions) {
       $("conv-ctx").hidden = false;
@@ -1044,6 +1097,7 @@
   function loadBaseline(file) {
     readRows(file).then(function (rows) {
       var parsed = fromRows(rows);
+      if ((DATA.library || []).length) { applyLibrary(DATA.library, parsed.controls); }
       if (!parsed.hasMapping) { mapControls(parsed.controls); }
       var previous = state.baseline;
       state.baseline = { title: file.name.replace(/\.[^.]+$/, ""), controls: parsed.controls };
@@ -2516,13 +2570,13 @@
         if (ch === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else { quoted = false; } }
         else { field += ch; }
       } else if (ch === '"') { quoted = true; }
-      else if (ch === sep) { row.push(field); field = ""; }
+      else if (ch === sep) { row.push(restoreCell(field)); field = ""; }
       else if (ch === "\n" || ch === "\r") {
         if (ch === "\r" && text[i + 1] === "\n") { i++; }
-        row.push(field); rows.push(row); row = []; field = "";
+        row.push(restoreCell(field)); rows.push(row); row = []; field = "";
       } else { field += ch; }
     }
-    if (field || row.length) { row.push(field); rows.push(row); }
+    if (field || row.length) { row.push(restoreCell(field)); rows.push(row); }
     return rows;
   }
 
@@ -2673,6 +2727,9 @@
         matching.forEach(function (c) { known[c.id].maturity = c.maturity; if (c.notes) { known[c.id].notes = c.notes; } });
         message = T("assess.toast.answers", { n: matching.length });
       } else {
+        // As vigie assess: the mapping library of the pack (and of --links) first, then the
+        // wording of the controls.
+        if ((DATA.library || []).length) { applyLibrary(DATA.library, parsed.controls); }
         var mapped = mapControls(parsed.controls);
         if (mapped) { parsed.warnings = parsed.warnings.filter(function (w) { return w.key !== "assess.warn.unmapped"; }); }
         state.controls = parsed.controls;
@@ -2699,13 +2756,6 @@
     var a = el("a"); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-    state.dirty = false;
-  }
-  // A cell a spreadsheet will not run as a formula (vigie/safeio.py: safe_csv_cell, csv_text).
-  function csvCell(v) {
-    v = v === null || v === undefined ? "" : String(v);
-    if (/^[ \t\r\n\u00a0]*[=+\-@\t\r\uff1d\uff0b\uff0d\uff20]/.test(v)) { v = "'" + v; }
-    return /[",\n\r;\t]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }
   function libraryOf() {
     var rows = [];
@@ -2714,7 +2764,8 @@
         var l = pair[0];
         var role = l.role || "counter";
         rows.push({ control: c.id, title: c.title, target: l.target, status: l.status, source: l.source, confidence: l.confidence,
-          basis: l.basis, ref: l.ref, role: role, counts: l.status !== "rejected" && role === "counter" && !pair[1] });
+          basis: l.basis, ref: l.ref, role: role, validated_by: l.validated_by || "", validated_on: l.validated_on || "", notes: l.notes || "",
+          counts: l.status !== "rejected" && role === "counter" && !pair[1] });
       });
     });
     var q = META.trace && (META.trace.inputs || []).filter(function (i) { return i.role === "questionnaire"; })[0];
@@ -2724,7 +2775,7 @@
   function exportLibrary(kind) {
     var lib = libraryOf();
     if (kind === "csv") {
-      var cols = ["control", "title", "target", "status", "source", "confidence", "basis", "ref", "role"];
+      var cols = ["control", "title", "target", "status", "source", "confidence", "basis", "ref", "role", "validated_by", "validated_on", "notes"];
       var text = [cols].concat(lib.links.map(function (r) { return cols.map(function (k) { return r[k]; }); }))
         .map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n";
       download(fileStem() + "-mapping.csv", "text/csv;charset=utf-8", "\ufeff" + text);
@@ -2738,13 +2789,14 @@
       rows.push([c.id, c.domain, c.title, c.description, c.mitigations.join(" "), c.techniques.join(" "), c.maturity === null || c.maturity === undefined ? "" : c.maturity, c.notes]);
     });
     download(fileStem() + ".csv", "text/csv;charset=utf-8", "\ufeff" + rows.map(function (r) { return r.map(csvCell).join(","); }).join("\n") + "\n");
+    state.dirty = false;
   }
   function resultsJson() {
     var r = state.result;
     return {
       title: state.title, scale: SCALE, generated_by: "Vigie " + META.vigie_version, exported_at: new Date().toISOString(),
       profile: state.profile ? { label: profileLabel(state.profile), sector: state.profile.sector, groups: state.profile.groups } : null,
-      rule: state.rule, ai_offense: !!META.ai_offense,
+      rule: state.rule, ai_offense: !!state.offense,
       trace: META.trace, edited_in_page: editedInPage(), convictions: state.convictions && META.convictions ? META.convictions : null,
       accuracy: accuracyOf(state.controls),
       controls: state.controls,
@@ -2825,6 +2877,196 @@
     return stem || "assessment";
   }
 
+  // ------------------------------------------------------------------ packs
+
+  // ATLAS with or without the profile of attacks augmented by AI (vigie assess --ai-offense),
+  // which a pack's preset can switch: the page has both when a pack brings presets.
+  function renderOffense() {
+    var variants = DATA.variants && DATA.variants.atlas;
+    var b = $("offense-btn");
+    b.hidden = !variants;
+    b.setAttribute("aria-pressed", String(!!state.offense));
+    $("offense-btn-label").textContent = T(state.offense ? "assess.pack.offense_on" : "assess.pack.offense_off");
+    $("offense-label").hidden = !!variants || !state.offense;
+  }
+  function setOffense(on) {
+    var variants = DATA.variants && DATA.variants.atlas;
+    if (!variants || on === !!state.offense) { return; }
+    var fw = variants[on ? "ai_offense" : "default"];
+    DATA.frameworks = DATA.frameworks.map(function (f) { return f.key === "atlas" ? fw : f; });
+    FW.atlas = fw; state.offense = on;
+    renderTabs(); fillStageFilter(); renderResults(); renderOffense();
+  }
+
+  // A pack's presets, questionnaires and files. Their texts are the pack's own (pack.*):
+  // the manifest's words, or a locale's in the page's language.
+  function packText(key, fallback) { return VigieI18n.has(key) ? T(key) : fallback; }
+  function packName() { return DATA.pack ? packText("pack.name", DATA.pack.name) : ""; }
+  function presetText(preset, field) { return packText("pack.presets." + preset.id + "." + field, preset[field]); }
+  function templateKey(tpl) { return tpl.id === "generic" ? "assess.title.generic" : "pack.questionnaires." + tpl.id + ".title"; }
+  function templateTitle(tpl) { return packText(templateKey(tpl), tpl.title); }
+  function renderPackBar() {
+    var pack = DATA.pack, box = $("pack-bar");
+    box.hidden = !pack;
+    if (!pack) { return; }
+    $("pack-name").textContent = packName() + (pack.version ? " " + pack.version : "");
+    $("presets-btn").hidden = !pack.presets.length;
+    $("templates-btn").hidden = (DATA.templates || []).length < 2 && !(DATA.downloads || []).length;
+  }
+  // The drawers of the pack are views (showDrawer): they follow the language too.
+  function openPresets() { showDrawer(presetsView); }
+  function presetsView() {
+    var body = el("div");
+    body.appendChild(el("p", "", T("assess.pack.presets_intro")));
+    var list = el("div", "sector-list");
+    DATA.pack.presets.forEach(function (preset) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", presetText(preset, "title")));
+      if (preset.description) { add(text, el("small", "", presetText(preset, "description"))); }
+      var facts = [T(preset.rule === "weakest" ? "assess.rule.weakest" : "assess.rule.strongest")];
+      if (preset.sector) { facts.push(T("assess.profile.sector", { sector: sectorName(preset.sector) })); }
+      if (preset.groups.length) { facts.push(T("assess.profile.n_groups", { n: preset.groups.length })); }
+      if (preset.ai_offense) { facts.push(T("assess.pack.offense_on")); }
+      add(b, text, el("small", "muted", facts.join(" · ")));
+      b.addEventListener("click", function () { closeDrawer(); applyPreset(preset); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    return { eyebrow: T("assess.pack.presets"), title: packName(), body: body };
+  }
+  function applyPreset(preset) {
+    var before = { rule: state.rule, profile: state.profile, offense: !!state.offense, controls: state.controls, title: state.title, titleKey: state.titleKey };
+    if (preset.questionnaire && !loadTemplate(preset.questionnaire, true)) { return; }
+    state.rule = preset.rule;
+    state.profile = presetProfile(preset);
+    setOffense(preset.ai_offense);
+    renderResults();
+    toast(T("assess.pack.preset_applied", { preset: presetText(preset, "title") }), { run: function () {
+      state.rule = before.rule; state.profile = before.profile; state.controls = before.controls; state.title = before.title; state.titleKey = before.titleKey;
+      setOffense(before.offense); renderQuestionnaire(); renderResults();
+    } });
+  }
+  function loadTemplate(id, quiet) {
+    var tpl = (DATA.templates || []).filter(function (t) { return t.id === id; })[0];
+    if (!tpl) { return false; }
+    var title = templateTitle(tpl);
+    if (state.dirty && answeredCount() && !window.confirm(T("assess.pack.replace_answers", { title: title }))) { return false; }
+    var previous = state.controls, previousTitle = state.title, previousKey = state.titleKey;
+    state.controls = tpl.controls.map(function (c) {
+      return Object.assign({}, c, { mitigations: c.mitigations.slice(), techniques: c.techniques.slice(),
+        links: (c.links || []).map(function (l) { return Object.assign({}, l); }), standby: (c.standby || []).map(function (l) { return Object.assign({}, l); }) });
+    });
+    // As vigie assess: the pack's library first, then the wording of what is still unmapped.
+    if ((DATA.library || []).length) { applyLibrary(DATA.library, state.controls); }
+    mapControls(state.controls);
+    // The manifest's title in exports; the page says it in its language.
+    state.title = tpl.title; state.titleKey = VigieI18n.has(templateKey(tpl)) ? templateKey(tpl) : null; state.dirty = false;
+    renderQuestionnaire(); renderResults();
+    if (!quiet) {
+      toast(T("assess.pack.template_loaded", { title: title, n: tpl.controls.length }), { run: function () { state.controls = previous; state.title = previousTitle; state.titleKey = previousKey; renderQuestionnaire(); renderResults(); } });
+    }
+    return true;
+  }
+  function openTemplates() { showDrawer(templatesView); }
+  function templatesView() {
+    var body = el("div");
+    body.appendChild(el("h3", "", T("assess.pack.start_from")));
+    var list = el("div", "sector-list");
+    (DATA.templates || []).forEach(function (tpl) {
+      var b = el("button", "sector preset"); b.type = "button";
+      var text = el("span"); add(text, el("b", "", templateTitle(tpl)));
+      if (tpl.description) { add(text, el("small", "", packText("pack.questionnaires." + tpl.id + ".description", tpl.description))); }
+      add(b, text, el("small", "muted", T("assess.pack.controls", { n: tpl.controls.length })));
+      b.addEventListener("click", function () { closeDrawer(); loadTemplate(tpl.id); });
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+    if ((DATA.downloads || []).length) {
+      body.appendChild(el("h3", "", T("assess.pack.files")));
+      var files = el("div", "sector-list");
+      DATA.downloads.forEach(function (d, i) {
+        var b = el("button", "sector preset"); b.type = "button";
+        var key = "pack.downloads." + (i + 1) + ".";
+        var text = el("span"); add(text, el("b", "", packText(key + "title", d.title)));
+        if (d.description) { add(text, el("small", "", packText(key + "description", d.description))); }
+        add(b, text, el("small", "muted", d.name));
+        b.addEventListener("click", function () { download(d.name, d.type, base64Bytes(d.data)); });
+        files.appendChild(b);
+      });
+      body.appendChild(files);
+    }
+    return { eyebrow: T("assess.pack.questionnaires"), title: packName(), body: body };
+  }
+  function base64Bytes(text) {
+    var bin = atob(text), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+    return out;
+  }
+
+  // ------------------------------------------------------------- client report
+  // The deck and the PDF handed to a client, built in this page by _restitution.js.j2,
+  // in the page's language (its texts are keys of the catalog).
+  function openReport(format) {
+    var R = window.VigieRestitution;
+    if (!R) { return; }
+    // No form: the page may run in a frame that is not allowed to submit one.
+    var dialog = el("dialog", "report-dialog"), form = el("div", "report-form");
+    dialog.setAttribute("aria-labelledby", "report-dialog-title");
+    var heading = el("h2", "", T(format === "pptx" ? "assess.report.title_pptx" : "assess.report.title_pdf")); heading.id = "report-dialog-title";
+    add(form, heading, el("p", "muted small", T("assess.report.intro")));
+    function field(label, name) {
+      var lab = el("label", "report-field"), input = el("input");
+      input.type = "text"; input.name = name; input.maxLength = 120; input.autocomplete = "off";
+      add(lab, el("span", "", label), input);
+      form.appendChild(lab);
+      return input;
+    }
+    var client = field(T("assess.report.client"), "client"), author = field(T("assess.report.author"), "author");
+    var set = el("fieldset", "report-annexes");
+    set.appendChild(el("legend", "", T("assess.report.annexes")));
+    var boxes = [["priorities", "assess.report.annex_priorities"], ["chains", "assess.report.annex_chains"], ["method", "assess.report.annex_method"]].map(function (a) {
+      var lab = el("label"), box = el("input"); box.type = "checkbox"; box.value = a[0]; box.checked = true;
+      add(lab, box, " " + T(a[1])); set.appendChild(lab);
+      return box;
+    });
+    form.appendChild(set);
+    var actions = el("div", "report-actions");
+    var cancel = el("button", "btn", T("assess.report.cancel")); cancel.type = "button";
+    var go = el("button", "btn btn-primary", T("assess.report.export")); go.type = "button";
+    add(actions, cancel, go);
+    form.appendChild(actions);
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+    cancel.addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("close", function () { dialog.remove(); });
+    function run() {
+      var annexes = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+      dialog.close();
+      exportReport(format, { client: client.value.trim(), author: author.value.trim(), annexes: annexes, date: new Date().toISOString().slice(0, 10) });
+    }
+    go.addEventListener("click", run);
+    [client, author].forEach(function (input) {
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); run(); } });
+    });
+    dialog.showModal();
+    client.focus();
+  }
+  function exportReport(format, options) {
+    var R = window.VigieRestitution;
+    var stem = (options.client ? fold(options.client).replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() + "-" : "") + fileStem() + "-report";
+    var theme = DATA.theme ? Object.assign({}, DATA.theme, { footer: packText("pack.footer", DATA.theme.footer || "") }) : null;
+    var result = compute(state.controls);
+    var built = R.inspectTemplate(theme).then(function (info) {
+      var model = R.buildModel({ result: result, DATA: DATA, state: state, theme: theme, templateInfo: info, T: T, lang: lang(), options: options,
+        labels: { stage: stageName, technique: techName, mitigation: mitName, sector: sectorName } });
+      return format === "pptx" ? R.toPptx(model, theme) : R.toPdf(model, theme);
+    });
+    built.then(function (bytes) {
+      if (format === "pptx") { download(stem + ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", bytes); }
+      else { download(stem + ".pdf", "application/pdf", bytes); }
+    }).catch(function (err) { toast(T("assess.report.failed", { error: err.message })); });
+  }
+
   // ------------------------------------------------------------------ wiring
 
   function themeLabel() {
@@ -2861,6 +3103,7 @@
     renderQuestionnaire();
     renderResults();
     renderStatic();
+    renderPackBar();
     VigieShared.langMenu();
 
     $("q-search").addEventListener("input", filterControls);
@@ -2881,6 +3124,12 @@
     });
     $("import").addEventListener("change", function (e) { var f = e.target.files[0]; if (f) { importFile(f); } e.target.value = ""; });
     $("profile-btn").addEventListener("click", openProfile);
+    $("presets-btn").addEventListener("click", openPresets);
+    $("templates-btn").addEventListener("click", openTemplates);
+    $("offense-btn").addEventListener("click", function () {
+      var previous = !!state.offense; setOffense(!previous);
+      toast(T(state.offense ? "assess.pack.offense_on_toast" : "assess.pack.offense_off_toast"), { run: function () { setOffense(previous); } });
+    });
     $("conv-btn").addEventListener("click", function () {
       state.convictions = !state.convictions;
       renderResults();
@@ -2920,8 +3169,9 @@
       if (kind === "csv") { exportCsv(); }
       else if (kind === "library") { exportLibrary("json"); }
       else if (kind === "library-csv") { exportLibrary("csv"); }
-      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); }
+      else if (kind === "json") { download(fileStem() + ".json", "application/json", JSON.stringify(resultsJson(), null, 2)); state.dirty = false; }
       else if (kind === "summary") { printSummary(); }
+      else if (kind === "report-pptx" || kind === "report-pdf") { openReport(kind === "report-pptx" ? "pptx" : "pdf"); }
       else { exportMarkdown(); }
     });
     $("print").addEventListener("click", function () { window.print(); });

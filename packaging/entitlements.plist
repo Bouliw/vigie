@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Entitlements of Vigie.app when it is signed with a Developer ID (VIGIE_CODESIGN_IDENTITY, see
+packaging/vigie.spec): the hardened runtime that notarization requires, with no exception to it.
+
+Every key below was considered and left out, because the app does not need it:
+- com.apple.security.cs.allow-jit, com.apple.security.cs.allow-unsigned-executable-memory: CPython
+  interprets bytecode and has no JIT in these builds; Vigie uses ctypes on Windows only, so no
+  ctypes callback (libffi closure) is made on macOS.
+- com.apple.security.cs.disable-library-validation: PyInstaller signs every library of the bundle
+  (Python itself, the extension modules) with the same identity, so they share its Team ID.
+- com.apple.security.cs.allow-dyld-environment-variables: the bootloader of a folder bundle finds
+  its libraries through @rpath, not DYLD_* variables.
+- com.apple.security.automation.apple-events: notifications go through /usr/bin/osascript, a
+  separate program signed by Apple, not from the app's own process.
+- com.apple.security.app-sandbox and the network keys that come with it: the app is not sandboxed
+  (it reads the logs the user points it to), and the hardened runtime does not limit the network.
+
+A key goes here only with the reason it is needed. The test-signing run of
+.github/workflows/apps.yml runs the smoke test on an app signed with these entitlements.
+-->
+<plist version="1.0">
+<dict/>
+</plist>

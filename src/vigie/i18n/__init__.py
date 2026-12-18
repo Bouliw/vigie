@@ -12,6 +12,10 @@ the ``n`` argument with the plural rules of the language (French counts 0 as "on
 writes them. Keys ending in ``_html`` hold trusted markup (``<b>``, ``<i>``, ``<code>``)
 written with the catalog; their arguments are escaped.
 
+A pack (:mod:`vigie.packs`) can layer texts of its own over these, by the same keys: its
+wording for a language Vigie has, or a new language, which falls back to English for what
+it leaves out. Its texts are checked as the catalogs are (:func:`check_text`).
+
 The texts that come from MITRE ATT&CK, MITRE ATLAS and the Sigma rules are not here: they
 stay in English, as their authors wrote them, and their French translations
 (:mod:`vigie.i18n.sources`) are shown only when the user asks for them.
@@ -37,12 +41,27 @@ _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 _NARROW_SPACE = "\u202f"
 
 
-def normalize_lang(value: object) -> str | None:
-    """``"fr"`` from ``"fr"``, ``"FR"``, ``"fr-CA"`` or ``"fr_FR"``; None for another language."""
+# The names of the languages in the language menu, each in its own language.
+NAMES = {"en": "English", "fr": "Français"}
+_TAG = re.compile(r"<(/?)([a-z]+)>")
+# What a text may hold in markup: tags without attributes, in keys ending in _html only.
+ALLOWED_TAGS = frozenset({"b", "i", "em", "strong", "code", "kbd", "br", "span"})
+
+
+def normalize_lang(value: object, extra: Iterable[str] = ()) -> str | None:
+    """``"fr"`` from ``"fr"``, ``"FR"``, ``"fr-CA"`` or ``"fr_FR"``; a language of ``extra``
+    (a pack's) as it is written there; None for another language."""
     if not isinstance(value, str):
         return None
-    code = value.strip().lower().replace("_", "-").split("-")[0]
-    return code if code in LANGS else None
+    wanted = value.strip().replace("_", "-").lower()
+    extra = tuple(extra)
+    for code in extra:
+        if code.lower() == wanted:
+            return code
+    code = wanted.split("-")[0]
+    if code in LANGS:
+        return code
+    return next((other for other in extra if other.lower() == code), None)
 
 
 @cache
@@ -118,6 +137,44 @@ def text(key: str, lang: str = DEFAULT_LANG, **args: Any) -> str:
     return _fill(str(value), args, lang, key.endswith("_html"))
 
 
+def placeholders(value: Any) -> set[str]:
+    """The ``{names}`` a text (or each form of a plural) fills in."""
+    forms = value.values() if isinstance(value, dict) else [value]
+    return {name for form in forms for name in _PLACEHOLDER.findall(str(form))}
+
+
+def check_text(key: str, english: Any, value: Any, limit: int = 4000) -> str | None:
+    """What is wrong with ``value`` as a text of ``key`` whose English is ``english``, or None.
+
+    The rules of the catalogs (tools/check_texts.py): the same kind of value, a plural with
+    "one" and "other", the same {placeholders}, markup only in keys ending in _html, and
+    there only tags without attributes among those the pages allow.
+    """
+    if isinstance(english, dict):
+        if not isinstance(value, dict) or not {"one", "other"} <= set(value):
+            return 'a count: give {"one": ..., "other": ...}'
+        if set(value) - {"one", "other"} or not all(isinstance(v, str) for v in value.values()):
+            return 'a count: give {"one": ..., "other": ...} as text'
+        forms = list(value.values())
+    elif isinstance(value, str):
+        forms = [value]
+    else:
+        return "expected text"
+    if any(len(form) > limit for form in forms):
+        return f"longer than {limit} characters"
+    if placeholders(value) != placeholders(english):
+        return f"keep the placeholders {sorted(placeholders(english))}"
+    for form in forms:
+        if "<" not in form and ">" not in form:
+            continue
+        if not key.endswith("_html"):
+            return "markup in a text that holds none"
+        rest = _TAG.sub(lambda m: "" if m.group(2) in ALLOWED_TAGS else m.group(0), form)
+        if "<" in rest or ">" in rest:
+            return f"only these tags, without attributes: {', '.join(sorted(ALLOWED_TAGS))}"
+    return None
+
+
 def _args_attr(args: Mapping[str, Any]) -> str:
     if not args:
         return ""
@@ -128,14 +185,49 @@ def _args_attr(args: Mapping[str, Any]) -> str:
 class Texts:
     """The text helpers a template gets, for one page in one default language."""
 
-    def __init__(self, lang: str = DEFAULT_LANG, namespaces: Iterable[str] = NAMESPACES) -> None:
-        self.lang = normalize_lang(lang) or DEFAULT_LANG
+    def __init__(
+        self,
+        lang: str = DEFAULT_LANG,
+        namespaces: Iterable[str] = NAMESPACES,
+        extra: Mapping[str, Mapping[str, Any]] | None = None,
+        names: Mapping[str, str] | None = None,
+    ) -> None:
+        """``extra``: a pack's texts (language -> key -> text), over Vigie's; ``names``: the
+        names of its new languages, for the language menu."""
+        self.extra = {code: dict(values) for code, values in (extra or {}).items()}
+        new = [code for code in self.extra if code not in LANGS]
+        self.langs = (*LANGS, *new)
+        self.names = {**{code: (names or {}).get(code, code) for code in new}, **NAMES}
+        self.lang = normalize_lang(lang, new) or DEFAULT_LANG
         self.namespaces = tuple(namespaces)
         self.used_sources: dict[str, set[str] | None] = {}
 
+    def value(self, key: str, lang: str | None = None) -> Any:
+        """The raw text of ``key``: the pack's in the language, else Vigie's, else the
+        pack's English, else Vigie's."""
+        lang = lang or self.lang
+        name, _, rest = key.partition(".")
+        # A pack's own texts (pack.*) are in no catalog of Vigie.
+        texts = namespace(name) if name in NAMESPACES else {DEFAULT_LANG: {}}
+        if key in self.extra.get(lang, {}):
+            return self.extra[lang][key]
+        if rest in texts.get(lang, {}):
+            return texts[lang][rest]
+        if key in self.extra.get(DEFAULT_LANG, {}):
+            return self.extra[DEFAULT_LANG][key]
+        if rest in texts[DEFAULT_LANG]:
+            return texts[DEFAULT_LANG][rest]
+        raise KeyError(f"no text for {key!r}")
+
     def tx(self, key: str, **args: Any) -> str:
         """The bare text: for places the page never switches, or that its script fills."""
-        return text(key, self.lang, **args)
+        if not self.extra:
+            return text(key, self.lang, **args)
+        value = self.value(key)
+        if isinstance(value, dict):
+            n = args.get("n", 0)
+            value = value.get(plural_category(float(n), self.lang)) or value.get("other", "")
+        return _fill(str(value), args, self.lang, key.endswith("_html"))
 
     def ti(self, key: str, **args: Any) -> Markup:
         """The attributes that make an element's text follow the language."""
@@ -157,7 +249,7 @@ class Texts:
         for name, value in attributes.items():
             key, args = (value, {}) if isinstance(value, str) else value
             attr = name.replace("_", "-")
-            parts.append(f' {attr}="{escape(text(key, self.lang, **args))}"')
+            parts.append(f' {attr}="{escape(self.tx(key, **args))}"')
             spec[attr] = [key, args] if args else [key]
         data = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         return Markup("".join(parts) + f' data-i18n-attr="{escape(data)}"')
@@ -206,8 +298,15 @@ class Texts:
         return Markup(_script_json(french_for(self.used_sources)))
 
     def json(self, extra: Mapping[str, Any] | None = None) -> Markup:
-        """The catalog the page's script reads, safe inside ``<script type="application/json">``."""
-        data: dict[str, Any] = {"lang": self.lang, "langs": list(LANGS), **catalog(self.namespaces)}
+        """The catalog the page's script reads, safe inside ``<script type="application/json">``:
+        Vigie's texts with a pack's over them, for the namespaces of the page, and the
+        pack's own texts."""
+        texts = catalog(self.namespaces)
+        prefixes = tuple(f"{name}." for name in (*self.namespaces, "pack"))
+        for code, values in self.extra.items():
+            mine = {key: value for key, value in values.items() if key.startswith(prefixes)}
+            texts.setdefault(code, {}).update(mine)
+        data: dict[str, Any] = {"lang": self.lang, "langs": list(self.langs), **texts}
         if extra:
             data.update(extra)
         return Markup(_script_json(data))
@@ -224,6 +323,7 @@ class Texts:
             "sources_json": self.sources_json,
             "i18n_json": self.json,
             "page_lang": self.lang,
+            "page_langs": [(code, self.names.get(code, code)) for code in self.langs],
         }
 
 

@@ -86,10 +86,10 @@ def test_a_sector_example_in_french(tmp_path):
     assert (out / "assessment.md").read_text(encoding="utf-8").startswith("# Banque fictive (démo)")
 
 
-def test_an_unknown_language_is_refused(capsys):
-    with pytest.raises(SystemExit):
-        main(["assess", "--demo", "--lang", "de"])
-    assert "invalid choice" in capsys.readouterr().err
+def test_an_unknown_language_is_refused(capsys, tmp_path):
+    # en, fr, or a language a pack adds: here no pack, so not "de".
+    assert main(["assess", "--demo", "--lang", "de", "--no-open", "-o", str(tmp_path)]) == 2
+    assert "--lang 'de' is not a language of Vigie or of the pack" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("key", ["assess.hero.blocked", "assess.chain.blocked_html"])

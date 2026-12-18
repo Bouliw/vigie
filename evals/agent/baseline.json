@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "about": "Overall score of the agent evaluation per model, with the digest of the model build and the hash of the cases file it was made with. See evals/agent/README.md to update it.",
+  "models": {
+    "gemma3:1b": {
+      "score": 73.3,
+      "model_digest": "sha256:97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c",
+      "cases_sha256": "32a9012fc5cc66b31d709be0792810e190f8f03c885f635e354a1147f63cec1b",
+      "cases": 29,
+      "atlas_version": "2026.10"
+    }
+  }
+}

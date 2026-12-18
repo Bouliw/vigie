@@ -44,6 +44,7 @@ import json
 import re
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -75,6 +76,23 @@ LEVEL_NAMES_5 = (
 )
 MITIGATION_ID = re.compile(r"\b(AML\.M\d{4}|M\d{4})\b", re.IGNORECASE)
 TECHNIQUE_ID = re.compile(r"\b(AML\.T\d{4}(?:\.\d{3})?|T\d{4}(?:\.\d{3})?)\b", re.IGNORECASE)
+# What zipfile raises on a damaged archive besides BadZipFile: an unknown compression, a
+# stream that does not decompress, a truncated entry, a name that does not decode.
+ZIP_ERRORS: tuple[type[Exception], ...] = (
+    zipfile.BadZipFile,
+    NotImplementedError,
+    RuntimeError,
+    EOFError,
+    OSError,
+    ValueError,
+    zlib.error,
+)
+try:
+    import lzma
+
+    ZIP_ERRORS += (lzma.LZMAError,)
+except ImportError:  # a Python built without lzma cannot open such entries at all
+    pass
 NOT_ASSESSED = {
     "",
     "-",
@@ -248,7 +266,8 @@ class Link:
     (0 to 1) says how much the link can be trusted before anyone checks it, and
     ``basis`` why it was made, in words. ``role`` is *counter* for a link that
     counts, or *context* for an expert who relates the control to a threat without
-    saying it prevents it: shown with the technique, never counted.
+    saying it prevents it: shown with the technique, never counted. A link from a
+    mapping library keeps who validated it, when, and their notes.
     """
 
     target: str  # M1017, AML.M0034, T1598 or AML.T0052
@@ -258,6 +277,9 @@ class Link:
     basis: str = ""
     ref: str = ""  # where it comes from: a file and row, a framework control, a conviction
     role: str = "counter"  # or "context"
+    validated_by: str = ""
+    validated_on: str = ""  # YYYY-MM-DD, as the library gives it
+    notes: str = ""
 
     @property
     def kind(self) -> str:
@@ -403,26 +425,42 @@ def load(path: str | Path, scale: int | None = None, unmapped_ok: bool = False) 
         raise QuestionnaireError(f"{path}: no such file")
     if path.stat().st_size > MAX_FILE_BYTES:
         raise QuestionnaireError(f"{path.name}: the file is larger than 20 MB")
-    suffix = path.suffix.lower()
+    check_suffix(path.name)
+    return parse_bytes(path.read_bytes(), path.name, scale=scale, unmapped_ok=unmapped_ok)
+
+
+SUFFIXES = (".xlsx", ".xlsm", ".json", ".csv", ".tsv", ".txt")
+
+
+def check_suffix(name: str) -> None:
+    """Refuse a file name whose extension is not one of a questionnaire."""
+    suffix = Path(name).suffix.lower()
+    if suffix not in SUFFIXES:
+        raise QuestionnaireError(
+            f"{name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
+        )
+
+
+def parse_bytes(
+    data: bytes, name: str, scale: int | None = None, unmapped_ok: bool = False
+) -> Questionnaire:
+    """Read a questionnaire from the bytes of a file called ``name`` (its extension decides),
+    through the same hardened readers as :func:`load`."""
+    check_suffix(name)
+    if len(data) > MAX_FILE_BYTES:
+        raise QuestionnaireError(f"{name}: the file is larger than 20 MB")
+    suffix = Path(name).suffix.lower()
     if suffix in (".xlsx", ".xlsm"):
-        sheet, rows = best_named_sheet(read_xlsx_sheets(path.read_bytes()))
+        sheet, rows = best_named_sheet(read_xlsx_sheets(data))
         questionnaire = from_rows(
-            rows, scale=scale, source=path.name, unmapped_ok=unmapped_ok, sheet=sheet
+            rows, scale=scale, source=name, unmapped_ok=unmapped_ok, sheet=sheet
         )
     elif suffix == ".json":
-        questionnaire = parse_json(
-            _decode(path.read_bytes()), scale, path.name, unmapped_ok=unmapped_ok
-        )
-    elif suffix in (".csv", ".tsv", ".txt"):
-        questionnaire = parse_csv(
-            _decode(path.read_bytes()), scale=scale, source=path.name, unmapped_ok=unmapped_ok
-        )
+        questionnaire = parse_json(_decode(data), scale, name, unmapped_ok=unmapped_ok)
     else:
-        raise QuestionnaireError(
-            f"{path.name}: use a .csv, .xlsx or .json file (this one is {suffix or 'unknown'})"
-        )
+        questionnaire = parse_csv(_decode(data), scale=scale, source=name, unmapped_ok=unmapped_ok)
     if not questionnaire.title:
-        questionnaire.title = path.stem
+        questionnaire.title = Path(name).stem
     return questionnaire
 
 
@@ -1052,7 +1090,8 @@ def _scale(value: Any) -> int:
             raise ValueError(value)  # 5.9 is no scale, rather than 5
         scale = int(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise QuestionnaireError(f"the scale must be a whole number, not {value!r}") from exc
+        # The value is not echoed: it comes from the file, which may not be the user's own.
+        raise QuestionnaireError("the scale must be a whole number") from exc
     if not 1 <= scale <= MAX_SCALE:
         raise QuestionnaireError(f"the scale must be between 1 and {MAX_SCALE}")
     return scale

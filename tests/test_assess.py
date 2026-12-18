@@ -11,6 +11,7 @@ import pytest
 from vigie.assess import questionnaire as q
 from vigie.assess.engine import (
     PRE_COMPROMISE,
+    Assessment,
     assess,
     observed_techniques,
     status_of,
@@ -415,7 +416,7 @@ HARNESS = """
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = /<script id="vigie-page">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
 const window = { __vigieAssessTest: function (api) {
   const r = api.compute(api.DATA.controls);
   const out = {
@@ -517,3 +518,11 @@ def test_cli_reports_a_bad_questionnaire(tmp_path, capsys):
 def test_cli_rejects_a_bad_scale(tmp_path, capsys):
     assert main(["assess", "--scale", "0", "-o", str(tmp_path / "o"), "--no-open"]) == 2
     assert "scale must be between" in capsys.readouterr().err
+
+
+def test_an_assessment_holds_no_field_nothing_writes():
+    # The mapping library's decisions are on the links of each control (vigie.assess.links):
+    # an assessment keeps no table of its own of them.
+    import dataclasses
+
+    assert "validated" not in {f.name for f in dataclasses.fields(Assessment)}

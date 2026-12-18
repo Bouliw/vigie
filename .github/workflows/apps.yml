@@ -2,144 +2,270 @@ name: Apps
 
 # The standalone apps, which need no Python: Vigie.exe for Windows and Vigie.app
 # for macOS (Apple silicon), built with PyInstaller from packaging/vigie.spec and
-# tried as a user would. A version tag also publishes them in a GitHub Release,
-# once the whole CI suite has passed on the tagged commit, which must be on main.
-# Each zip goes out with its build provenance (FILE.intoto.jsonl, made by
-# actions/attest-build-provenance) and its Sigstore signature (FILE.sigstore.json),
-# both made from the zip this run built, in the provenance job: the build jobs, which
-# run third-party build code, cannot mint an OIDC token or write attestations.
+# tried as a user would. Each comes with its SBOM (Vigie-<system>.cdx.json, the
+# CycloneDX list of what PyInstaller put in the app). A version tag also
+# publishes them in a GitHub Release, once the whole CI suite has passed on the
+# tagged commit, which must be on main. Each zip goes out with its build
+# provenance (FILE.intoto.jsonl, made by actions/attest-build-provenance), the
+# attestation of its SBOM (FILE.sbom.intoto.jsonl, made by actions/attest) and a
+# Sigstore signature of the zip and of the SBOM (FILE.sigstore.json), all made
+# from the files this run built, in the provenance job: the build jobs, which run
+# third-party build code, cannot mint an OIDC token or write attestations. That job
+# and the release job download the build jobs' uploads by their IDs and check each
+# file against the SHA-256 its build job computed.
 #
 # To check a download of a release (README, "Check a download"):
 #   cosign verify-blob FILE --bundle FILE.sigstore.json \
 #     --certificate-identity https://github.com/Bouliw/vigie/.github/workflows/apps.yml@refs/tags/vX.Y.Z \
-#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-github-workflow-repository Bouliw/vigie
 #   gh attestation verify FILE --repo Bouliw/vigie \
 #     --signer-workflow Bouliw/vigie/.github/workflows/apps.yml --source-ref refs/tags/vX.Y.Z
+#
+# Signing the apps: with no certificate, as in this repository, the Mac app is
+# signed ad hoc and the Windows app is not signed. An organization can call this
+# workflow from its own repository to build signed apps, with a pack of its own
+# inside: see docs/building-signed-apps.md. Called that way, it builds only reviewed
+# code of this repository: a commit that main holds or a version tag names. The
+# test-signing input (here or by hand: gh workflow run apps.yml --ref <branch> -f
+# test-signing=true) signs with throwaway certificates made in the run, to try the
+# signing steps without real ones; test-pack bundles a minimal pack the same way.
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      test-signing:
+        description: Sign with throwaway self-signed certificates made in the run
+        type: boolean
+        default: false
+      test-pack:
+        description: Bundle a minimal pack made in the run
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      core-ref:
+        description: >-
+          The commit (or tag, or branch) of Bouliw/vigie to build: a commit that main holds,
+          or a version tag; never a pull request's ref. Empty: the commit of this workflow
+          file, the one in the caller's "uses:", which must be such a commit too.
+        type: string
+        default: ""
+      pack-artifact:
+        description: >-
+          The name of an artifact uploaded earlier in the same run that holds a pack
+          (vigie-pack.json at its root), to bundle in the apps.
+        type: string
+        default: ""
+      release:
+        description: >-
+          Publish the apps in a GitHub Release of the calling repository, named after the tag
+          that started the run.
+        type: boolean
+        default: false
+      test-signing:
+        description: Sign with throwaway self-signed certificates made in the run
+        type: boolean
+        default: false
+      windows-timestamp-url:
+        description: The RFC 3161 timestamp server of the Windows signatures made with a PFX
+        type: string
+        default: http://timestamp.digicert.com
+      environment:
+        description: >-
+          A deployment environment of the calling repository for the two jobs that sign: its
+          protection rules (required reviewers, allowed tags) apply, and its secrets are used
+          in place of the ones the caller passes. Empty: no environment.
+        type: string
+        default: ""
+    secrets:
+      MACOS_CERTIFICATE_P12:
+        description: Developer ID Application certificate and its private key, .p12 in base64
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        description: The password of the .p12
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        description: >-
+          The identity to sign with, such as "Developer ID Application: Name (TEAMID)".
+          Empty: the only identity of the .p12.
+        required: false
+      APPLE_API_KEY_P8:
+        description: App Store Connect API key (.p8) in base64, for notarization
+        required: false
+      APPLE_API_KEY_ID:
+        description: The key ID of that API key
+        required: false
+      APPLE_API_ISSUER_ID:
+        description: The issuer ID of that API key
+        required: false
+      WINDOWS_CERTIFICATE_PFX:
+        description: Code signing certificate and its private key, .pfx in base64
+        required: false
+      WINDOWS_CERTIFICATE_PASSWORD:
+        description: The password of the .pfx
+        required: false
+      AZURE_TENANT_ID:
+        description: Artifact Signing (Trusted Signing), the tenant of the app registration
+        required: false
+      AZURE_CLIENT_ID:
+        description: Artifact Signing, the client ID of the app registration
+        required: false
+      AZURE_CLIENT_SECRET:
+        description: Artifact Signing, a client secret of the app registration
+        required: false
+      AZURE_TRUSTED_SIGNING_ENDPOINT:
+        description: Artifact Signing, the endpoint of the signing account's region
+        required: false
+      AZURE_TRUSTED_SIGNING_ACCOUNT:
+        description: Artifact Signing, the signing account
+        required: false
+      AZURE_TRUSTED_SIGNING_PROFILE:
+        description: Artifact Signing, the certificate profile
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: apps-${{ github.ref }}
+  # Called from another workflow, github.* describes the caller's run: the name keeps the
+  # group apart from the caller's own groups.
+  group: vigie-apps-${{ github.workflow }}-${{ github.ref }}-${{ inputs.pack-artifact }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: What to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      repository: ${{ steps.plan.outputs.repository }}
+      ref: ${{ steps.plan.outputs.ref }}
+      release: ${{ steps.plan.outputs.release }}
+      own-release: ${{ steps.plan.outputs.own-release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      pack-artifact: ${{ steps.plan.outputs.pack-artifact }}
+    steps:
+      - name: Choose the source, the pack and whether to release
+        id: plan
+        env:
+          # The repository and the commit of this workflow file. github.* is the caller's context
+          # when another workflow calls this one: github.repository is then the caller's
+          # repository, and github.sha one of its commits.
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          CORE_REF: ${{ inputs.core-ref }}
+          PACK_ARTIFACT: ${{ inputs.pack-artifact }}
+          RELEASE: ${{ inputs.release }}
+          TEST_PACK: ${{ inputs.test-pack }}
+          TEST_SIGNING: ${{ inputs.test-signing }}
+        run: |
+          if [ -z "$JOB_WORKFLOW_REPOSITORY" ]; then
+            echo "::error::The job context has no workflow_repository: this runner cannot tell who runs the workflow."
+            exit 1
+          fi
+          if [ "$JOB_WORKFLOW_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
+            # Started in this repository, by a version tag or by hand: build that commit.
+            repository=$GITHUB_REPOSITORY
+            ref=$GITHUB_SHA
+            own=true
+            release=false
+            if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              release=true
+            fi
+          else
+            # Called from another repository's workflow: build Bouliw/vigie, never the caller's
+            # code, whatever the caller's workflow file is named.
+            repository=Bouliw/vigie
+            ref=${CORE_REF:-$JOB_WORKFLOW_SHA}
+            own=false
+            release=$RELEASE
+            if [ -z "$ref" ]; then
+              echo "::error::Set the core-ref input to the commit of Bouliw/vigie to build."
+              exit 1
+            fi
+            if [ "$release" = true ] && [ "$GITHUB_REF_TYPE" != tag ]; then
+              echo "::error::A release needs a run started by a tag, which names it (here: $GITHUB_REF)."
+              exit 1
+            fi
+          fi
+          if [ "$release" = true ] && { [ "$TEST_SIGNING" = true ] || [ "$TEST_PACK" = true ]; }; then
+            # Throwaway certificates and a test pack are for trying the workflow: a release
+            # would attest and publish them.
+            echo "::error::A release is never signed with test-signing nor built with test-pack."
+            exit 1
+          fi
+          if ! [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::core-ref is not a commit, tag or branch name."
+            exit 1
+          fi
+          if [[ "$ref" == refs/* && "$ref" != refs/heads/* && "$ref" != refs/tags/* ]]; then
+            # refs/pull/N/head and refs/pull/N/merge: code nobody merged.
+            echo "::error::core-ref names $ref: only a commit, a branch or a tag, never a pull request's ref."
+            exit 1
+          fi
+          if [ "$TEST_PACK" = true ] && [ -z "$PACK_ARTIFACT" ]; then
+            PACK_ARTIFACT=vigie-test-pack
+          fi
+          if [ -n "$PACK_ARTIFACT" ] && ! [[ "$PACK_ARTIFACT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::pack-artifact is not an artifact name."
+            exit 1
+          fi
+          {
+            echo "repository=$repository"
+            echo "ref=$ref"
+            echo "own-release=$own"
+            echo "release=$release"
+            echo "tag=$GITHUB_REF_NAME"
+            echo "pack-artifact=$PACK_ARTIFACT"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice title=Build::$repository at $ref, pack: ${PACK_ARTIFACT:-none}, release: $release"
+      - name: Make a minimal pack (test-pack)
+        if: inputs.test-pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-pack/questionnaires" "$RUNNER_TEMP/test-pack/extra"
+          cat > "$RUNNER_TEMP/test-pack/vigie-pack.json" <<'EOF'
+          {
+            "pack_format": 1,
+            "id": "ci-test",
+            "name": "CI test pack",
+            "version": "0.0.0",
+            "description": "Made by the test-pack run of the apps workflow",
+            "questionnaires": [{"id": "one", "title": "One control", "file": "questionnaires/one.csv"}]
+          }
+          EOF
+          printf 'id,control,mitigations\nC1,Multi-factor authentication for remote access,M1032\n' \
+            > "$RUNNER_TEMP/test-pack/questionnaires/one.csv"
+          # Named by no entry of the manifest: the apps leave it out, which the smoke test checks.
+          printf 'not a library\n' > "$RUNNER_TEMP/test-pack/extra/left-out.dll"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: inputs.test-pack
+        with:
+          name: vigie-test-pack
+          path: ${{ runner.temp }}/test-pack
+          if-no-files-found: error
+          retention-days: 1
+
   tests:
     # The CI workflow (lint, tests on every Python and system, package checks), on the
-    # tagged commit: a release waits for it.
+    # commit of this repository being built: a release waits for it. A run that another
+    # repository calls builds a commit of Bouliw/vigie, which CI checks in this repository.
     name: CI
+    needs: plan
+    if: needs.plan.outputs.own-release == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  windows:
-    name: Windows app
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install Vigie and PyInstaller
-        shell: bash
-        run: |
-          pip install --require-hashes -r .github/requirements/apps.txt
-          # The build backend comes from apps.txt, with its hashes (no isolated build).
-          pip wheel --no-deps --no-build-isolation -w wheelhouse .
-          pip install --no-deps wheelhouse/*.whl
-      - name: Build Vigie.exe
-        run: pyinstaller --noconfirm --clean packaging/vigie.spec
-      - name: Run the demo with the built program
-        run: |
-          $watch = [Diagnostics.Stopwatch]::StartNew()
-          $run = Start-Process dist\Vigie\Vigie.exe -ArgumentList 'demo', '--no-open', '-o', 'out' -Wait -PassThru
-          $watch.Stop()
-          if ($run.ExitCode -ne 0) { throw "Vigie.exe demo: exit code $($run.ExitCode)" }
-          if (-not (Test-Path out\report.html)) { throw 'no out\report.html' }
-          $info = (Get-Item dist\Vigie\Vigie.exe).VersionInfo
-          $size = (Get-Item out\report.html).Length
-          "::notice title=Vigie.exe::$($info.FileDescription) $($info.ProductVersion), demo in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s, report.html of $size bytes"
-      - name: Try the app and the desktop icon
-        run: python packaging/smoke_test.py dist\Vigie\Vigie.exe --shortcut
-      - name: Zip the app
-        run: python -c "import shutil; shutil.make_archive('Vigie-windows', 'zip', 'dist', 'Vigie')"
-      - name: Check the zip
-        run: python packaging/check_zip.py Vigie-windows.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: Vigie-windows
-          path: Vigie-windows.zip
-          compression-level: 0
-          if-no-files-found: error
-
-  macos:
-    name: macOS app
-    runs-on: macos-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install Vigie and PyInstaller
-        shell: bash
-        run: |
-          pip install --require-hashes -r .github/requirements/apps.txt
-          # The build backend comes from apps.txt, with its hashes (no isolated build).
-          pip wheel --no-deps --no-build-isolation -w wheelhouse .
-          pip install --no-deps wheelhouse/*.whl
-      - name: Build Vigie.app
-        run: pyinstaller --noconfirm --clean packaging/vigie.spec
-      - name: Check the bundle and its signature
-        run: |
-          codesign --verify --deep --strict --verbose=2 dist/Vigie.app
-          codesign --display --verbose=2 dist/Vigie.app 2>&1 | tee codesign.txt
-          grep -q "Signature=adhoc" codesign.txt
-          plutil -p dist/Vigie.app/Contents/Info.plist
-          archs=$(lipo -archs dist/Vigie.app/Contents/MacOS/Vigie)
-          minos=$(otool -l dist/Vigie.app/Contents/MacOS/Vigie | awk '/minos/ {print $2; exit}')
-          signature=$(grep -E "^(Identifier|Format|Signature)=" codesign.txt | tr '\n' ' ')
-          echo "::notice title=Vigie.app::$signature, architectures: $archs, built for macOS $minos and later"
-      - name: Run the demo with the built program
-        run: |
-          start=$(python -c "import time; print(time.time())")
-          dist/Vigie.app/Contents/MacOS/Vigie demo --no-open -o out
-          test -f out/report.html
-          took=$(python -c "import time; print(round(time.time() - $start, 1))")
-          echo "::notice title=Vigie.app demo::demo in $took s, report.html of $(wc -c < out/report.html | tr -d ' ') bytes"
-      - name: Try the app and a double-click
-        run: python packaging/smoke_test.py dist/Vigie.app/Contents/MacOS/Vigie --double-click dist/Vigie.app
-      - name: Zip the app
-        # ditto keeps the bundle whole: its symbolic links and signature.
-        run: ditto -c -k --keepParent dist/Vigie.app Vigie-macos.zip
-      - name: Check the zip
-        run: python packaging/check_zip.py Vigie-macos.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: Vigie-macos
-          path: Vigie-macos.zip
-          compression-level: 0
-          if-no-files-found: error
-
   gate:
-    # For a release only, before anything is signed: the tag must be Vigie's version, on a
-    # commit that main holds.
+    # For a release of this repository only, before anything is signed: the tag must be
+    # Vigie's version, on a commit that main holds.
     name: Release gate
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: plan
+    if: needs.plan.outputs.own-release == 'true' && needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -161,52 +287,718 @@ jobs:
             exit 1
           fi
 
+  windows:
+    name: Windows app
+    needs: plan
+    environment: ${{ inputs.environment }}  # empty unless a caller names one
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # The upload of this job by its ID, and its files by their SHA-256: what the provenance
+    # and release jobs take, rather than whatever artifact has this name when they run.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      zip-sha256: ${{ steps.hashes.outputs.zip }}
+      sbom-sha256: ${{ steps.hashes.outputs.sbom }}
+    # Runs third-party build code: it can neither mint an OIDC token nor write attestations.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repository }}
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
+          persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Vigie and PyInstaller
+        shell: bash
+        run: |
+          pip install --require-hashes -r .github/requirements/apps.txt
+          # The build backend comes from apps.txt, with its hashes (no isolated build).
+          pip wheel --no-deps --no-build-isolation -w wheelhouse .
+          pip install --no-deps wheelhouse/*.whl
+      - name: Download the pack
+        if: needs.plan.outputs.pack-artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.pack-artifact }}
+          path: ${{ runner.temp }}/pack
+      - name: Build Vigie.exe
+        env:
+          VIGIE_BUNDLE_PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+        run: pyinstaller --noconfirm --clean packaging/vigie.spec
+      - name: Choose how to sign
+        id: signing
+        shell: bash
+        env:
+          TEST_SIGNING: ${{ inputs.test-signing }}
+          HAS_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX != '' }}
+          HAS_AZURE: ${{ secrets.AZURE_CLIENT_ID != '' }}
+        run: |
+          if [ "$TEST_SIGNING" = true ]; then
+            mode="test"
+          elif [ "$HAS_PFX" = true ] && [ "$HAS_AZURE" = true ]; then
+            echo "::error::Give either a PFX or Artifact Signing secrets, not both."
+            exit 1
+          elif [ "$HAS_AZURE" = true ]; then
+            mode=azure
+          elif [ "$HAS_PFX" = true ]; then
+            mode=pfx
+          else
+            mode=none
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Windows signing::$mode"
+      - name: Import the signing certificate
+        id: certificate
+        if: steps.signing.outputs.mode == 'pfx' || steps.signing.outputs.mode == 'test'
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+          CERTIFICATE_PFX: ${{ steps.signing.outputs.mode == 'pfx' && secrets.WINDOWS_CERTIFICATE_PFX || '' }}
+          CERTIFICATE_PASSWORD: ${{ steps.signing.outputs.mode == 'pfx' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          $dir = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP signing)
+          $pfx = Join-Path $dir certificate.pfx
+          if ($env:MODE -eq 'test') {
+            # A throwaway certificate, made here, then imported from a PFX as a real one is.
+            $made = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Vigie test signing' `
+              -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(2)
+            $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+            "::add-mask::$password"
+            $secure = ConvertTo-SecureString $password -AsPlainText -Force
+            Export-PfxCertificate -Cert $made -FilePath $pfx -Password $secure | Out-Null
+            # A self-signed signature verifies once its certificate is trusted: on this runner only.
+            $root = Join-Path $dir test-root.cer
+            Export-Certificate -Cert $made -FilePath $root | Out-Null
+            Import-Certificate -FilePath $root -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+            Remove-Item -LiteralPath $made.PSPath -DeleteKey
+          } else {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_PFX))
+            $password = $env:CERTIFICATE_PASSWORD
+          }
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          $imported = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure
+          Remove-Item $pfx
+          $cert = $imported | Where-Object HasPrivateKey | Select-Object -First 1
+          if (-not $cert) { throw 'The PFX holds no certificate with its private key.' }
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+          "::notice title=Windows certificate::$($cert.Subject), valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))"
+      - name: List the files to sign
+        id: files
+        if: steps.signing.outputs.mode != 'none'
+        run: |
+          # Vigie.exe, and the libraries nobody signed (the extension modules built from wheels);
+          # those already signed by their publisher (Python's, Microsoft's) keep that signature.
+          # Nothing of the pack (vigie_pack), which is data from its authors, not code of the app.
+          $pack = Join-Path (Resolve-Path dist\Vigie\_internal).Path vigie_pack
+          $files = @((Get-Item dist\Vigie\Vigie.exe).FullName)
+          $files += Get-ChildItem dist\Vigie\_internal -Recurse -Include *.dll, *.pyd |
+            Where-Object { -not $_.FullName.StartsWith("$pack\", [StringComparison]::OrdinalIgnoreCase) } |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'NotSigned' } |
+            ForEach-Object FullName
+          $list = Join-Path $env:RUNNER_TEMP files-to-sign.txt
+          Set-Content $list $files
+          $end = "EOF$([guid]::NewGuid().ToString('N'))"
+          "list=$list" >> $env:GITHUB_OUTPUT
+          "files<<$end" >> $env:GITHUB_OUTPUT
+          $files >> $env:GITHUB_OUTPUT
+          $end >> $env:GITHUB_OUTPUT
+          "$($files.Count) files to sign:"
+          $files
+      - name: Sign with the certificate
+        if: steps.certificate.outputs.thumbprint != ''
+        env:
+          THUMBPRINT: ${{ steps.certificate.outputs.thumbprint }}
+          TIMESTAMP_URL: ${{ inputs.windows-timestamp-url || 'http://timestamp.digicert.com' }}
+          FILES: ${{ steps.files.outputs.list }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe was not found.' }
+          & $signtool.FullName sign /sha1 $env:THUMBPRINT /s My /fd sha256 /tr $env:TIMESTAMP_URL /td sha256 /d Vigie (Get-Content $env:FILES)
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign: exit code $LASTEXITCODE" }
+      - name: Sign with Artifact Signing
+        if: steps.signing.outputs.mode == 'azure'
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files: ${{ steps.files.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Vigie
+          cache-dependencies: false  # no cache in a release build
+      - name: Check the signatures
+        if: steps.signing.outputs.mode != 'none'
+        env:
+          FILES: ${{ steps.files.outputs.list }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          $files = Get-Content $env:FILES
+          foreach ($file in $files) {
+            & $signtool.FullName verify /pa $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa ${file}: exit code $LASTEXITCODE" }
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) {
+              throw "${file}: $($signature.Status), timestamped: $([bool]$signature.TimeStamperCertificate)"
+            }
+          }
+          $signature = Get-AuthenticodeSignature dist\Vigie\Vigie.exe
+          "::notice title=Vigie.exe signature::$($files.Count) files signed by $($signature.SignerCertificate.Subject), timestamped by $($signature.TimeStamperCertificate.Subject)"
+      - name: Remove the signing key
+        # As soon as the signatures are checked: the app, the smoke test and the SBOM tool run
+        # next, and none of them needs the key. The last step of the job removes it again,
+        # whatever happened.
+        if: always()
+        env:
+          THUMBPRINT: ${{ steps.certificate.outputs.thumbprint }}
+        run: |
+          $stores = 'Cert:\CurrentUser\My', 'Cert:\LocalMachine\Root'
+          $signing = { ($env:THUMBPRINT -and $_.Thumbprint -eq $env:THUMBPRINT) -or $_.Subject -eq 'CN=Vigie test signing' }
+          # -DeleteKey: the private key goes with the certificate, instead of staying in the profile.
+          Get-ChildItem $stores | Where-Object $signing |
+            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey:$_.HasPrivateKey }
+          Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP signing) -ErrorAction SilentlyContinue
+          if (Get-ChildItem $stores | Where-Object $signing) { throw 'The signing certificate is still in a store.' }
+          if (Test-Path (Join-Path $env:RUNNER_TEMP signing)) { throw 'The signing folder is still there.' }
+      - name: Run the demo with the built program
+        run: |
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          $run = Start-Process dist\Vigie\Vigie.exe -ArgumentList 'demo', '--no-open', '-o', 'out' -Wait -PassThru
+          $watch.Stop()
+          if ($run.ExitCode -ne 0) { throw "Vigie.exe demo: exit code $($run.ExitCode)" }
+          if (-not (Test-Path out\report.html)) { throw 'no out\report.html' }
+          $info = (Get-Item dist\Vigie\Vigie.exe).VersionInfo
+          $size = (Get-Item out\report.html).Length
+          "::notice title=Vigie.exe::$($info.FileDescription) $($info.ProductVersion), demo in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s, report.html of $size bytes"
+      - name: Try the app and the desktop icon
+        shell: bash
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+        run: python packaging/smoke_test.py dist/Vigie/Vigie.exe --shortcut ${PACK:+--pack "$PACK"}
+      - name: Zip the app
+        run: python -c "import shutil; shutil.make_archive('Vigie-windows', 'zip', 'dist', 'Vigie')"
+      - name: Check the zip
+        shell: bash
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact }}
+        run: python packaging/check_zip.py Vigie-windows.zip ${PACK:+--pack}
+      - name: SBOM of the app
+        shell: bash
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+        run: bash packaging/make_sbom.sh Vigie-windows.cdx.json tzdata
+      - name: Hash the zip and the SBOM
+        # The provenance and release jobs check the files they download against these.
+        id: hashes
+        shell: bash
+        env:
+          APP: Vigie-windows
+        run: |
+          sha256() {
+            python -I -S -c 'import hashlib, sys; f = open(sys.argv[1], "rb"); h = hashlib.sha256(); [h.update(b) for b in iter(lambda: f.read(1 << 20), b"")]; print(h.hexdigest())' "$1"
+          }
+          zip=$(sha256 "$APP.zip")
+          sbom=$(sha256 "$APP.cdx.json")
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
+        with:
+          name: Vigie-windows
+          path: |
+            Vigie-windows.zip
+            Vigie-windows.cdx.json
+          compression-level: 0
+          if-no-files-found: error
+      - name: Remove the signing certificate
+        if: always()
+        env:
+          THUMBPRINT: ${{ steps.certificate.outputs.thumbprint }}
+        run: |
+          $stores = 'Cert:\CurrentUser\My', 'Cert:\LocalMachine\Root'
+          Get-ChildItem $stores -ErrorAction SilentlyContinue |
+            Where-Object { ($env:THUMBPRINT -and $_.Thumbprint -eq $env:THUMBPRINT) -or $_.Subject -eq 'CN=Vigie test signing' } |
+            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey:$_.HasPrivateKey -ErrorAction Continue }
+          Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP signing) -ErrorAction SilentlyContinue
+
+  macos:
+    name: macOS app
+    needs: plan
+    environment: ${{ inputs.environment }}  # empty unless a caller names one
+    runs-on: macos-latest
+    timeout-minutes: 60  # notarization usually takes minutes, sometimes more
+    # The upload of this job by its ID, and its files by their SHA-256: what the provenance
+    # and release jobs take, rather than whatever artifact has this name when they run.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      zip-sha256: ${{ steps.hashes.outputs.zip }}
+      sbom-sha256: ${{ steps.hashes.outputs.sbom }}
+    # Runs third-party build code: it can neither mint an OIDC token nor write attestations.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repository }}
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0  # the history of main, for the check below
+          persist-credentials: false
+      - name: Check that the code is reviewed code of Bouliw/vigie
+        # Called from another repository, this job signs what it builds with that repository's
+        # certificates, and CI and the release gate do not run: it builds only a commit that
+        # main holds or that a version tag names, from such a commit of this workflow file.
+        # Not a pull request's head, nor a commit of a fork, which GitHub serves under this
+        # repository's name when asked for it by its SHA. Before anything of it runs.
+        if: needs.plan.outputs.own-release != 'true'
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git fetch --quiet --force --no-recurse-submodules --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          reviewed() {
+            [[ "$1" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git merge-base --is-ancestor "$1" origin/main 2> /dev/null ||
+              [ -n "$(git tag --points-at "$1" --list 'v[0-9]*' 2> /dev/null)" ]
+          }
+          head=$(git rev-parse HEAD)
+          if ! reviewed "$head"; then
+            echo "::error::Bouliw/vigie at $head is not on main and has no version tag: core-ref must name a commit of main or a vX.Y.Z tag."
+            exit 1
+          fi
+          if ! reviewed "$JOB_WORKFLOW_SHA"; then
+            echo "::error::This workflow file comes from ${JOB_WORKFLOW_SHA:-an unknown commit}, which is not on main and has no version tag: pin uses: to a commit of main or of a vX.Y.Z tag."
+            exit 1
+          fi
+          echo "::notice title=Reviewed code::Bouliw/vigie at $head and the workflow file at $JOB_WORKFLOW_SHA are on main or tagged"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install Vigie and PyInstaller
+        shell: bash
+        run: |
+          pip install --require-hashes -r .github/requirements/apps.txt
+          # The build backend comes from apps.txt, with its hashes (no isolated build).
+          pip wheel --no-deps --no-build-isolation -w wheelhouse .
+          pip install --no-deps wheelhouse/*.whl
+      - name: Download the pack
+        if: needs.plan.outputs.pack-artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.pack-artifact }}
+          path: ${{ runner.temp }}/pack
+      - name: Choose how to sign
+        id: signing
+        env:
+          TEST_SIGNING: ${{ inputs.test-signing }}
+          HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
+        run: |
+          notarize=false
+          if [ "$TEST_SIGNING" = true ]; then
+            mode="test"  # a self-signed identity: Apple does not notarize it
+          elif [ "$HAS_CERTIFICATE" = true ]; then
+            mode=developer-id
+            if [ "$HAS_API_KEY" = true ]; then
+              notarize=true
+            else
+              echo "::warning::No App Store Connect API key: the app is signed but not notarized, and Gatekeeper blocks it once downloaded."
+            fi
+          elif [ "$HAS_API_KEY" = true ]; then
+            echo "::error::Notarization needs a Developer ID certificate (MACOS_CERTIFICATE_P12)."
+            exit 1
+          else
+            mode=adhoc
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "notarize=$notarize" >> "$GITHUB_OUTPUT"
+          echo "::notice title=macOS signing::$mode, notarized: $notarize"
+      - name: Make a throwaway signing identity (test-signing)
+        id: test-identity
+        if: steps.signing.outputs.mode == 'test'
+        run: |
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          cat > "$dir/openssl.cnf" <<'EOF'
+          [req]
+          distinguished_name = dn
+          prompt = no
+          [dn]
+          CN = Vigie test signing
+          [codesign]
+          basicConstraints = critical, CA:false
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = critical, codeSigning
+          EOF
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          # LibreSSL, macOS's own: its .p12 files use the algorithms the keychain reads.
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "$dir/openssl.cnf" \
+            -extensions codesign -keyout "$dir/key.pem" -out "$dir/certificate.pem"
+          /usr/bin/openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/certificate.pem" \
+            -name "Vigie test signing" -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
+            -passout "pass:$password" -out "$dir/certificate.p12"
+          rm "$dir/key.pem"
+          printf '%s' "$password" > "$dir/certificate-password"
+          # A self-signed identity has no Team ID, so the hardened runtime's library validation
+          # would refuse to load Python's own library: these test entitlements turn it off. A
+          # Developer ID signs every library with its Team ID and needs no such exception.
+          python - "$dir/entitlements.plist" <<'EOF'
+          import plistlib, sys
+          with open("packaging/entitlements.plist", "rb") as handle:
+              entitlements = plistlib.load(handle)
+          entitlements["com.apple.security.cs.disable-library-validation"] = True
+          with open(sys.argv[1], "wb") as handle:
+              plistlib.dump(entitlements, handle)
+          EOF
+          echo "entitlements=$dir/entitlements.plist" >> "$GITHUB_OUTPUT"
+      - name: Import the signing identity
+        id: identity
+        if: steps.signing.outputs.mode != 'adhoc'
+        env:
+          CERTIFICATE_P12: ${{ steps.signing.outputs.mode == 'developer-id' && secrets.MACOS_CERTIFICATE_P12 || '' }}
+          CERTIFICATE_PASSWORD: ${{ steps.signing.outputs.mode == 'developer-id' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          SIGNING_IDENTITY: ${{ steps.signing.outputs.mode == 'developer-id' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+        run: |
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          if [ -n "$CERTIFICATE_P12" ]; then
+            python -c "import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ['CERTIFICATE_P12']))" \
+              > "$dir/certificate.p12"
+            password=$CERTIFICATE_PASSWORD
+          else
+            password=$(cat "$dir/certificate-password")
+          fi
+          keychain="$dir/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          echo "::add-mask::$keychain_password"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          # -x: the private key cannot be exported from the keychain while it is unlocked.
+          security import "$dir/certificate.p12" -k "$keychain" -f pkcs12 -P "$password" -T /usr/bin/codesign -x
+          rm "$dir/certificate.p12"
+          # Lets codesign use the key without a dialog that nobody would answer.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          existing=$(security list-keychains -d user | tr -d '"' | xargs)
+          # shellcheck disable=SC2086  # the paths of the existing keychains, one word each
+          security list-keychains -d user -s "$keychain" $existing
+          identity=$SIGNING_IDENTITY
+          if [ -z "$identity" ]; then
+            # The SHA-1 of the only code signing identity of the keychain, trusted or not.
+            identity=$(security find-identity -p codesigning "$keychain" | awk '/^ *1\)/ {print $2; exit}')
+          fi
+          if [ -z "$identity" ]; then
+            echo "::error::The .p12 holds no code signing identity."
+            exit 1
+          fi
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - name: Build Vigie.app
+        env:
+          VIGIE_BUNDLE_PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+          VIGIE_CODESIGN_IDENTITY: ${{ steps.identity.outputs.identity }}
+          VIGIE_ENTITLEMENTS_FILE: ${{ steps.test-identity.outputs.entitlements }}
+          # A signature that fails stops the build, which then checks the bundle's signature.
+          PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: "1"
+          PYINSTALLER_VERIFY_BUNDLE_SIGNATURE: "1"
+        run: pyinstaller --noconfirm --clean packaging/vigie.spec
+      - name: Check the bundle and its signature
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          codesign --verify --deep --strict --verbose=2 dist/Vigie.app
+          codesign --display --verbose=2 dist/Vigie.app 2>&1 | tee codesign.txt
+          # The pack (vigie_pack) is data from its authors: PyInstaller would have signed a Mach-O
+          # file of it with the app, which packaging/build_support.py refuses to bundle.
+          while IFS= read -r -d '' file; do
+            if grep -q Mach-O <<< "$(file -b "$file")"; then
+              echo "::error::$file is a program of the pack"
+              exit 1
+            fi
+          done < <(find dist/Vigie.app/Contents -path '*/vigie_pack/*' -type f -print0)
+          plutil -p dist/Vigie.app/Contents/Info.plist
+          if [ "$MODE" = adhoc ]; then
+            grep -q "Signature=adhoc" codesign.txt
+          else
+            # Every Mach-O file of the bundle: signed by the app's identity, with the hardened
+            # runtime and a secure timestamp, as notarization requires.
+            authority=$(grep -m1 "^Authority=" codesign.txt)
+            if [ "$MODE" = developer-id ] && [[ "$authority" != "Authority=Developer ID Application:"* ]]; then
+              echo "::error::The app is not signed with a Developer ID Application certificate: $authority"
+              exit 1
+            fi
+            count=0
+            while IFS= read -r -d '' file; do
+              grep -q Mach-O <<< "$(file -b "$file")" || continue
+              details=$(codesign --display --verbose=2 "$file" 2>&1)
+              if ! grep -Eq "flags=0x[0-9a-f]+\([^)]*runtime" <<< "$details" \
+                || ! grep -q "^Timestamp=" <<< "$details" \
+                || [ "$(grep -m1 "^Authority=" <<< "$details")" != "$authority" ]; then
+                echo "::error::$file is not signed like the app (hardened runtime, timestamp, $authority)"
+                echo "$details"
+                exit 1
+              fi
+              count=$((count + 1))
+            done < <(find dist/Vigie.app/Contents -type f -print0)
+            codesign --display --entitlements - dist/Vigie.app
+            echo "::notice title=Vigie.app binaries::$count Mach-O files signed by ${authority#Authority=}, hardened runtime, timestamped"
+          fi
+          archs=$(lipo -archs dist/Vigie.app/Contents/MacOS/Vigie)
+          minos=$(otool -l dist/Vigie.app/Contents/MacOS/Vigie | awk '/minos/ {print $2; exit}')
+          signature=$(grep -E "^(Identifier|Format|Signature|TeamIdentifier)=" codesign.txt | tr '\n' ' ')
+          echo "::notice title=Vigie.app::$signature, architectures: $archs, built for macOS $minos and later"
+      - name: Remove the signing keychain
+        # As soon as the signatures are checked: the app, the smoke test and the SBOM tool run
+        # next, and none of them needs the key (notarization uses the App Store Connect API key).
+        # The last step of the job removes it again, whatever happened.
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/signing/signing.keychain-db"
+          if [ -f "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -rf "$RUNNER_TEMP/signing"
+          if grep -qF "$keychain" <<< "$(security list-keychains -d user)"; then
+            echo "::error::The signing keychain is still in the search list."
+            exit 1
+          fi
+      - name: Run the demo with the built program
+        run: |
+          start=$(python -c "import time; print(time.time())")
+          dist/Vigie.app/Contents/MacOS/Vigie demo --no-open -o out
+          test -f out/report.html
+          took=$(python -c "import time; print(round(time.time() - $start, 1))")
+          echo "::notice title=Vigie.app demo::demo in $took s, report.html of $(wc -c < out/report.html | tr -d ' ') bytes"
+      - name: Try the app and a double-click
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+        run: |
+          python packaging/smoke_test.py dist/Vigie.app/Contents/MacOS/Vigie \
+            --double-click dist/Vigie.app ${PACK:+--pack "$PACK"}
+      - name: Notarize the app
+        if: steps.signing.outputs.notarize == 'true'
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          dir="$RUNNER_TEMP/signing"
+          mkdir -p "$dir" && chmod 700 "$dir"
+          key="$dir/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT  # only this step needs the API key
+          python -c "import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ['API_KEY_P8']))" > "$key"
+          ditto -c -k --keepParent dist/Vigie.app "$RUNNER_TEMP/Vigie-notarization.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/Vigie-notarization.zip" --key "$key" --key-id "$API_KEY_ID" \
+            --issuer "$API_ISSUER_ID" --wait --timeout 40m --output-format json > "$RUNNER_TEMP/notarization.json" || true
+          cat "$RUNNER_TEMP/notarization.json"
+          read -r id status < <(python -c "import json, sys; r = json.load(open(sys.argv[1])); print(r.get('id', '-'), r.get('status', '-'))" "$RUNNER_TEMP/notarization.json")
+          if [ "$id" != - ]; then
+            xcrun notarytool log "$id" --key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID"
+          fi
+          if [ "$status" != Accepted ]; then
+            echo "::error::Notarization: $status"
+            exit 1
+          fi
+          xcrun stapler staple dist/Vigie.app
+          xcrun stapler validate dist/Vigie.app
+          spctl --assess --type execute -vv dist/Vigie.app 2>&1 | tee spctl.txt
+          grep -q "source=Notarized Developer ID" spctl.txt
+          echo "::notice title=Notarization::$id accepted, ticket stapled, $(grep '^source=' spctl.txt)"
+      - name: Zip the app
+        # ditto keeps the bundle whole: its symbolic links and signature.
+        run: ditto -c -k --keepParent dist/Vigie.app Vigie-macos.zip
+      - name: Check the zip
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact }}
+        run: python packaging/check_zip.py Vigie-macos.zip ${PACK:+--pack}
+      - name: SBOM of the app
+        env:
+          PACK: ${{ needs.plan.outputs.pack-artifact != '' && format('{0}/pack', runner.temp) || '' }}
+        run: bash packaging/make_sbom.sh Vigie-macos.cdx.json
+      - name: Hash the zip and the SBOM
+        # The provenance and release jobs check the files they download against these.
+        id: hashes
+        shell: bash
+        env:
+          APP: Vigie-macos
+        run: |
+          sha256() {
+            python -I -S -c 'import hashlib, sys; f = open(sys.argv[1], "rb"); h = hashlib.sha256(); [h.update(b) for b in iter(lambda: f.read(1 << 20), b"")]; print(h.hexdigest())' "$1"
+          }
+          zip=$(sha256 "$APP.zip")
+          sbom=$(sha256 "$APP.cdx.json")
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
+        with:
+          name: Vigie-macos
+          path: |
+            Vigie-macos.zip
+            Vigie-macos.cdx.json
+          compression-level: 0
+          if-no-files-found: error
+      - name: Remove the signing keychain and keys
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/signing/signing.keychain-db"
+          if [ -f "$keychain" ]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -rf "$RUNNER_TEMP/signing"
+
   provenance:
-    # For a release only: build provenance and Sigstore signature of the two zips this run
-    # built. The only job that can mint an OIDC token; it runs no build code.
+    # For a release only: build provenance, SBOM attestation and Sigstore signatures of the
+    # zips and SBOMs this run built. The only job that can mint an OIDC token; it runs no
+    # build code. In this repository, nothing is attested or signed before CI and the
+    # release gate passed.
     name: Provenance and signatures
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    # Nothing is attested or signed before CI and the release gate passed.
-    needs: [tests, gate, windows, macos]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !cancelled()
+      && needs.plan.outputs.release == 'true'
+      && needs.windows.result == 'success' && needs.macos.result == 'success'
+      && (needs.plan.outputs.own-release != 'true'
+          || (needs.tests.result == 'success' && needs.gate.result == 'success'))
+    needs: [plan, tests, gate, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-      attestations: write  # build provenance of the zips
+      attestations: write  # build provenance and SBOM of the zips
       id-token: write  # keyless signing (Sigstore) and the attestations
+    # What this job uploads, by its ID and by the SHA-256 of its files, for the release job.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
+      # The uploads of the two build jobs by their IDs, not by name: another job of the run (a
+      # caller's) can upload an artifact of the same name over them, and another artifact (a
+      # caller's pack) stays out. Each file is then checked against the SHA-256 its build job
+      # computed, before anything is attested or signed.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }},${{ needs.macos.outputs.artifact-id }}
           path: apps
           merge-multiple: true
+      - name: Check the apps against the hashes of the jobs that built them
+        env:
+          WINDOWS_ZIP: ${{ needs.windows.outputs.zip-sha256 }}
+          WINDOWS_SBOM: ${{ needs.windows.outputs.sbom-sha256 }}
+          MACOS_ZIP: ${{ needs.macos.outputs.zip-sha256 }}
+          MACOS_SBOM: ${{ needs.macos.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          check() {
+            if ! [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::no SHA-256 of $1 from the job that built it"
+              exit 1
+            fi
+            if ! echo "$2  apps/$1" | sha256sum --check --strict --quiet -; then
+              echo "::error::apps/$1 is not the file its build job uploaded"
+              exit 1
+            fi
+          }
+          check Vigie-windows.zip "$WINDOWS_ZIP"
+          check Vigie-windows.cdx.json "$WINDOWS_SBOM"
+          check Vigie-macos.zip "$MACOS_ZIP"
+          check Vigie-macos.cdx.json "$MACOS_SBOM"
       - name: Build provenance of the Windows zip
         id: windows
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: apps/Vigie-windows.zip
+      - name: SBOM attestation of the Windows zip
+        id: windows-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: apps/Vigie-windows.zip
+          sbom-path: apps/Vigie-windows.cdx.json
       - name: Build provenance of the macOS zip
         id: macos
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: apps/Vigie-macos.zip
+      - name: SBOM attestation of the macOS zip
+        id: macos-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: apps/Vigie-macos.zip
+          sbom-path: apps/Vigie-macos.cdx.json
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
-      - name: Sign the zips and keep the bundles next to them
+      - name: Sign the zips and the SBOMs and keep the bundles next to them
         env:
           WINDOWS_PROVENANCE: ${{ steps.windows.outputs.bundle-path }}
+          WINDOWS_SBOM: ${{ steps.windows-sbom.outputs.bundle-path }}
           MACOS_PROVENANCE: ${{ steps.macos.outputs.bundle-path }}
-          IDENTITY: https://github.com/${{ github.workflow_ref }}
+          MACOS_SBOM: ${{ steps.macos-sbom.outputs.bundle-path }}
+          # This workflow file at the ref it runs on, the identity in the certificates. When
+          # another repository calls the workflow, github.workflow_ref is the caller's file.
+          IDENTITY: https://github.com/${{ job.workflow_ref }}
         run: |
           set -euo pipefail
           cp "$WINDOWS_PROVENANCE" apps/Vigie-windows.zip.intoto.jsonl
+          cp "$WINDOWS_SBOM" apps/Vigie-windows.zip.sbom.intoto.jsonl
           cp "$MACOS_PROVENANCE" apps/Vigie-macos.zip.intoto.jsonl
-          for zip in apps/Vigie-windows.zip apps/Vigie-macos.zip; do
-            cosign sign-blob --yes --bundle "$zip.sigstore.json" "$zip"
-            # The check users run (README): the exact identity of this workflow and tag.
-            cosign verify-blob "$zip" --bundle "$zip.sigstore.json" \
+          cp "$MACOS_SBOM" apps/Vigie-macos.zip.sbom.intoto.jsonl
+          for file in apps/Vigie-windows.zip apps/Vigie-windows.cdx.json apps/Vigie-macos.zip apps/Vigie-macos.cdx.json; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            # The check users run (README): the exact identity of this workflow and ref, and the
+            # repository whose run signed.
+            cosign verify-blob "$file" --bundle "$file.sigstore.json" \
               --certificate-identity "$IDENTITY" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-github-workflow-repository "$GITHUB_REPOSITORY"
           done
+      - name: Hash the attestations and the signatures
+        # The release job checks the files it downloads against this.
+        id: hashes
+        run: |
+          set -euo pipefail
+          for app in Vigie-windows Vigie-macos; do
+            for name in "$app.zip.intoto.jsonl" "$app.zip.sbom.intoto.jsonl" "$app.zip.sigstore.json" \
+                "$app.cdx.json.sigstore.json"; do
+              sha256sum -- "apps/$name"
+            done
+          done > "$RUNNER_TEMP/provenance.sha256"
+          cat "$RUNNER_TEMP/provenance.sha256"
+          echo "sha256=$(sha256sum < "$RUNNER_TEMP/provenance.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        id: upload
         with:
           name: provenance
           path: |
@@ -216,8 +1008,13 @@ jobs:
 
   release:
     name: GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [tests, gate, windows, macos, provenance]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !cancelled()
+      && needs.plan.outputs.release == 'true' && needs.provenance.result == 'success'
+      && needs.windows.result == 'success' && needs.macos.result == 'success'
+      && (needs.plan.outputs.own-release != 'true'
+          || (needs.tests.result == 'success' && needs.gate.result == 'success'))
+    needs: [plan, tests, gate, windows, macos, provenance]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -226,25 +1023,73 @@ jobs:
     concurrency:
       group: release-${{ github.ref_name }}
     steps:
+      # The apps and what the provenance job made of them, by the IDs of their uploads, each
+      # file checked against the SHA-256 of the job that made it: neither an artifact of the
+      # same name that another job of the run uploaded over them, nor another artifact (a
+      # caller's pack), goes into the release.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
+          artifact-ids: ${{ needs.windows.outputs.artifact-id }},${{ needs.macos.outputs.artifact-id }},${{ needs.provenance.outputs.artifact-id }}
           path: apps
           merge-multiple: true
-      - name: Attach the apps to the release
+      - name: Check the apps against the hashes of the jobs that built them
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          WINDOWS_ZIP: ${{ needs.windows.outputs.zip-sha256 }}
+          WINDOWS_SBOM: ${{ needs.windows.outputs.sbom-sha256 }}
+          MACOS_ZIP: ${{ needs.macos.outputs.zip-sha256 }}
+          MACOS_SBOM: ${{ needs.macos.outputs.sbom-sha256 }}
         run: |
           set -euo pipefail
-          # Each zip goes with the provenance and the signature made from it in this run:
-          # a re-run replaces all of them together, never a zip alone.
+          check() {
+            if ! [[ "$2" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::no SHA-256 of $1 from the job that built it"
+              exit 1
+            fi
+            if ! echo "$2  apps/$1" | sha256sum --check --strict --quiet -; then
+              echo "::error::apps/$1 is not the file its build job uploaded"
+              exit 1
+            fi
+          }
+          check Vigie-windows.zip "$WINDOWS_ZIP"
+          check Vigie-windows.cdx.json "$WINDOWS_SBOM"
+          check Vigie-macos.zip "$MACOS_ZIP"
+          check Vigie-macos.cdx.json "$MACOS_SBOM"
+      - name: Check the attestations and the signatures against the hashes of the provenance job
+        env:
+          PROVENANCE: ${{ needs.provenance.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          for app in Vigie-windows Vigie-macos; do
+            for name in "$app.zip.intoto.jsonl" "$app.zip.sbom.intoto.jsonl" "$app.zip.sigstore.json" \
+                "$app.cdx.json.sigstore.json"; do
+              sha256sum -- "apps/$name"
+            done
+          done > "$RUNNER_TEMP/provenance.sha256"
+          held=$(sha256sum < "$RUNNER_TEMP/provenance.sha256" | cut -d' ' -f1)
+          if ! [[ "$PROVENANCE" =~ ^[0-9a-f]{64}$ ]] || [ "$held" != "$PROVENANCE" ]; then
+            cat "$RUNNER_TEMP/provenance.sha256"
+            echo "::error::the attestations and signatures are not the files the provenance job uploaded"
+            exit 1
+          fi
+      - name: Attach the apps to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Each zip and SBOM goes with the attestations and the signatures made from it in this
+          # run: a re-run replaces all of them together, never a file alone.
           files=()
-          for app in Vigie-windows.zip Vigie-macos.zip; do
-            files+=("apps/$app" "apps/$app.intoto.jsonl" "apps/$app.sigstore.json")
+          for app in Vigie-windows Vigie-macos; do
+            for name in "$app.zip" "$app.zip.intoto.jsonl" "$app.zip.sbom.intoto.jsonl" \
+                "$app.zip.sigstore.json" "$app.cdx.json" "$app.cdx.json.sigstore.json"; do
+              test -f "apps/$name" || { echo "apps/$name is missing" >&2; exit 1; }
+              files+=("apps/$name")
+            done
           done
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
-              --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
+            gh release create "$TAG" "${files[@]}" --title "$TAG" --verify-tag --generate-notes
           fi

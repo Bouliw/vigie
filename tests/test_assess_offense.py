@@ -277,7 +277,7 @@ const fs = require("fs");
 const html = fs.readFileSync(process.argv[2], "utf8");
 const input = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 const data = html.split('id="vigie-data">')[1].split("</script>")[0];
-const script = html.split(/<script>\\r?\\n/).pop().split("</script>")[0];
+const script = /<script id="vigie-page">\\r?\\n([\\s\\S]*?)<\\/script>/.exec(html)[1];
 const window = { __vigieAssessTest: function (api) {
   const r = api.compute(api.DATA.controls);
   const parsed = api.fromRows(input.rows);

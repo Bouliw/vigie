@@ -26,7 +26,8 @@ invisible or reordering characters become visible marks, never terminal escape
 sequences or reversed text. :func:`write_text` writes a report or any other output
 (:func:`open_private` as a stream, while it is rendered) through a new private file
 renamed over the old one, so that a symbolic link planted in an output folder is
-replaced, never followed; :func:`private_dir` makes the folders outputs go to, readable
+replaced, never followed (:func:`write_public` the same way, for the files of a
+static site a web server reads); :func:`private_dir` makes the folders outputs go to, readable
 by the user only, and refuses one that someone else could change or replace, as a
 folder on its way that others may write to.
 """
@@ -89,14 +90,15 @@ def formula_like(text: str) -> bool:
 
 
 def safe_csv_cell(value: object) -> str:
-    """A cell as Vigie writes it to CSV: a formula-like value gets a leading ``'``."""
+    """A cell as Vigie writes it to CSV: a formula-like value gets a leading ``'``, and so
+    does one that already starts with apostrophes before a formula, so that it reads back."""
     text = "" if value is None else str(value)
-    return "'" + text if formula_like(text) else text
+    return "'" + text if formula_like(text.lstrip("'")) else text
 
 
 def restore_csv_cell(text: str) -> str:
     """The value :func:`safe_csv_cell` wrote: a CSV written by Vigie reads back unchanged."""
-    if len(text) > 1 and text[0] == "'" and formula_like(text[1:]):
+    if len(text) > 1 and text[0] == "'" and formula_like(text[1:].lstrip("'")):
         return text[1:]
     return text
 
@@ -242,11 +244,38 @@ def check_folder(folder: Path, *, others_may_write: bool = False) -> None:
         _walk(folder, others_may_write=others_may_write)
 
 
+def public_dir(path: Path) -> Path:
+    """``path``, made if missing with the folders it needs, for files everyone may read.
+
+    The folders Vigie makes get mode 0755, whatever the umask, so that a web server that
+    reads as a user of its own can open them; each is made in a folder checked as by
+    :func:`check_folder` (never in one others can write to). ``path`` itself, when it
+    exists, may belong to another user and others may write to it, as the document root of
+    a web server does (``www-data``, 2775): for files that hold nothing private, each
+    written as a new file renamed into place, so that a link planted there is replaced and
+    never followed. On Windows, folders inherit their rights.
+    """
+    if os.name == "nt":
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    for _ in range(_MAX_TRIES):
+        real, missing = _walk(path, others_may_write=False, shared=True)
+        if not missing:
+            return path
+        new = real / missing[0]
+        try:
+            os.mkdir(new, 0o700)
+        except FileExistsError:  # made in between: by someone else, or by another thread
+            continue
+        _set_mode(new, 0o755)
+    raise UnsafeFolder(f"the folders on the way to {path} kept changing while Vigie made them")
+
+
 _MAX_LINKS = 40  # links followed on the way to a folder, as many as Linux follows
 _MAX_TRIES = 100  # folders private_dir makes, each after a fresh walk
 
 
-def _walk(path: Path, *, others_may_write: bool) -> tuple[Path, list[str]]:
+def _walk(path: Path, *, others_may_write: bool, shared: bool = False) -> tuple[Path, list[str]]:
     """Check the way to ``path`` one name at a time, as the system follows it.
 
     Returns the real path of the last folder that exists and the names still to make in
@@ -290,7 +319,7 @@ def _walk(path: Path, *, others_may_write: bool) -> tuple[Path, list[str]]:
         if any(rest not in ("", ".") for rest in names):
             _check_above(here, info, path)
         real = here
-    _check_own(real, os.lstat(real), others_may_write=others_may_write)
+    _check_own(real, os.lstat(real), others_may_write=others_may_write, shared=shared)
     return real, []
 
 
@@ -308,10 +337,14 @@ def _check_above(folder: Path, info: os.stat_result, path: Path) -> None:
         )
 
 
-def _check_own(folder: Path, info: os.stat_result, *, others_may_write: bool) -> None:
-    """Refuse a folder Vigie writes to that is not the user's alone."""
+def _check_own(
+    folder: Path, info: os.stat_result, *, others_may_write: bool, shared: bool = False
+) -> None:
+    """Refuse a folder Vigie writes to that is not the user's alone (unless ``shared``)."""
     if not stat.S_ISDIR(info.st_mode):
         raise UnsafeFolder(f"{folder} is not a folder")
+    if shared:
+        return
     if info.st_uid != os.geteuid():
         raise UnsafeFolder(
             f"{folder} belongs to another user, who could change what Vigie writes there"
@@ -376,6 +409,11 @@ def _own_group(info: os.stat_result) -> bool:
 
 def _make_private(folder: Path) -> None:
     """Mode 0700 for a folder of the user, set without following a link put in its place."""
+    _set_mode(folder, 0o700)
+
+
+def _set_mode(folder: Path, mode: int) -> None:
+    """``mode`` for a folder of the user, set without following a link put in its place."""
     if os.name == "nt":
         return
     handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -383,8 +421,8 @@ def _make_private(folder: Path) -> None:
         info = os.fstat(handle)
         if info.st_uid != os.geteuid():  # replaced in between by a folder of someone else
             raise UnsafeFolder(f"{folder} belongs to another user")
-        if stat.S_IMODE(info.st_mode) != 0o700:
-            os.fchmod(handle, 0o700)
+        if stat.S_IMODE(info.st_mode) != mode:
+            os.fchmod(handle, mode)
     finally:
         os.close(handle)
 
@@ -431,21 +469,40 @@ def open_private(path: Path, *, errors: str = "strict") -> Iterator[IO[str]]:
     never held as one string. On error the new file is removed and ``path`` is left
     as it was.
     """
-    handle, name = _new_file(path)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
-            yield stream
-        os.replace(name, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(name)
-        raise
+    with _replacing(path, errors, None) as stream:
+        yield stream
 
 
 def write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Write ``text`` to ``path`` through :func:`open_private`."""
     with open_private(path, errors=errors) as stream:
         stream.write(text)
+
+
+PUBLIC_FILE = 0o644
+
+
+def write_public(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` as :func:`write_text` does, a new file taking its place,
+    but readable by everyone (0644, whatever the umask): for the files of a static site,
+    which a web server reads as a user of its own, and which hold nothing private."""
+    with _replacing(path, "strict", PUBLIC_FILE) as stream:
+        stream.write(text)
+
+
+@contextlib.contextmanager
+def _replacing(path: Path, errors: str, mode: int | None) -> Iterator[IO[str]]:
+    handle, name = _new_file(path)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", errors=errors) as stream:
+            if mode is not None and os.name != "nt":
+                os.fchmod(stream.fileno(), mode)
+            yield stream
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
 
 
 # --- Text and tables from someone else -------------------------------------------------
@@ -488,11 +545,13 @@ def read_csv(
     max_rows: int = MAX_TABLE_ROWS,
     max_columns: int = MAX_TABLE_COLUMNS,
     max_field: int = MAX_CSV_FIELD,
+    restore: bool = True,
 ) -> list[list[str]]:
     """The rows of a CSV text, within limits; blank rows at the end are dropped.
 
     Blank rows between data rows are kept (as empty lists) so row numbers stay right.
-    NUL characters are dropped. Cells written by :func:`csv_text` read back unchanged.
+    NUL characters are dropped. Cells written by :func:`csv_text` read back unchanged,
+    unless ``restore`` is false: then every cell is as the file holds it.
     """
     rows: list[list[str]] = []
     blank = 0
@@ -514,7 +573,7 @@ def read_csv(
                         raise LimitError(f"more than {max_rows:,} rows")
                     rows.extend([empty] * blank)
                     blank = 0
-                    rows.append([restore_csv_cell(cell) for cell in row])
+                    rows.append([restore_csv_cell(cell) for cell in row] if restore else row)
             except csv.Error as exc:
                 if "field larger than field limit" in str(exc):
                     raise LimitError(

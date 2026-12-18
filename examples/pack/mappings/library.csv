@@ -1,0 +1,13 @@
+control,title,target,status,source,confidence,basis,ref,role,validated_by,validated_on,notes
+,Multi-factor authentication for remote access,M1032,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Privileged accounts are separate and reviewed,M1026,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Privileged accounts are separate and reviewed,M1018,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Leavers lose their access the day they leave,M1018,validated,library,,,Short interview (example),counter,Security team,2026-11-02,Account management
+,Security updates within a month,M1051,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Hardened configuration baselines,M1054,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Only approved software can run,M1038,validated,library,,,Short interview (example),counter,Security team,2026-11-02,Execution prevention
+,Network segmentation of critical systems,M1030,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Filtering of outbound traffic,M1037,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Filtering of outbound traffic,M1031,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Offline backups tested twice a year,M1053,validated,library,,,Short interview (example),counter,Security team,2026-11-02,
+,Phishing awareness and exercises,M1017,validated,library,,,Short interview (example),counter,Security team,2026-11-02,

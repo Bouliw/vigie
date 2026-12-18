@@ -1,0 +1,219 @@
+name: Agent eval
+
+# The agent mode of `vigie atlas explain --ask`, scored on the reference questions of
+# evals/agent by a small model that Ollama serves on the runner's CPU. The score is a
+# regression signal, not a quality certificate: the job fails when it drops more than
+# MAX_DROP points below the baseline of the same model in evals/agent/baseline.json, or
+# when that baseline was made with another build of the model, and only reports it while
+# the model has no baseline. The model is pinned by the SHA-256 of its manifest in the
+# Ollama registry: the job stops before pulling anything when the registry serves another
+# one. See evals/agent/README.md.
+
+on:
+  pull_request:
+    paths:
+      - "src/vigie/atlas/**"
+      - "src/vigie/rules/ai/**"
+      - "evals/**"
+      - ".github/workflows/agent-eval.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/vigie/atlas/**"
+      - "src/vigie/rules/ai/**"
+      - "evals/**"
+      - ".github/workflows/agent-eval.yml"
+  schedule:
+    - cron: "23 3 * * 3"
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model to evaluate, for example gemma3:1b or gemma4:e2b
+        required: false
+        default: gemma3:1b
+        type: string
+      digest:
+        description: >-
+          SHA-256 of the manifest of that model in the Ollama registry (sha256:...), which the
+          run checks before pulling it. Empty: the digest pinned below, of gemma3:1b
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The model and the SHA-256 of its manifest in the Ollama registry, pinned together: the
+  # manifest names every file of the model by its SHA-256. Move both at once, with the
+  # baseline of the model (evals/agent/README.md). A run by hand can name another model
+  # with the digest of its manifest.
+  MODEL: ${{ inputs.model || 'gemma3:1b' }}
+  MODEL_DIGEST: ${{ inputs.digest || 'sha256:97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c' }}
+  MAX_DROP: "5"
+  OLLAMA_HOST: 127.0.0.1:11434
+  # The longest prompt is about 3,500 tokens: the default window could cut its start.
+  OLLAMA_CONTEXT_LENGTH: "8192"
+  # One question at a time, so that the next one reuses the start of the last prompt.
+  OLLAMA_NUM_PARALLEL: "1"
+
+jobs:
+  actionlint:
+    name: Lint this workflow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/agent-eval.yml
+
+  eval:
+    name: Score the agent mode
+    runs-on: ubuntu-latest
+    # About 15 minutes for gemma3:1b on the 4 CPUs of a runner; a larger model takes longer.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r .github/requirements/dev.txt
+      # The build backend comes from dev.txt, with its hashes (no isolated build).
+      - run: pip install --no-deps --no-build-isolation -e .
+
+      - name: Check the model name and digest
+        run: |
+          if ! [[ "$MODEL" =~ ^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(:[A-Za-z0-9._-]{1,64})?$ ]]; then
+            echo "::error::the model input is not an Ollama model name such as gemma3:1b"
+            exit 1
+          fi
+          if ! [[ "$MODEL_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the digest input is not the SHA-256 of a manifest, sha256: and 64 hex digits"
+            exit 1
+          fi
+
+      - name: Install Ollama (pinned release, checked against its SHA-256)
+        env:
+          OLLAMA_VERSION: 0.40.21
+          OLLAMA_SHA256: cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/ollama.tar.zst" "https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}/ollama-linux-amd64.tar.zst"
+          echo "$OLLAMA_SHA256  $RUNNER_TEMP/ollama.tar.zst" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ollama"
+          tar --zstd -xf "$RUNNER_TEMP/ollama.tar.zst" -C "$RUNNER_TEMP/ollama"
+          rm "$RUNNER_TEMP/ollama.tar.zst"
+          echo "$RUNNER_TEMP/ollama/bin" >> "$GITHUB_PATH"
+
+      - name: Check the manifest of the model against its pinned digest
+        id: model
+        run: |
+          name="${MODEL%%:*}"
+          tag=latest
+          if [[ "$MODEL" == *:* ]]; then tag="${MODEL##*:}"; fi
+          if [[ "$name" != */* ]]; then name="library/$name"; fi
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/manifest.json" \
+            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+            "https://registry.ollama.ai/v2/$name/manifests/$tag"
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d' ' -f1)"
+          if [[ "$digest" != "$MODEL_DIGEST" ]]; then
+            echo "The registry serves $MODEL with the manifest $digest, not $MODEL_DIGEST."
+            echo "::error::the manifest of $MODEL is not the pinned one, and nothing was pulled. For another model, give the digest of its manifest; for a new build of this one, pin its digest with a new baseline (evals/agent/README.md)."
+            exit 1
+          fi
+          {
+            echo "manifest=$HOME/.ollama/models/manifests/registry.ollama.ai/$name/$tag"
+            echo "key=ollama-${name//\//-}-${tag}-${digest#sha256:}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the model
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.ollama/models
+          key: ${{ steps.model.outputs.key }}
+
+      - name: Start Ollama
+        run: |
+          nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          for _ in $(seq 60); do
+            if curl -sf "http://$OLLAMA_HOST/api/version"; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/ollama.log"
+          exit 1
+
+      - name: Pull the model
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ollama pull "$MODEL"
+
+      - name: Check the model files against the pinned manifest
+        env:
+          MANIFEST: ${{ steps.model.outputs.manifest }}
+        run: |
+          # The manifest fetched above has the pinned digest and names the files of the model
+          # by their SHA-256: Ollama's copy must name the same files, and each must match,
+          # before anything reads them. Compared as sets of plain hex digests: the order of
+          # the layers, and the spelling of the digests ("sha256:" or "sha256-"), may differ
+          # between the two, and Ollama's copy also names the manifest itself by its digest
+          # (read from the environment by jq: no shell expansion in the program).
+          files='[.config.digest, .layers[].digest] | map(sub("^sha256[:-]"; ""))
+            | map(select(. != (env.MODEL_DIGEST | ltrimstr("sha256:")))) | sort'
+          fetched="$(jq -c "$files" "$RUNNER_TEMP/manifest.json")"
+          held="$(jq -c "$files" "$MANIFEST")"
+          if [[ "$fetched" == "[]" || "$fetched" != "$held" ]]; then
+            echo "Registry manifest: $fetched"
+            echo "Ollama's manifest: $held"
+            echo "::error::the model Ollama holds is not the one of the pinned manifest"
+            exit 1
+          fi
+          jq -r '.config.digest, .layers[].digest' "$RUNNER_TEMP/manifest.json" | while read -r blob; do
+            echo "${blob#sha256:}  $HOME/.ollama/models/blobs/sha256-${blob#sha256:}"
+          done | sha256sum -c --quiet -
+
+      - name: Save the model
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.ollama/models
+          key: ${{ steps.model.outputs.key }}
+
+      - name: Ask the reference questions and score the answers
+        run: |
+          python -m evals.agent --provider local --url "http://$OLLAMA_HOST/v1" \
+            --model "$MODEL" --model-digest "$MODEL_DIGEST" \
+            --baseline evals/agent/baseline.json --max-drop "$MAX_DROP" \
+            --out "$RUNNER_TEMP/agent-eval"
+
+      - name: Write the score table to the summary
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/agent-eval/results.md" ]]; then
+            cat "$RUNNER_TEMP/agent-eval/results.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "$RUNNER_TEMP/ollama.log" ]]; then
+            cp "$RUNNER_TEMP/ollama.log" "$RUNNER_TEMP/agent-eval/" 2>/dev/null || true
+          fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: agent-eval-results
+          path: ${{ runner.temp }}/agent-eval/
+          if-no-files-found: warn
+          retention-days: 30

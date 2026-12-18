@@ -37,7 +37,9 @@ reads logs, it is strict about who talks to it:
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -78,7 +80,7 @@ from vigie.demo import DEMOS, demo_for
 from vigie.i18n import LANGS, Texts, normalize_lang, text
 from vigie.icons import ICONS_DIR
 from vigie.models import LEVELS
-from vigie.packs import Pack, template_values
+from vigie.packs import Pack, template_values, texts_of
 from vigie.report.builder import build_report
 from vigie.report.render import agent_facts, render_html, timestamp
 from vigie.rules import RULES_DIR
@@ -269,7 +271,9 @@ FRAMED_SCRIPT = b"""<script>
     if (data.theme === "light" || data.theme === "dark") {
       root.setAttribute("data-theme", data.theme);
     }
-    var lang = typeof data.lang === "string" && /^[a-z]{2}$/.test(data.lang) ? data.lang : null;
+    // en, fr, or a language a pack adds (pt-BR): VigieI18n takes only the page's own.
+    var code = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
+    var lang = typeof data.lang === "string" && code.test(data.lang) ? data.lang : null;
     if (lang && window.VigieI18n) {
       window.VigieI18n.set(lang, data.sources === "fr" ? "fr" : "en", true);
     }
@@ -293,6 +297,16 @@ FRAMED_SCRIPT = b"""<script>
 })();
 </script>
 """
+
+
+# The CSP source of FRAMED_SCRIPT, for the pages whose policy lists their scripts' hashes.
+FRAMED_HASH = (
+    b"'sha256-"
+    + base64.b64encode(
+        hashlib.sha256(FRAMED_SCRIPT.split(b"<script>", 1)[1].rsplit(b"</script>", 1)[0]).digest()
+    )
+    + b"'"
+)
 
 
 class HTTPError(Exception):
@@ -747,7 +761,7 @@ class App:
     def settings(self) -> dict[str, Any]:
         """The app's settings kept in config.json: language, MITRE texts, tour seen."""
         config = load_config()
-        lang = normalize_lang(config.get("lang"))
+        lang = normalize_lang(config.get("lang"), self.pack_langs())
         return {
             "lang": lang,
             "sources": "fr" if config.get("sources") == "fr" else "en",
@@ -757,9 +771,10 @@ class App:
     def save_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
         kept: dict[str, Any] = {}
         if "lang" in changes:
-            lang = normalize_lang(changes["lang"])
+            lang = normalize_lang(changes["lang"], self.pack_langs())
             if lang is None:
-                raise HTTPError(HTTPStatus.BAD_REQUEST, f"lang must be one of {', '.join(LANGS)}")
+                known = ", ".join((*LANGS, *self.pack_langs()))
+                raise HTTPError(HTTPStatus.BAD_REQUEST, f"lang must be one of {known}")
             kept["lang"] = lang
         if "sources" in changes:
             if changes["sources"] not in ("en", "fr"):
@@ -775,15 +790,20 @@ class App:
                 save_config(kept)
         return {**self.settings(), **kept}
 
+    def pack_langs(self) -> tuple[str, ...]:
+        """The languages the pack adds to Vigie's."""
+        return tuple(code for code in (self.pack.locales if self.pack else {}) if code not in LANGS)
+
     def lang(self, accept: str = "") -> str:
-        """The language the pages are written in: the one chosen, or the browser's."""
+        """The language the pages are written in: the one chosen, else the pack's, else the
+        browser's."""
         chosen = self.settings()["lang"]
         if chosen:
             return chosen
         if self.pack and self.pack.lang:
             return self.pack.lang
         for part in accept.split(","):
-            lang = normalize_lang(part.split(";")[0])
+            lang = normalize_lang(part.split(";")[0], self.pack_langs())
             if lang:
                 return lang
         return "en"
@@ -791,7 +811,9 @@ class App:
     def page(self, accept_language: str = "", *, with_token: bool) -> str:
         """The app's page; it carries the token only when it answers a bootstrap code."""
         icon = (ICONS_DIR / "vigie.svg").read_text(encoding="utf-8")
-        texts = Texts(self.lang(accept_language), ("common", "glossary", "app", "tour"))
+        texts = Texts(
+            self.lang(accept_language), ("common", "glossary", "app", "tour"), **texts_of(self.pack)
+        )
         template = self.templates.get_template("app.html.j2")
         return template.render(
             token=self.token if with_token else "",
@@ -1587,7 +1609,7 @@ class Handler(BaseHTTPRequestHandler):
             detection_source=f"the {len(rules)} detection rules shipped with Vigie",
         )
         lang = self.app.lang(self.headers.get("Accept-Language") or "")
-        return render_assessment(result, lang=lang, pack=self.app.pack).encode("utf-8")
+        return render_assessment(result, lang=lang, pack=self.app.pack, mode="app").encode("utf-8")
 
     def _report_file(self, report_id: str) -> Path:
         if not REPORT_ID.match(report_id) or self.app.recent.get(report_id) is None:
@@ -1624,8 +1646,10 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _framed(body: bytes) -> bytes:
-        """A report or assessment page with the script that takes the app's theme."""
-        return body.replace(b"</head>", FRAMED_SCRIPT + b"</head>", 1)
+        """A report or assessment page with the script that takes the app's theme. A page
+        that allows only its own scripts, by their hashes (the assessment), allows it too."""
+        body = body.replace(b"</head>", FRAMED_SCRIPT + b"</head>", 1)
+        return body.replace(b"script-src 'sha256-", b"script-src " + FRAMED_HASH + b" 'sha256-", 1)
 
     def _send_json(self, data: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
         self._send(json.dumps(data).encode(), "application/json", status=status)

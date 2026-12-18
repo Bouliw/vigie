@@ -1,0 +1,43 @@
+{
+  "pack_format": 1,
+  "id": "example",
+  "name": "Example pack",
+  "version": "1.0.0",
+  "description": "What a team's pack can hold: a theme, an interview questionnaire, validated mappings, presets and a file to hand out. Copy this folder to start your own.",
+  "locales": {"fr": "locales/fr.json"},
+  "theme": "theme/theme.json",
+  "questionnaires": [
+    {
+      "id": "short-interview",
+      "title": "Short interview (example)",
+      "file": "questionnaires/short-interview.csv",
+      "description": "Twelve questions in plain words, mapped to MITRE through the library of the pack."
+    }
+  ],
+  "mappings": ["mappings/library.csv"],
+  "keywords": "mappings/keywords.json",
+  "presets": [
+    {
+      "id": "ransomware-review",
+      "title": "Ransomware review",
+      "description": "The weakest link, against the groups that target banks and insurers.",
+      "rule": "weakest",
+      "sector": "financial"
+    },
+    {
+      "id": "ai-attacks",
+      "title": "Resilience to attacks augmented by AI",
+      "description": "The short interview, read against the ATLAS techniques where the adversary uses AI.",
+      "rule": "weakest",
+      "ai_offense": true,
+      "questionnaire": "short-interview"
+    }
+  ],
+  "downloads": [
+    {
+      "title": "Interview guide",
+      "file": "downloads/interview-guide.md",
+      "description": "How to run the interview and rate the answers."
+    }
+  ]
+}

@@ -26,6 +26,10 @@ Besides Vigie, its data and the runtime dependencies above, they include:
 
 This file and Vigie's license are inside the apps too.
 
+The SBOM attached next to each app in a release
+(`Vigie-windows.cdx.json`, `Vigie-macos.cdx.json`) lists these components with
+their versions and the licenses their packages declare.
+
 ## Detection rules adapted from SigmaHQ
 
 The rules in `src/vigie/rules/` that carry `license: DRL-1.1` are adapted from
@@ -114,3 +118,13 @@ of `tests/fixtures/agentlog` only. `docs/example-assessment.*` and
 `docs/assessment-*.png` were produced by `vigie assess --demo`: the generic
 questionnaire answered for a fictitious organization, crossed with the sample
 logs shipped with Vigie, and the MITRE ATT&CK and ATLAS data.
+
+## Helvetica metrics
+
+The client report of `vigie assess` lays out its text with the advance widths
+of Helvetica and Helvetica-Bold, copied into
+`src/vigie/report/templates/_restitution.js.j2` from Adobe's Core 14 AFM
+files: Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.
+All Rights Reserved. Helvetica is a trademark of Linotype-Hell AG and/or its
+subsidiaries. Only the widths of the WinAnsi characters are kept; no font is
+embedded, the PDF names the standard Helvetica fonts.
