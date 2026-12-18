@@ -999,6 +999,30 @@ HIDDEN_FIELDS = {
         ),
         "not in UTF-8 or UTF-16",
     ),
+    # A part whose name is percent-encoded in the zip, as [Content_Types].xml names it.
+    "encoded part name": (
+        _zip_of(
+            {
+                "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/'
+                'package/2006/content-types"><Override PartName="/word/d%C3%A9.bin" ContentType='
+                '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.'
+                'main+xml"/></Types>',
+                "_rels/.rels": _rels((REL + "officeDocument", "word/d%C3%A9.bin", "")),
+                "word/d%C3%A9.bin": f'<w:document xmlns:w="{WORD}"><w:body><w:p>'
+                + _field(r' INCLUDEPICTURE "\\\\attacker\\share\\x.png" \d ')
+                + "</w:p></w:body></w:document>",
+            }
+        ),
+        "holds the field INCLUDEPICTURE",
+    ),
+    # instr without Word's prefix: Word's attribute is missing, so the field is refused.
+    "unprefixed instruction": (
+        _word(
+            '<w:fldSimple instr=" INCLUDEPICTURE &quot;x.png&quot; ">'
+            "<w:r><w:t>x</w:t></w:r></w:fldSimple>"
+        ),
+        "a fldSimple whose instruction is not in Word's namespace",
+    ),
     "unknown mark": (
         _word('<w:r><w:fldChar w:fldCharType="beginning"/></w:r>' + _instruction(DDEAUTO)),
         "a field mark of no known type",
@@ -1099,6 +1123,99 @@ HIDDEN_PDF_MESSAGES = {
     "swallowing string": "a string holds endobj or endstream",
     "swallowing comment": "a comment holds endobj or endstream",
 }
+
+
+def _hidden_object_stream(decoy: bytes, keyword: bytes = b"stream\n") -> bytes:
+    """A valid PDF whose catalog, in an object stream read through an xref stream, opens
+    a script, after the object ``decoy``: byte for byte the trapped files of the third
+    review (name_decoy.pdf, name_dot_decoy.pdf, space_eol.pdf)."""
+    inside = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+        4: b"<< /S /JavaScript /JS (app.alert(1)) >>",
+    }
+    header = body = b""
+    for number, content in inside.items():
+        header += b"%d %d " % (number, len(body))
+        body += content + b"\n"
+    packed = zlib.compress(header + body, 9)
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets: dict[int, int] = {}
+
+    def add(number: int, content: bytes) -> None:
+        offsets[number] = len(out)
+        out.extend(b"%d 0 obj\n" % number + content + b"\nendobj\n")
+
+    add(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    add(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>")
+    add(5, decoy)
+    add(
+        6,
+        b"<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\n"
+        % (len(inside), len(header), len(packed))
+        + keyword
+        + packed
+        + b"\nendstream",
+    )
+    rows = []
+    for number in range(8):
+        if number == 0:
+            rows.append((0, 0, 65535))
+        elif number in inside:
+            rows.append((2, 6, list(inside).index(number)))
+        elif number == 7:
+            rows.append((1, len(out), 0))
+        else:
+            rows.append((1, offsets[number], 0))
+    xref = zlib.compress(b"".join(struct.pack(">BIH", *row) for row in rows))
+    at = len(out)
+    out.extend(
+        b"7 0 obj\n<< /Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Filter /FlateDecode "
+        b"/Length %d >>\nstream\n"
+        % len(xref)
+        + xref
+        + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % at
+    )
+    return bytes(out)
+
+
+HIDDEN_PDF |= {
+    # A name or a number that ends with "stream" is not the keyword.
+    "name decoy": _hidden_object_stream(b"[/stream\n]"),
+    "name dot decoy": _hidden_object_stream(b"[/a.stream\n]"),
+    "number decoy": _hidden_object_stream(b"[1.stream\n]"),
+    # Readers take spaces between the keyword and its end of line.
+    "space before the end of line": _hidden_object_stream(b"[/Foo]", b"stream \n"),
+    # A hex string runs to >, past what is not a hex digit.
+    "hex string with (": _hidden_object_stream(b"[<0(>]"),
+    "hex string with %": _hidden_object_stream(b"[<0%>]"),
+    "thread": _pdf(CATALOG, b"<< /S /Thread /D 0 /F (\\\\\\\\host\\\\x.pdf) >>"),
+    "object stream nowhere": _pdf(CATALOG, b"<< /T (/ObjStm) >>"),
+}
+HIDDEN_PDF_MESSAGES |= {
+    "name decoy": "/OpenAction",
+    "name dot decoy": "/OpenAction",
+    "number decoy": "/OpenAction",
+    "space before the end of line": "/OpenAction",
+    "hex string with (": "/OpenAction",
+    "hex string with %": "/OpenAction",
+    "thread": "a thread action",
+    "object stream nowhere": "an object stream Vigie did not find",
+}
+
+
+def test_the_object_stream_of_the_trapped_pdfs_is_read_without_a_decoy():
+    """The control of the third review: the same file with an ordinary object 5."""
+    with pytest.raises(downloads.DownloadError, match="/OpenAction"):
+        downloads.check_pdf(_hidden_object_stream(b"[/Foo]"), "x.pdf")
+
+
+def test_a_stream_keyword_with_no_end_of_line_is_refused():
+    with pytest.raises(downloads.DownloadError, match="not followed by an end of line"):
+        downloads.check_pdf(_hidden_object_stream(b"[/Foo]", b"stream % x\n"), "x.pdf")
+
+
+def test_an_article_thread_is_kept():
+    downloads.check_pdf(_pdf(CATALOG, b"<< /Type /Thread /F 3 0 R /I << /Title (x) >> >>"), "x.pdf")
 
 
 @pytest.mark.parametrize("case", sorted(HIDDEN_PDF))
@@ -1845,6 +1962,29 @@ def test_the_web_build_writes_into_a_server_s_shared_document_root(tmp_path, mon
     assert build(root).index.read_text(encoding="utf-8").startswith("<!doctype html>")
     with pytest.raises(safeio.UnsafeFolder, match="belongs to another user"):
         build(root / "vigie")  # Vigie makes no folder in a folder others can write to
+
+
+@pytest.mark.skipif(os.name == "nt", reason="owners and modes of POSIX")
+def test_vigie_web_build_writes_into_a_shared_document_root(tmp_path, monkeypatch):
+    """The command, not only build(): -o may name a docroot of another user that others
+    write to (2775 nobody:nogroup, root:www-data)."""
+    root = tmp_path / "html"
+    root.mkdir()
+    root.chmod(0o2777)
+    real = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        info = real(path, *args, **kwargs)
+        if Path(path) == root:
+            fields = list(info)
+            fields[stat.ST_UID] = os.geteuid() + 1
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert run("web", "build", "-o", str(root)) == 0
+    assert (root / "index.html").is_file()
+    assert run("web", "build", "-o", str(root / "made" / "site")) == 2  # not inside it
 
 
 @pytest.mark.skipif(os.name == "nt", reason="modes of POSIX")

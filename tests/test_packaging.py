@@ -723,6 +723,22 @@ class TestWhatToBuild:
         assert out["ref"] == "b" * 40  # the commit in the caller's uses:, not the caller's
         assert (out["own-release"], out["release"]) == ("false", "true")
 
+    @pytest.mark.parametrize("trial", ["TEST_SIGNING", "TEST_PACK"])
+    def test_a_release_is_never_a_trial_run(self, plan, trial):
+        """A tag would attest and publish apps signed with a throwaway certificate, or built
+        with the test pack."""
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps",
+            JOB_WORKFLOW_REPOSITORY="Bouliw/vigie",
+            RELEASE="true",
+            **{trial: "true"},
+        )
+        assert (code, out) == (1, {})
+        code, out = plan(
+            GITHUB_REPOSITORY="org/apps", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie", **{trial: "true"}
+        )
+        assert (code, out["release"]) == (0, "false")
+
     def test_core_ref(self, plan):
         code, out = plan(
             GITHUB_REPOSITORY="org/apps", JOB_WORKFLOW_REPOSITORY="Bouliw/vigie", CORE_REF="v0.9.0"

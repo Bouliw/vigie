@@ -116,13 +116,16 @@ of all its documents is read up to 32 MB.
   markup). Its parts are UTF-8 or UTF-16.
 - A PDF names no `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`,
   `/EmbeddedFiles`, `/OpenAction`, `/AA`, `/GoToE`, `/GoToR`, `/RichMedia`,
-  `/XFA`, `/SubmitForm` or `/ImportData`, written with `#xx` escapes or not
-  (`/JS` and `/AA` where a value follows them), in its objects or in its object
-  streams; its links (`/URI`) go to web pages or e-mail addresses. Its object
+  `/XFA`, `/SubmitForm` or `/ImportData`, and no thread action (`/S /Thread`,
+  which may open another file), written with `#xx` escapes or not (`/JS` and
+  `/AA` where a value follows them), in its objects or in its object streams; its
+  links (`/URI`) go to web pages or e-mail addresses. Its object
   streams are found by their dictionary (`/Type /ObjStm`, or `/N` and `/First`)
-  and must inflate whole with Flate. A string or a comment that holds `endobj`
-  or `endstream`, and a stream shorter than its `/Length` or inside a
-  dictionary, are refused: Vigie would not read the file as a reader does.
+  and must inflate whole with Flate. A string, hex string or comment that holds
+  `endobj` or `endstream`, a stream shorter than its `/Length`, inside a
+  dictionary or whose keyword no end of line follows, and an `/ObjStm` outside
+  the dictionary of a stream Vigie read, are refused: Vigie would not read the
+  file as a reader does.
 - A CSV holds no cell a spreadsheet would run as a formula: one that starts with
   `=`, `+`, `-` or `@` and is not a number, whether the spreadsheet splits lines
   on commas, semicolons or tabs. Start such a cell with an apostrophe to keep it

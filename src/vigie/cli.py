@@ -1027,12 +1027,16 @@ def _collector_paused() -> Iterator[None]:
             gc.enable()
 
 
-def _check_output(output: Path) -> None:
+def _check_output(output: Path, *, public: bool = False) -> None:
     if output.exists() and not output.is_dir():
         raise UsageError(
             f"--output must be a folder, {output} is a file",
             "give a folder, new or existing, for example: -o ./vigie-report",
         )
+    if public:
+        # A static site holds nothing private: its folder may be a web server's shared
+        # document root, and build() checks the folders on the way (safeio.public_dir).
+        return
     # Before the analysis: a folder of another user, one others may write to, or one inside
     # such a folder, is refused (a report written there could be changed or replaced).
     safeio.check_folder(output)
@@ -1678,7 +1682,7 @@ def _web_build(args: argparse.Namespace) -> int:
     preset = _preset(pack, args.preset)
     questionnaire_id = args.questionnaire or (preset.questionnaire if preset else "")
     questionnaire = _pack_questionnaire(pack, questionnaire_id) if questionnaire_id else None
-    _check_output(args.output)
+    _check_output(args.output, public=True)
     try:
         site = build(args.output, pack, questionnaire, preset, args.title)
     except ProfileError as exc:

@@ -31,15 +31,17 @@ cannot make a pack slow to load.
   MAX_DOCUMENT_XML.
 - A PDF (:func:`check_pdf`): none of the names of PDF_ACTIVE (scripts, actions run when
   it opens or on an event, programs to launch, other files to open, files inside it,
-  forms that send or import data, rich media, XML forms), written with ``#xx`` escapes
-  or not, in the file as in its object streams; ``/JS`` and ``/AA``, two letters that
+  forms that send or import data, rich media, XML forms), nor a thread action
+  (``/S /Thread``, which may open another file), written with ``#xx`` escapes or not,
+  in the file as in its object streams; ``/JS`` and ``/AA``, two letters that
   come by chance in compressed data, count where a value follows them. A link
   (``/URI``) goes to a web page or an e-mail address. Object streams are found by their
   dictionary (``/Type /ObjStm``, or ``/N`` and ``/First``), read past strings and
   comments, and must inflate whole with Flate; those of all the PDFs of a pack expand
-  to MAX_PDF_INFLATED at most. A string or a comment that holds ``endobj`` or
-  ``endstream``, a stream that holds ``endstream`` or begins inside a dictionary are
-  refused: Vigie would not read the objects as a reader does.
+  to MAX_PDF_INFLATED at most. A string, hex string or comment that holds ``endobj`` or
+  ``endstream``, a stream that holds ``endstream``, begins inside a dictionary or whose
+  keyword no end of line follows, and an ``/ObjStm`` outside the dictionary of a stream
+  read are refused: Vigie would not read the objects as a reader does.
 - A CSV: no cell a spreadsheet would run as a formula (one that starts with ``=``, ``+``,
   ``-`` or ``@`` and is not a number), whether the spreadsheet splits its lines on
   commas, semicolons or tabs.
@@ -48,6 +50,7 @@ cannot make a pack slow to load.
 from __future__ import annotations
 
 import binascii
+import bisect
 import codecs
 import csv
 import hashlib
@@ -170,6 +173,8 @@ _ACTIVE = re.compile(
     + rb"*[(<\[0-9%+\-.]))"
 )
 _OBJECT_STREAM = _name(b"ObjStm")
+_THREAD = _name(b"Thread")
+_THREAD_TYPE = re.compile(b"/" + _spelled(b"Type") + _WHITE + rb"*\Z")
 _N = _name(b"N")
 _FIRST = _name(b"First")
 _URI = re.compile(b"/" + _spelled(b"URI") + _END + _WHITE + b"*")
@@ -187,9 +192,14 @@ _LENGTH = re.compile(
 )
 # What the reading of a PDF stops at, outside a stream: a comment, a string, a dictionary or
 # a hex string, and the keyword that starts a stream.
-_PDF_SPECIAL = re.compile(rb"[%()<>]|\bstream(?:\r\n|\n|\r)")
+# The keyword is a token of its own: after white space or a delimiter other than / (which
+# starts a name, as /stream), and before one.
+_PDF_SPECIAL = re.compile(
+    rb"[%()<>]|(?<![^\x00\t\n\f\r ()<>\[\]{}])stream(?![^\x00\t\n\f\r ()<>\[\]{}/%])"
+)
+_STREAM_EOL = re.compile(rb"[ \t\f\x00]*(?:\r\n|\n|\r)")  # what readers take before the data
 _COMMENT = re.compile(rb"[^\r\n]*")
-_HEX_STRING = re.compile(rb"[0-9A-Fa-f\x00\t\n\f\r ]*>?")
+_HEX_STRING = re.compile(rb"[^>]*>?")  # up to >, past characters readers skip
 _STRING_PART = re.compile(rb"[^()\\]*(?:\\.[^()\\]*)*", re.S)
 _OBJECT_END = re.compile(rb"\bend(?:obj|stream)\b")
 _STRING_ESCAPE = re.compile(rb"\\(?:([0-7]{1,3})|(\r\n|\r|\n)|(.))", re.S)
@@ -277,7 +287,10 @@ def check_pdf(data: bytes, name: str, checker: Checker | None = None) -> None:
         raise DownloadError(f"{name}: not a PDF file")
     _refuse_names(data, name)
     _check_links(data, name, checker)
-    for stream in _object_streams(data, name, checker):
+    _check_threads(data, name, checker)
+    read: list[tuple[int, int]] = []  # the dictionaries of the object streams read
+    for dictionary, stream in _object_streams(data, name, checker):
+        read.append(dictionary)
         checker.object_streams += 1
         if checker.object_streams > MAX_OBJECT_STREAMS:
             raise DownloadError(
@@ -290,10 +303,35 @@ def check_pdf(data: bytes, name: str, checker: Checker | None = None) -> None:
             raise DownloadError(f"{name}: an object stream Vigie cannot read")
         _refuse_names(inflated, name)
         _check_links(bytes(inflated), name, checker)
+        _check_threads(bytes(inflated), name, checker)
+    # A last check: every /ObjStm is in the dictionary of a stream read above, whatever
+    # Vigie may have misread to get there.
+    starts = [start for start, _ in read]
+    for match in _OBJECT_STREAM.finditer(data):
+        index = bisect.bisect_right(starts, match.start()) - 1
+        if index < 0 or match.start() >= read[index][1]:
+            raise DownloadError(
+                f"{name}: an object stream Vigie did not find where a reader does; a PDF of a "
+                "pack must be readable whole"
+            )
 
 
-def _object_streams(data: bytes, name: str, checker: Checker) -> Iterator[memoryview]:
-    """The data of each object stream, found by the dictionary before it.
+def _check_threads(data: bytes, name: str, checker: Checker) -> None:
+    """Refuse a thread action (``/S /Thread``), which may open another file: /Thread is
+    kept only as the type of an article thread (``/Type /Thread``)."""
+    for match in _THREAD.finditer(data):
+        checker.token(name)
+        if not _THREAD_TYPE.search(data, max(0, match.start() - 64), match.start()):
+            raise DownloadError(
+                f"{name}: holds a thread action (/Thread), which may open another file; a PDF "
+                "of a pack may not hold one"
+            )
+
+
+def _object_streams(
+    data: bytes, name: str, checker: Checker
+) -> Iterator[tuple[tuple[int, int], memoryview]]:
+    """Where the dictionary of each object stream is, and the stream's data.
 
     The file is read forward once, as a reader reads its objects: comments, strings and
     hex strings are passed over, dictionaries counted, and the data of each stream skipped
@@ -321,6 +359,7 @@ def _object_streams(data: bytes, name: str, checker: Checker) -> Iterator[memory
                 pos = at + 2
             else:
                 pos = _HEX_STRING.match(data, at + 1).end()  # type: ignore[union-attr]
+                _within_object(data, at, pos, name, "a hex string")
         elif byte == 0x3E:  # >
             if data[at + 1 : at + 2] == b">":
                 if depth:
@@ -335,7 +374,13 @@ def _object_streams(data: bytes, name: str, checker: Checker) -> Iterator[memory
         else:  # the keyword stream
             if depth:
                 raise DownloadError(f"{name}: a stream begins inside a dictionary")
-            start = match.end()
+            eol = _STREAM_EOL.match(data, match.end())
+            if eol is None:
+                raise DownloadError(
+                    f"{name}: the keyword stream is not followed by an end of line, which a "
+                    "reader needs before the data"
+                )
+            start = eol.end()
             if end_at < start:
                 end_at = data.find(b"endstream", start)
                 if end_at < 0:
@@ -346,10 +391,11 @@ def _object_streams(data: bytes, name: str, checker: Checker) -> Iterator[memory
                     raise DownloadError(
                         f"{name}: a stream is shorter than its /Length, or holds the word endstream"
                     )
-            if _OBJECT_STREAM.search(dictionary) or (
-                _N.search(dictionary) and _FIRST.search(dictionary)
+            if last and (
+                _OBJECT_STREAM.search(dictionary)
+                or (_N.search(dictionary) and _FIRST.search(dictionary))
             ):
-                yield memoryview(data)[start:end_at]
+                yield last, memoryview(data)[start:end_at]
             pos = min(end_at + len(b"endstream"), len(data))
             last = None
 
@@ -485,8 +531,9 @@ def check_fields(data: bytes, name: str, checker: Checker | None = None) -> None
     with archive:
         xml = _xml_parts(archive, name)
         for info in archive.infolist():
+            names = {info.filename.lower(), unquote(info.filename).lower()}
             if info.is_dir() or not (
-                info.filename.lower() in xml or info.filename.lower().endswith((".xml", ".rels"))
+                names & xml or info.filename.lower().endswith((".xml", ".rels"))
             ):
                 continue
             left = MAX_DOCUMENT_XML - checker.document_xml
@@ -531,8 +578,8 @@ def _xml_parts(archive: zipfile.ZipFile, name: str) -> set[str]:
         raise DownloadError(f"{name}: [Content_Types].xml: {exc}") from exc
     found = set(overrides)
     for info in archive.infolist():
-        if PurePosixPath(info.filename).suffix.lower().lstrip(".") in defaults:
-            found.add(info.filename.lower())
+        if PurePosixPath(unquote(info.filename)).suffix.lower().lstrip(".") in defaults:
+            found.add(unquote(info.filename).lower())
     return found
 
 
@@ -639,7 +686,12 @@ class _Fields:
             self.reading = True
         elif local == "fldSimple":
             self._inside_instruction()
-            instruction = _word_attribute(attrib, "instr") or ""
+            instruction = _word_attribute(attrib, "instr")
+            if instruction is None:
+                raise DownloadError(
+                    f"{self.where} has a fldSimple whose instruction is not in Word's "
+                    "namespace; a file of a pack may not hold one"
+                )
             found = _KEYWORD.match(instruction)
             self._check(instruction, found.group(1).upper() if found else None)
         elif local == "updateFields":

@@ -161,6 +161,7 @@ jobs:
           PACK_ARTIFACT: ${{ inputs.pack-artifact }}
           RELEASE: ${{ inputs.release }}
           TEST_PACK: ${{ inputs.test-pack }}
+          TEST_SIGNING: ${{ inputs.test-signing }}
         run: |
           if [ -z "$JOB_WORKFLOW_REPOSITORY" ]; then
             echo "::error::The job context has no workflow_repository: this runner cannot tell who runs the workflow."
@@ -190,6 +191,12 @@ jobs:
               echo "::error::A release needs a run started by a tag, which names it (here: $GITHUB_REF)."
               exit 1
             fi
+          fi
+          if [ "$release" = true ] && { [ "$TEST_SIGNING" = true ] || [ "$TEST_PACK" = true ]; }; then
+            # Throwaway certificates and a test pack are for trying the workflow: a release
+            # would attest and publish them.
+            echo "::error::A release is never signed with test-signing nor built with test-pack."
+            exit 1
           fi
           if ! [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
             echo "::error::core-ref is not a commit, tag or branch name."
