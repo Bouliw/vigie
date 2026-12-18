@@ -37,8 +37,10 @@ cannot make a pack slow to load.
   come by chance in compressed data, count where a value follows them. A link
   (``/URI``) goes to a web page or an e-mail address. Object streams are found by their
   dictionary (``/Type /ObjStm``, or ``/N`` and ``/First``), read past strings and
-  comments, and must inflate whole with one Flate filter alone (no second filter and no
-  predictor, which would leave the objects unread); those of all the PDFs of a pack expand
+  comments, and must inflate whole with one Flate filter alone, their dictionary holding
+  nothing else than ``/Type``, ``/N``, ``/First``, ``/Length``, ``/DL``, ``/Extends`` and
+  ``/Filter`` with plain values (no second filter, no predictor, no comment, string or
+  nested array, which a reader could read otherwise); those of all the PDFs of a pack expand
   to MAX_PDF_INFLATED at most. A string, hex string or comment that holds ``endobj`` or
   ``endstream``, a stream that holds ``endstream``, begins inside a dictionary or whose
   keyword no end of line follows, and an ``/ObjStm`` outside the dictionary of a stream
@@ -178,16 +180,30 @@ _THREAD = _name(b"Thread")
 _THREAD_TYPE = re.compile(b"/" + _spelled(b"Type") + _WHITE + rb"*\Z")
 _N = _name(b"N")
 _FIRST = _name(b"First")
-# The filters of an object stream: one Flate filter, which _inflate reverses, and nothing
-# after it (a second filter, as ASCIIHexDecode, would leave text Vigie reads as it is).
-_FILTER = re.compile(
-    b"/" + _spelled(b"Filter") + _END + _WHITE + rb"*(\[[^\]]*\]|/[^" + _DELIMITERS + rb"]*)?"
+# The dictionary of an object stream, read whole and strictly: names, numbers, references
+# and a one-name array, nothing else (no comment, string, nested array or dictionary that a
+# looser reading could misplace), so that the one Flate filter Vigie reverses is the only one.
+_OBJSTM_VALUE = (
+    rb"(?P<ref>\d+" + _WHITE + rb"+\d+" + _WHITE + rb"+R(?![^" + _DELIMITERS + rb"]))"
+    rb"|(?P<int>\d+(?![^" + _DELIMITERS + rb"]))"
+    rb"|(?P<name>/[^" + _DELIMITERS + rb"]+)"
+    rb"|\[" + _WHITE + rb"*(?P<array>/[^" + _DELIMITERS + rb"]+)" + _WHITE + rb"*\]"
 )
-_FILTER_NAME = re.compile(rb"/([^" + _DELIMITERS + rb"]*)")
+_OBJSTM_ENTRY = re.compile(
+    _WHITE + rb"*(?P<key>/[^" + _DELIMITERS + rb"]+)" + _WHITE + rb"*(?:" + _OBJSTM_VALUE + b")"
+)
+_OBJSTM_CLOSE = re.compile(_WHITE + rb"*>>\Z")
 _FLATE = frozenset({b"FlateDecode", b"Fl"})
-_DECODE_PARMS = re.compile(
-    b"/(?:" + _spelled(b"DecodeParms") + b"|" + _spelled(b"DP") + b")" + _END
-)
+# What each key of an object stream's dictionary may hold.
+_OBJSTM_KEYS = {
+    b"Type": {"name"},
+    b"N": {"int"},
+    b"First": {"int"},
+    b"Length": {"int", "ref"},
+    b"DL": {"int"},
+    b"Extends": {"ref"},
+    b"Filter": {"name", "array"},
+}
 _URI = re.compile(b"/" + _spelled(b"URI") + _END + _WHITE + b"*")
 # A direct length; one followed by a generation number and R is a reference.
 _LENGTH = re.compile(
@@ -329,24 +345,42 @@ def check_pdf(data: bytes, name: str, checker: Checker | None = None) -> None:
 
 
 def _one_flate(dictionary: bytes, name: str) -> None:
-    """Refuse an object stream whose filters are not one Flate filter alone: Vigie reverses
-    only that one, and would read the text another filter leaves as if it were the objects."""
-    found = list(_FILTER.finditer(dictionary))
-    filters = [
-        _PDF_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), part)
-        for match in found
-        for part in _FILTER_NAME.findall(match.group(1) or b"")
-    ]
-    if (
-        len(found) != 1
-        or len(filters) != 1
-        or filters[0] not in _FLATE
-        or _DECODE_PARMS.search(dictionary)
-    ):
+    """Refuse an object stream unless its dictionary is plain and its filter is one Flate
+    filter alone: Vigie reverses only that one, and would read the text another filter
+    leaves as if it were the objects. Any key, value or syntax a plain object stream does
+    not need is refused rather than guessed at."""
+
+    def refuse() -> None:
         raise DownloadError(
-            f"{name}: an object stream filtered otherwise than by one Flate filter alone, which "
-            "Vigie does not read; a PDF of a pack must be readable whole"
+            f"{name}: an object stream that is not read through one Flate filter alone, with "
+            "a plain dictionary; a PDF of a pack must be readable whole"
         )
+
+    if not dictionary.startswith(b"<<"):
+        refuse()
+    seen: dict[bytes, tuple[str, bytes]] = {}
+    pos = 2
+    while not _OBJSTM_CLOSE.match(dictionary, pos):
+        entry = _OBJSTM_ENTRY.match(dictionary, pos)
+        if entry is None:
+            refuse()
+        assert entry is not None
+        key = _name_text(entry["key"][1:])
+        kind = next(k for k in ("ref", "int", "name", "array") if entry[k] is not None)
+        if key in seen or kind not in _OBJSTM_KEYS.get(key, ()):
+            refuse()
+        seen[key] = (kind, entry[kind])
+        pos = entry.end()
+    kind, value = seen.get(b"Filter", ("", b""))
+    if not value or _name_text(value[1:]) not in _FLATE:
+        refuse()
+    if b"Type" in seen and _name_text(seen[b"Type"][1][1:]) != b"ObjStm":
+        refuse()
+
+
+def _name_text(name: bytes) -> bytes:
+    """A PDF name without its #xx escapes."""
+    return _PDF_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), name)
 
 
 def _check_threads(data: bytes, name: str, checker: Checker) -> None:

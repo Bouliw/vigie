@@ -121,8 +121,10 @@ of all its documents is read up to 32 MB.
   `/AA` where a value follows them), in its objects or in its object streams; its
   links (`/URI`) go to web pages or e-mail addresses. Its object
   streams are found by their dictionary (`/Type /ObjStm`, or `/N` and `/First`)
-  and must inflate whole with one Flate filter alone, with no second filter (such
-  as `/ASCIIHexDecode`) and no predictor. A string, hex string or comment that holds
+  and must inflate whole with one Flate filter alone: their dictionary holds only
+  `/Type`, `/N`, `/First`, `/Length`, `/DL`, `/Extends` and `/Filter`, with plain
+  values, so no second filter (such as `/ASCIIHexDecode`), no predictor, and no
+  comment, string or nested array a reader could read otherwise. A string, hex string or comment that holds
   `endobj` or `endstream`, a stream shorter than its `/Length`, inside a
   dictionary or whose keyword no end of line follows, and an `/ObjStm` outside
   the dictionary of a stream Vigie read, are refused: Vigie would not read the

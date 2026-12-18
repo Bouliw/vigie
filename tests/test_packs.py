@@ -1112,7 +1112,8 @@ HIDDEN_PDF = {
     "swallowing comment": _pdf(CATALOG, b"%endstream endobj\n<< /T (x) >>"),
 }
 HIDDEN_PDF_MESSAGES = {
-    "decoy": "/OpenAction",
+    # The string in its dictionary is refused before the stream is read.
+    "decoy": "not read through one Flate filter alone",
     "untyped": "/Launch",
     "nul": "/JavaScript",
     "signed": "/AA",
@@ -1211,7 +1212,7 @@ HIDDEN_PDF_MESSAGES |= {
     "hex string with %": "/OpenAction",
     "thread": "a thread action",
     "object stream nowhere": "an object stream Vigie did not find",
-    "flate then hex": "filtered otherwise than by one Flate filter alone",
+    "flate then hex": "not read through one Flate filter alone",
 }
 
 
@@ -1226,6 +1227,21 @@ HIDDEN_PDF_MESSAGES |= {
         b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /DecodeParms << /Predictor 12 >> >>",
         b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl /DP << /Predictor 2 >> >>",
         b"<< /Type /ObjStm /N 2 /First 9 >>",
+        # The fourth review: what a loose reading of the array would misplace.
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode %]\n/ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode (]) /ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode [] /ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode <]> /ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode null /ASCIIHexDecode] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode 7 0 R] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter [7 0 R] >>",
+        # /F is the short name of /Filter for readers that take it.
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /F [/FlateDecode /AHx] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /F [/FlateDecode /AHx] >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /X /Filter /Filter /FlateDecode >>",
+        b"<< /Type /ObjStm /N 2 /First 9 % /Filter /AHx\n/Filter /FlateDecode >>",
+        b"<< /Type /XObject /N 2 /First 9 /Filter /FlateDecode >>",
+        b"<< /Type /ObjStm /N 2 /First 9 /Filter /FlateDecode /Foo 1 >>",
     ],
 )
 def test_an_object_stream_is_read_only_through_one_flate_filter(dictionary):
@@ -1240,6 +1256,8 @@ def test_an_object_stream_is_read_only_through_one_flate_filter(dictionary):
         b"<< /Type /ObjStm /N 2 /First 9 /Filter [/FlateDecode] >>",
         b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl >>",
         b"<< /Type /ObjStm /N 2 /First 9 /Filter /Fl#61teDecode >>",
+        b"<</Type/ObjStm/N 2/First 9/Filter/FlateDecode/Length 7 0 R/Extends 3 0 R/DL 12>>",
+        b"<< /N 2 /First 9 /Filter [ /Fl ] /Length 40 >>",
     ],
 )
 def test_an_object_stream_with_one_flate_filter_is_read(dictionary):
